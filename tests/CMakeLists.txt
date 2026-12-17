@@ -18,5 +18,7 @@ if(MSVC)
 endif()
 # doctest 2.4.11 include <ciso646> (deprecated C++20) -> #warning trong libstdc++ tren Clang 20
 target_compile_options(te_tests PRIVATE "$<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-#warnings>")
+# doctest::Approx nhan double; test dung f32 -> tat double-promotion rieng cho test
+target_compile_options(te_tests PRIVATE "$<$<CXX_COMPILER_ID:Clang,AppleClang,GNU>:-Wno-double-promotion>")
 set_target_properties(te_tests PROPERTIES FOLDER "tests")
 add_test(NAME te_tests COMMAND te_tests)
