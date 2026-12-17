@@ -2,6 +2,10 @@
 
 #include <te/core/assert.h>
 #include <te/core/log.h>
+#include <te/platform/platform.h>
+
+#include <cstdio>
+#include <cstring>
 
 #include <new>
 #include <utility>
@@ -57,7 +61,15 @@ void ResourceSystem::shutdown() {
     m_stats.asyncInFlight = 0;
     m_registry.clear();
     m_paks.clear();
+    m_pakMeta.clear();
+    m_manifestBytes = Vector<u8>();
+    m_manifest = ManifestView();
+    m_manifestAssets.clear();
+    m_manifestSlot.clear();
+    m_manifestUsers.clear();
+    m_mountedScenes.clear();
     m_stats.pakResidentBytes = m_stats.pakMappedBytes = 0;
+    m_stats.paksMounted = 0;
     m_initialized = false;
     TE_LOG_DEBUG("resource", "shutdown (%llu update, %u load, %llu byte)",
                  static_cast<unsigned long long>(m_stats.updates), m_stats.loads,
@@ -68,6 +80,34 @@ void ResourceSystem::update(f32 dt) {
     TE_UNUSED(dt);
     ++m_stats.updates;
     reclaimReleased();
+    for (usize i = 0; i < m_pakMeta.size(); ++i) {
+        if (m_pakMeta[i].pendingUnmount && m_pakMeta[i].inFlight == 0) {
+            doUnmount(static_cast<u32>(i));
+        }
+    }
+}
+
+i32 ResourceSystem::addPak(PakFile&& pak, i32 manifestPak) {
+    u32 idx = static_cast<u32>(m_paks.size());
+    for (u32 i = 0; i < m_paks.size(); ++i) {
+        if (!m_paks[i].isOpen() && !m_pakMeta[i].pendingUnmount) {
+            idx = i; // dung lai slot trong
+            break;
+        }
+    }
+    if (idx == m_paks.size()) {
+        m_paks.pushBack(std::move(pak));
+        m_pakMeta.pushBack(PakMeta{});
+    } else {
+        m_paks[idx] = std::move(pak);
+    }
+    PakMeta& meta = m_pakMeta[idx];
+    meta = PakMeta{};
+    meta.serial = ++m_mountSerial;
+    meta.manifestPak = manifestPak;
+    ++m_stats.pakMounts;
+    registerPak(idx);
+    return static_cast<i32>(idx);
 }
 
 i32 ResourceSystem::mountPak(const char* path) {
@@ -76,10 +116,7 @@ i32 ResourceSystem::mountPak(const char* path) {
     if (!pak.open(path, m_config.allowReferenceAssets, m_config.pakMode)) {
         return -1;
     }
-    m_paks.pushBack(std::move(pak));
-    const u32 idx = static_cast<u32>(m_paks.size() - 1);
-    registerPak(idx);
-    return static_cast<i32>(idx);
+    return addPak(std::move(pak), -1);
 }
 
 i32 ResourceSystem::mountPakFromFile(platform::FileHandle file, u64 offset, u64 size, const char* debugName) {
@@ -88,10 +125,7 @@ i32 ResourceSystem::mountPakFromFile(platform::FileHandle file, u64 offset, u64 
     if (!pak.openFromFile(file, offset, size, m_config.allowReferenceAssets, m_config.pakMode, debugName)) {
         return -1;
     }
-    m_paks.pushBack(std::move(pak));
-    const u32 idx = static_cast<u32>(m_paks.size() - 1);
-    registerPak(idx);
-    return static_cast<i32>(idx);
+    return addPak(std::move(pak), -1);
 }
 
 i32 ResourceSystem::mountPakFromMemory(Span<const u8> bytes, bool copy) {
@@ -100,10 +134,7 @@ i32 ResourceSystem::mountPakFromMemory(Span<const u8> bytes, bool copy) {
     if (!pak.openFromMemory(bytes, m_config.allowReferenceAssets, copy)) {
         return -1;
     }
-    m_paks.pushBack(std::move(pak));
-    const u32 idx = static_cast<u32>(m_paks.size() - 1);
-    registerPak(idx);
-    return static_cast<i32>(idx);
+    return addPak(std::move(pak), -1);
 }
 
 void ResourceSystem::registerPak(u32 pakIndex) {
@@ -113,12 +144,220 @@ void ResourceSystem::registerPak(u32 pakIndex) {
     for (usize i = 0; i < entries.size(); ++i) {
         m_registry.insert(entries[i].id, Entry{pakIndex, static_cast<u32>(i)}); // pak sau ghi de
     }
-    m_stats.paksMounted = static_cast<u32>(m_paks.size());
+    u32 mounted = 0;
+    for (usize i = 0; i < m_paks.size(); ++i) {
+        mounted += m_paks[i].isOpen() ? 1u : 0u;
+    }
+    m_stats.paksMounted = mounted;
     m_stats.assetsRegistered = m_registry.size();
     m_stats.pakResidentBytes += pak.residentBytes();
     m_stats.pakMappedBytes += pak.mappedBytes();
-    TE_LOG_INFO("resource", "mount '%s': %u asset, %.1f MB, %s (sourceClass %u)", pak.path(), pak.header().entryCount,
-                static_cast<double>(pak.fileSize()) / 1e6, pakOpenModeName(pak.mode()), pak.header().sourceClass);
+    TE_LOG_INFO("resource", "mount '%s': %u asset, %.1f MB, %s (sourceClass %u) -> slot %u", pak.path(),
+                pak.header().entryCount, static_cast<double>(pak.fileSize()) / 1e6, pakOpenModeName(pak.mode()),
+                pak.header().sourceClass, pakIndex);
+}
+
+// Dung lai registry tu cac pak dang mo theo thu tu mount (pak sau thang) - goi khi go pak.
+void ResourceSystem::rebuildRegistry() {
+    m_registry.clear();
+    Vector<u32> order;
+    for (u32 i = 0; i < m_paks.size(); ++i) {
+        if (m_paks[i].isOpen()) {
+            order.pushBack(i);
+        }
+    }
+    for (usize a = 0; a < order.size(); ++a) { // insertion sort theo serial (it pak)
+        for (usize b = a; b > 0 && m_pakMeta[order[b - 1]].serial > m_pakMeta[order[b]].serial; --b) {
+            const u32 t = order[b - 1];
+            order[b - 1] = order[b];
+            order[b] = t;
+        }
+    }
+    for (usize k = 0; k < order.size(); ++k) {
+        const u32 pi = order[k];
+        const Span<const PakEntry> entries = m_paks[pi].entries();
+        for (usize i = 0; i < entries.size(); ++i) {
+            m_registry.insert(entries[i].id, Entry{pi, static_cast<u32>(i)});
+        }
+    }
+    m_stats.paksMounted = static_cast<u32>(order.size());
+    m_stats.assetsRegistered = m_registry.size();
+}
+
+void ResourceSystem::doUnmount(u32 index) {
+    PakFile& pak = m_paks[index];
+    PakMeta& meta = m_pakMeta[index];
+    TE_ASSERT(meta.inFlight == 0);
+    TE_LOG_INFO("resource", "unmount '%s' (slot %u)", pak.path(), index);
+    m_stats.pakResidentBytes -= pak.residentBytes();
+    m_stats.pakMappedBytes -= pak.mappedBytes();
+    if (meta.manifestPak >= 0 && static_cast<usize>(meta.manifestPak) < m_manifestSlot.size()) {
+        m_manifestSlot[static_cast<usize>(meta.manifestPak)] = -1;
+    }
+    pak.close();
+    meta.pendingUnmount = false;
+    ++m_stats.pakUnmounts;
+    rebuildRegistry();
+}
+
+bool ResourceSystem::unmountPak(u32 index) {
+    TE_ASSERT(m_initialized);
+    if (index >= m_paks.size() || !m_paks[index].isOpen()) {
+        return false;
+    }
+    PakMeta& meta = m_pakMeta[index];
+    if (meta.inFlight > 0) {
+        meta.pendingUnmount = true; // go o update() khi job doc xong
+        return false;
+    }
+    doUnmount(index);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Manifest
+// ---------------------------------------------------------------------------
+bool ResourceSystem::loadManifest(const char* path) {
+    Vector<u8> bytes;
+    if (!platform::readFile(path, bytes)) {
+        TE_LOG_ERROR("resource", "Khong doc duoc manifest '%s'", path);
+        return false;
+    }
+    char dir[512];
+    std::strncpy(dir, path, sizeof(dir) - 1);
+    dir[sizeof(dir) - 1] = '\0';
+    char* slash = nullptr;
+    for (char* c = dir; *c; ++c) {
+        if (*c == '/' || *c == '\\') slash = c;
+    }
+    if (slash) {
+        *slash = '\0';
+    } else {
+        std::strcpy(dir, ".");
+    }
+    return loadManifestFromMemory(bytes.span(), dir);
+}
+
+bool ResourceSystem::loadManifestFromMemory(Span<const u8> bytes, const char* pakDir) {
+    TE_ASSERT(m_initialized);
+    Vector<u8> copy;
+    copy.resize(bytes.size());
+    if (!bytes.empty()) {
+        std::memcpy(copy.data(), bytes.data(), bytes.size());
+    }
+    const ManifestView v = ManifestView::parse(copy.span());
+    if (!v.valid()) {
+        TE_LOG_ERROR("resource", "manifest hong");
+        return false;
+    }
+    if (v.header->sourceClass == static_cast<u8>(SourceClass::Reference) && !m_config.allowReferenceAssets) {
+        TE_LOG_ERROR("resource", "manifest chua asset Reference, bi tu choi trong build nay (docs/06 §0)");
+        return false;
+    }
+    m_manifestBytes = std::move(copy);
+    m_manifest = ManifestView::parse(m_manifestBytes.span());
+    std::strncpy(m_manifestDir, pakDir ? pakDir : ".", sizeof(m_manifestDir) - 1);
+    m_manifestAssets.clear();
+    m_manifestAssets.reserve(m_manifest.header->assetCount);
+    const Span<const ManifestAsset> assets = m_manifest.assets();
+    for (usize i = 0; i < assets.size(); ++i) {
+        m_manifestAssets.insert(assets[i].id, static_cast<u32>(i));
+    }
+    m_manifestSlot.clear();
+    m_manifestUsers.clear();
+    m_manifestSlot.resize(m_manifest.header->pakCount);
+    m_manifestUsers.resize(m_manifest.header->pakCount);
+    for (usize i = 0; i < m_manifestSlot.size(); ++i) {
+        m_manifestSlot[i] = -1;
+        m_manifestUsers[i] = 0;
+    }
+    m_mountedScenes.clear();
+    TE_LOG_INFO("resource", "manifest: %u pak, %u asset, %u zone (thu muc '%s')", m_manifest.header->pakCount,
+                m_manifest.header->assetCount, m_manifest.header->sceneCount, m_manifestDir);
+    return true;
+}
+
+bool ResourceSystem::mountScenePaks(AssetId sceneId) {
+    TE_ASSERT(m_initialized);
+    if (!m_manifest.valid()) {
+        return false;
+    }
+    const ManifestScene* sc = m_manifest.findScene(sceneId);
+    if (!sc) {
+        TE_LOG_WARN("resource", "scene %016llx khong co trong manifest", static_cast<unsigned long long>(sceneId));
+        return false;
+    }
+    const Span<const u16> deps = m_manifest.sceneDeps(*sc);
+    for (usize d = 0; d < deps.size(); ++d) {
+        const u16 mp = deps[d];
+        if (m_manifestSlot[mp] >= 0) {
+            continue;
+        }
+        const ManifestPak& info = m_manifest.paks()[mp];
+        char path[1024];
+        std::snprintf(path, sizeof(path), "%s/%s", m_manifestDir, m_manifest.pakName(mp));
+        PakFile pak;
+        if (m_pakOpener) {
+            platform::FileHandle fh;
+            u64 off = 0, size = 0;
+            if (!m_pakOpener(m_pakOpenerUser, m_manifest.pakName(mp), fh, off, size) ||
+                !pak.openFromFile(fh, off, size, m_config.allowReferenceAssets, m_config.pakMode,
+                                  m_manifest.pakName(mp))) {
+                TE_LOG_ERROR("resource", "khong mo duoc pak '%s' (opener)", m_manifest.pakName(mp));
+                return false;
+            }
+        } else if (!pak.open(path, m_config.allowReferenceAssets, m_config.pakMode)) {
+            return false;
+        }
+        if (pak.header().contentHash != info.contentHash || pak.header().entryCount != info.entryCount) {
+            TE_LOG_ERROR("resource", "pak '%s' khong khop manifest (hash %016llx != %016llx, %u/%u asset)", path,
+                         static_cast<unsigned long long>(pak.header().contentHash),
+                         static_cast<unsigned long long>(info.contentHash), pak.header().entryCount, info.entryCount);
+            return false;
+        }
+        m_manifestSlot[mp] = addPak(std::move(pak), static_cast<i32>(mp));
+    }
+    for (usize d = 0; d < deps.size(); ++d) {
+        ++m_manifestUsers[deps[d]];
+    }
+    m_mountedScenes.pushBack(sceneId);
+    return true;
+}
+
+bool ResourceSystem::unmountScenePaks(AssetId sceneId) {
+    TE_ASSERT(m_initialized);
+    if (!m_manifest.valid()) {
+        return false;
+    }
+    usize at = m_mountedScenes.size();
+    for (usize i = 0; i < m_mountedScenes.size(); ++i) {
+        if (m_mountedScenes[i] == sceneId) {
+            at = i;
+            break;
+        }
+    }
+    const ManifestScene* sc = m_manifest.findScene(sceneId);
+    if (at == m_mountedScenes.size() || !sc) {
+        return false;
+    }
+    m_mountedScenes.eraseSwap(at);
+    const Span<const u16> deps = m_manifest.sceneDeps(*sc);
+    for (usize d = 0; d < deps.size(); ++d) {
+        const u16 mp = deps[d];
+        if (m_manifestUsers[mp] > 0 && --m_manifestUsers[mp] == 0 && m_manifestSlot[mp] >= 0) {
+            unmountPak(static_cast<u32>(m_manifestSlot[mp])); // co the hoan
+        }
+    }
+    return true;
+}
+
+bool ResourceSystem::findManifestAsset(AssetId id, ManifestAsset& out) const noexcept {
+    const u32* i = m_manifestAssets.find(id);
+    if (!i) {
+        return false;
+    }
+    out = m_manifest.assets()[*i];
+    return true;
 }
 
 void ResourceSystem::fill(const Entry& e, AssetInfo& out) const noexcept {
@@ -127,6 +366,7 @@ void ResourceSystem::fill(const Entry& e, AssetInfo& out) const noexcept {
     out.id = pe.id;
     out.type = static_cast<AssetType>(pe.type);
     out.rawSize = pe.rawSize;
+    out.pak = e.pak;
     out.path = pak.entryPath(pe);
 }
 
@@ -142,7 +382,13 @@ bool ResourceSystem::findAsset(AssetId id, AssetInfo& out) const noexcept {
 bool ResourceSystem::loadBlob(AssetId id, Vector<u8>& out, AssetType expected) {
     const Entry* e = m_registry.find(id);
     if (!e) {
-        TE_LOG_WARN("resource", "Khong co asset %016llx", static_cast<unsigned long long>(id));
+        ManifestAsset ma;
+        if (findManifestAsset(id, ma)) {
+            TE_LOG_WARN("resource", "asset '%s' chua mount (pak '%s' trong manifest)", m_manifest.string(ma.pathOffset),
+                        m_manifest.pakName(ma.pak));
+        } else {
+            TE_LOG_WARN("resource", "Khong co asset %016llx", static_cast<unsigned long long>(id));
+        }
         return false;
     }
     const PakFile& pak = m_paks[e->pak];
@@ -193,6 +439,9 @@ void ResourceSystem::freeSlot(u32 index) {
     if (s.gen == 0) {
         s.gen = 1;
     }
+    if (s.pak < m_pakMeta.size() && m_pakMeta[s.pak].inFlight > 0) {
+        --m_pakMeta[s.pak].inFlight;
+    }
     s.blob = Vector<u8>(systemAllocator(), MemTag::Resource); // tra bo nho (khong giu capacity)
     s.scratch = Vector<u8>(systemAllocator(), MemTag::Resource);
     s.src = PakEntrySource{};
@@ -220,7 +469,13 @@ LoadRequestResult ResourceSystem::requestLoad(AssetId id, LoadHandle& out, Asset
     out = LoadHandle{};
     const Entry* e = m_registry.find(id);
     if (!e) {
-        TE_LOG_WARN("resource", "Khong co asset %016llx", static_cast<unsigned long long>(id));
+        ManifestAsset ma;
+        if (findManifestAsset(id, ma)) {
+            TE_LOG_WARN("resource", "asset '%s' chua mount (pak '%s' trong manifest)", m_manifest.string(ma.pathOffset),
+                        m_manifest.pakName(ma.pak));
+        } else {
+            TE_LOG_WARN("resource", "Khong co asset %016llx", static_cast<unsigned long long>(id));
+        }
         return LoadRequestResult::NotFound;
     }
     const PakFile& pak = m_paks[e->pak];
@@ -242,6 +497,8 @@ LoadRequestResult ResourceSystem::requestLoad(AssetId id, LoadHandle& out, Asset
     s.used = true;
     s.released = false;
     s.id = id;
+    s.pak = e->pak;
+    ++m_pakMeta[e->pak].inFlight;
     s.entry = pe;
     s.src = pak.entrySource(pe);
     s.debugName = pak.entryPath(pe);

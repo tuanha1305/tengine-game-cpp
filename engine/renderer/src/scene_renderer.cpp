@@ -1497,6 +1497,11 @@ bool SceneRenderer::isSceneReady() const noexcept {
     return true;
 }
 
+AssetId SceneRenderer::sceneId(SceneHandle h) const noexcept {
+    const Scene* sc = sceneOf(h);
+    return sc ? sc->id : kInvalidAssetId;
+}
+
 bool SceneRenderer::isSceneReady(SceneHandle h) const noexcept {
     const Scene* sc = sceneOf(h);
     return sc && sc->ready;

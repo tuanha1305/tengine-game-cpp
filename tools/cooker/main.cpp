@@ -8,7 +8,7 @@
 #include <te/platform/platform.h>
 
 #include <thread>
-#include <te/resource/pak.h>
+#include <te/resource/manifest.h>
 
 #include <algorithm>
 #include <cctype>
@@ -33,11 +33,12 @@ void usage() {
               "                 [--overrides <file>] [--texture-dir <dir>]  (gan texture/material theo ten node)\n"
               "                 [--no-atlas] [--atlas-size N] [--merge N] [--merge-cell N]  (gop material/mesh tinh)\n"
               "                 [--cell N] [--hlod-dist N] [--hlod-ratio R] [--hlod-tex N] [--no-hlod]  (chia o 64 m + proxy HLOD)\n"
-              "Moi file .glb/.gltf trong input -> 1 scene asset; tat ca vao 1 pak <output>/<name>.pak\n"
-              "(mac dinh name = ten file hoac ten thu muc).");
+              "                 [--single-pak]  (gop het vao 1 pak thay vi 1 pak/zone + pak chung)\n"
+              "--input lap lai duoc. Moi file .glb/.gltf -> 1 scene (zone) -> <output>/<zone>.pak; asset >= 2 zone dung\n"
+              "-> <output>/<name>_shared.pak; kem <output>/<name>.manifest (mac dinh name = ten file/thu muc dau).");
 }
 
-bool parse(int argc, char** argv, Options& o, std::string& pakName) {
+bool parse(int argc, char** argv, Options& o, std::string& pakName, std::vector<std::string>& inputs) {
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
         auto next = [&](std::string& dst) {
@@ -50,6 +51,9 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName) {
         std::string v;
         if (!std::strcmp(a, "--input")) {
             if (!next(o.input)) return false;
+            inputs.push_back(o.input);
+        } else if (!std::strcmp(a, "--single-pak")) {
+            o.singlePak = true;
         } else if (!std::strcmp(a, "--output")) {
             if (!next(o.output)) return false;
         } else if (!std::strcmp(a, "--name")) {
@@ -139,7 +143,8 @@ int main(int argc, char** argv) {
     setLogLevel(LogLevel::Info);
     Options opt;
     std::string pakName;
-    if (!parse(argc, argv, opt, pakName)) {
+    std::vector<std::string> inputs;
+    if (!parse(argc, argv, opt, pakName, inputs)) {
         usage();
         return 2;
     }
@@ -150,35 +155,40 @@ int main(int argc, char** argv) {
     }
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path in = fs::path(opt.input);
     std::vector<fs::path> files;
-    if (fs::is_directory(in, ec)) {
-        for (const fs::directory_entry& e : fs::directory_iterator(in, ec)) {
-            if (e.is_regular_file() && isGltf(e.path())) {
-                files.push_back(e.path());
+    for (const std::string& input : inputs) {
+        const fs::path in = fs::path(input);
+        if (fs::is_directory(in, ec)) {
+            std::vector<fs::path> dirFiles;
+            for (const fs::directory_entry& e : fs::directory_iterator(in, ec)) {
+                if (e.is_regular_file() && isGltf(e.path())) {
+                    dirFiles.push_back(e.path());
+                }
             }
+            std::sort(dirFiles.begin(), dirFiles.end());
+            files.insert(files.end(), dirFiles.begin(), dirFiles.end());
+            if (pakName.empty()) {
+                pakName = in.filename().string();
+            }
+        } else if (fs::is_regular_file(in, ec)) {
+            files.push_back(in);
+            if (pakName.empty()) {
+                pakName = in.stem().string();
+            }
+        } else {
+            TE_LOG_ERROR("cooker", "Khong mo duoc input '%s'", input.c_str());
+            return 1;
         }
-        std::sort(files.begin(), files.end());
-        if (pakName.empty()) {
-            pakName = in.filename().string();
-        }
-    } else if (fs::is_regular_file(in, ec)) {
-        files.push_back(in);
-        if (pakName.empty()) {
-            pakName = in.stem().string();
-        }
-    } else {
-        TE_LOG_ERROR("cooker", "Khong mo duoc input '%s'", opt.input.c_str());
-        return 1;
     }
     if (files.empty()) {
-        TE_LOG_ERROR("cooker", "Khong co file .glb/.gltf trong '%s'", opt.input.c_str());
+        TE_LOG_ERROR("cooker", "Khong co file .glb/.gltf trong input");
         return 1;
     }
     fs::create_directories(opt.output, ec);
-    TE_LOG_INFO("cooker", "%zu file, output=%s/%s.pak platform=%s tier=%s maxTex=%u lod=%d sourceClass=%d zstd=%d",
-                files.size(), opt.output.c_str(), pakName.c_str(), opt.platform.c_str(), opt.tier.c_str(),
-                opt.maxTexture, opt.lods ? 1 : 0, static_cast<int>(opt.sourceClass), opt.zstdLevel);
+    TE_LOG_INFO("cooker", "%zu file, output=%s/ (%s) platform=%s tier=%s maxTex=%u lod=%d sourceClass=%d zstd=%d",
+                files.size(), opt.output.c_str(), opt.singlePak ? (pakName + ".pak").c_str() : "1 pak/zone + manifest",
+                opt.platform.c_str(), opt.tier.c_str(), opt.maxTexture, opt.lods ? 1 : 0,
+                static_cast<int>(opt.sourceClass), opt.zstdLevel);
 
     // Texture: auto theo platform. Desktop dev van chay duoc pak ASTC nho TE_ASTC_DECODE (giai nen phan mem).
     std::string texFmt = opt.textureFormat;
@@ -204,7 +214,7 @@ int main(int argc, char** argv) {
     TextureEncoder texEncoder(texEnc, astcQuality, threads);
 
     Stopwatch total;
-    resource::PakWriter pak;
+    resource::PakSetWriter pak;
     pak.setSourceClass(opt.sourceClass);
     pak.setCompression(resource::PakCompression::Zstd, opt.zstdLevel);
     SceneCooker cooker(opt, texEncoder);
@@ -237,17 +247,24 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    const std::string outPath = opt.output + "/" + pakName + ".pak";
     Stopwatch swPak;
-    if (!pak.writeFile(outPath.c_str())) {
+    resource::PakSetWriter::Output out;
+    pak.setForceSingle(opt.singlePak); // 1 pak <name>.pak chua het (manifest van ghi)
+    if (!pak.writeFiles(opt.output.c_str(), pakName.c_str(), &out)) {
         return 1;
     }
-    Vector<u8> written;
-    platform::readFile(outPath.c_str(), written);
-    rep.pakBytes = written.size();
     rep.rawBytes = pak.rawBytes();
-    TE_LOG_INFO("cooker", "pak '%s': %u asset, raw %.1f MB -> %.1f MB (zstd %d, %.0f ms)", outPath.c_str(),
-                pak.count(), static_cast<double>(rep.rawBytes) / 1e6, static_cast<double>(rep.pakBytes) / 1e6,
+    rep.pakBytes = 0;
+    for (usize i = 0; i < out.paks.size(); ++i) {
+        rep.pakBytes += out.paks[i].bytes.size();
+        TE_LOG_INFO("cooker", "pak '%s/%s': %u asset, %.1f MB%s", opt.output.c_str(), out.paks[i].name,
+                    out.paks[i].assets, static_cast<double>(out.paks[i].bytes.size()) / 1e6,
+                    out.paks[i].shared ? " (dung chung)" : "");
+    }
+    TE_LOG_INFO("cooker", "manifest '%s/%s.manifest': %u pak, %u asset (%u dung chung), %u zone; raw %.1f MB -> %.1f MB "
+                "(zstd %d, %.0f ms)",
+                opt.output.c_str(), pakName.c_str(), static_cast<u32>(out.paks.size()), pak.count(), out.sharedAssets,
+                out.zones, static_cast<double>(rep.rawBytes) / 1e6, static_cast<double>(rep.pakBytes) / 1e6,
                 opt.zstdLevel, swPak.elapsedMs());
     TE_LOG_INFO("cooker", "texture: %u decode, %u unique, %u downscale, %u non-pow2, %u alpha, %u loi nen, %.1f MB %s+mip",
                 rep.tex.decoded, rep.tex.unique, rep.tex.downscaled, rep.tex.nonPow2, rep.tex.withAlpha,

@@ -30,6 +30,11 @@ public:
         m_nearDistance = nearDistance;
     }
     bool init(te::rhi::Device* dev, te::Span<const char* const> pakPaths, const char* sceneName);
+    // Manifest bo pak theo zone: chi mount pak ma zone can; --scene2 mount them pak zone 2 va go pak zone 1.
+    bool initWithManifest(te::rhi::Device* dev, const char* manifestPath, const char* sceneName);
+    // Android: manifest doc tu APK, pak mo qua opener (fd + offset trong APK).
+    bool initWithManifestMemory(te::rhi::Device* dev, te::Span<const te::u8> manifestBytes,
+                                te::resource::ResourceSystem::PakOpener opener, void* user, const char* sceneName);
     // Android: pak doc tu APK assets (PakFile copy bytes, buffer co the huy sau khi goi).
     bool initFromMemory(te::rhi::Device* dev, te::Span<const te::u8> pakBytes, const char* sceneName);
     // Android: pak nam trong APK (fd + offset tu AAsset_openFileDescriptor64) -> mmap thang, khong copy.
@@ -46,6 +51,7 @@ private:
     void ensureDepth(te::u32 w, te::u32 h);
     bool initResources();
     bool initScene(const char* sceneName);
+    bool mountZoneAndInit(const char* sceneName);
 
     te::rhi::Device* m_dev = nullptr;
     te::JobSystem m_jobs; // worker giai nen pak + ASTC cho loader async
@@ -63,6 +69,7 @@ private:
     te::resource::PakOpenMode m_pakMode = te::resource::PakOpenMode::Auto;
     te::u64 m_rssBefore = 0;
     const char* m_scene2 = nullptr;
+    bool m_useManifest = false;
     te::renderer::SceneHandle m_scene1, m_scene2Handle;
     te::rhi::TextureHandle m_depth;
     te::u32 m_depthW = 0, m_depthH = 0;

@@ -2,6 +2,7 @@
 // roi: sample_10_scene_viewer --pak cooked/008_SZ.pak --scene 008_SZ [--sync] [--walk] [--frames N] [--screenshot x.ppm]
 //      [--pak them.pak ...] [--scene2 <ten>] (frame 60 them zone, frame 120 go zone dau) [--budget-mb N] (cache GPU) [--hlod-scale S | --no-hlod]
 //      [--pak-mode mapped|stream|memory] (cach mo pak; mac dinh mmap) [--no-priority] [--near-dist N] (uu tien nap theo khoang cach)
+//      [--manifest cooked/<ten>.manifest] (bo pak theo zone: chi mount pak zone can; --scene2 mount/go pak theo zone)
 // Phim: chuot trai keo = xoay, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo.
 #include "sample_util.h"
 #include "viewer_app.h"
@@ -23,6 +24,7 @@ int main(int argc, char** argv) {
     const char* pakPaths[8] = {"cooked/008_SZ.pak"};
     u32 pakCount = 0; // 0 = mac dinh
     const char* scene2 = nullptr;
+    const char* manifestPath = nullptr;
     u32 budgetMb = 0;
     f32 hlodScale = 1.0f;
     resource::PakOpenMode pakMode = resource::PakOpenMode::Auto;
@@ -37,6 +39,8 @@ int main(int argc, char** argv) {
             screenshotPath = argv[++i];
         } else if (std::strcmp(argv[i], "--pak") == 0 && i + 1 < argc) {
             if (pakCount < 8) pakPaths[pakCount++] = argv[++i];
+        } else if (std::strcmp(argv[i], "--manifest") == 0 && i + 1 < argc) {
+            manifestPath = argv[++i];
         } else if (std::strcmp(argv[i], "--scene2") == 0 && i + 1 < argc) {
             scene2 = argv[++i];
         } else if (std::strcmp(argv[i], "--hlod-scale") == 0 && i + 1 < argc) {
@@ -84,7 +88,9 @@ int main(int argc, char** argv) {
     app.setHlodScale(hlodScale);
     app.setPakMode(pakMode);
     app.setLoadPriority(loadPriority, nearDist);
-    if (!app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName)) {
+    const bool ok = manifestPath ? app.initWithManifest(dev, manifestPath, sceneName)
+                                 : app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName);
+    if (!ok) {
         host.shutdown();
         return 1;
     }

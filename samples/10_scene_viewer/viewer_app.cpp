@@ -36,6 +36,36 @@ bool ViewerApp::init(Device* dev, Span<const char* const> pakPaths, const char* 
     return initScene(sceneName);
 }
 
+bool ViewerApp::initWithManifest(Device* dev, const char* manifestPath, const char* sceneName) {
+    m_dev = dev;
+    if (!initResources() || !m_res.loadManifest(manifestPath)) {
+        return false;
+    }
+    return mountZoneAndInit(sceneName);
+}
+
+bool ViewerApp::initWithManifestMemory(Device* dev, Span<const u8> manifestBytes,
+                                       resource::ResourceSystem::PakOpener opener, void* user, const char* sceneName) {
+    m_dev = dev;
+    if (!initResources() || !m_res.loadManifestFromMemory(manifestBytes, "")) {
+        return false;
+    }
+    m_res.setPakOpener(opener, user);
+    return mountZoneAndInit(sceneName);
+}
+
+bool ViewerApp::mountZoneAndInit(const char* sceneName) {
+    char path[256];
+    std::snprintf(path, sizeof(path), "scenes/%s", sceneName);
+    if (!m_res.mountScenePaks(resource::makeAssetId(path))) {
+        return false;
+    }
+    m_useManifest = true;
+    TE_LOG_INFO("sample", "manifest: %u pak mount cho zone '%s' (%u asset)", m_res.paksMounted(), sceneName,
+                m_res.stats().assetsRegistered);
+    return initScene(sceneName);
+}
+
 bool ViewerApp::initFromMemory(Device* dev, Span<const u8> pakBytes, const char* sceneName) {
     m_dev = dev;
     if (!initResources() || m_res.mountPakFromMemory(pakBytes) < 0) {
@@ -181,14 +211,29 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
         if (m_framesSinceRequest == 60) {
             char path[256];
             std::snprintf(path, sizeof(path), "scenes/%s", m_scene2);
-            m_scene2Handle = m_renderer.addScene(resource::makeAssetId(path));
-            TE_LOG_INFO("sample", "stream: them scene '%s' (%s)", m_scene2, m_scene2Handle.isValid() ? "ok" : "loi");
+            const resource::AssetId id2 = resource::makeAssetId(path);
+            if (m_useManifest && !m_res.mountScenePaks(id2)) {
+                TE_LOG_ERROR("sample", "stream: khong mount duoc pak cua '%s'", m_scene2);
+            }
+            m_scene2Handle = m_renderer.addScene(id2);
+            TE_LOG_INFO("sample", "stream: them scene '%s' (%s); pak mount %u, map %.1f MB, %u asset", m_scene2,
+                        m_scene2Handle.isValid() ? "ok" : "loi", m_res.paksMounted(),
+                        static_cast<double>(m_res.stats().pakMappedBytes) / 1e6, m_res.stats().assetsRegistered);
         } else if (m_framesSinceRequest == 120) {
+            const resource::AssetId id1 = m_renderer.sceneId(m_scene1);
             m_renderer.removeScene(m_scene1);
+            if (m_useManifest) {
+                m_res.unmountScenePaks(id1);
+                m_res.update(0.0f);
+            }
             const renderer::SceneRenderStats& s = m_renderer.stats();
-            TE_LOG_INFO("sample", "stream: go scene dau -> cache %.1f MB (%.1f MB 0 ref), xoa %u muc, %u mesh %u tex",
+            TE_LOG_INFO("sample",
+                        "stream: go scene dau -> cache %.1f MB (%.1f MB 0 ref), xoa %u muc, %u mesh %u tex; pak mount "
+                        "%u, map %.1f MB, %u asset",
                         static_cast<double>(s.gpuVertexBytes + s.gpuIndexBytes + s.gpuTextureBytes) / 1e6,
-                        static_cast<double>(s.gpuUnusedBytes) / 1e6, s.evictions, s.meshes, s.textures);
+                        static_cast<double>(s.gpuUnusedBytes) / 1e6, s.evictions, s.meshes, s.textures,
+                        m_res.paksMounted(), static_cast<double>(m_res.stats().pakMappedBytes) / 1e6,
+                        m_res.stats().assetsRegistered);
         }
     }
     if (!m_nearLogged && m_renderer.stats().loadNearReady) {

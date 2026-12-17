@@ -20,7 +20,27 @@ using namespace te::rhi;
 namespace {
 
 constexpr const char* kPakAsset = "008_SZ.pak";
+constexpr const char* kManifestAsset = "zones.manifest"; // bo pak theo zone (te_cooker nhieu --input)
 constexpr const char* kScene = "008_SZ";
+
+// Opener cho ResourceSystem: pak nam trong APK (noCompress) -> fd + offset.
+bool openPakInApk(void* user, const char* name, platform::FileHandle& file, u64& offset, u64& size) {
+    AAssetManager* am = static_cast<AAssetManager*>(user);
+    AAsset* a = AAssetManager_open(am, name, AASSET_MODE_RANDOM);
+    if (!a) {
+        return false;
+    }
+    off64_t start = 0, length = 0;
+    const int fd = AAsset_openFileDescriptor64(a, &start, &length);
+    AAsset_close(a);
+    u64 fileSize = 0;
+    if (fd < 0 || !platform::fileFromPosixFd(fd, file, fileSize)) {
+        return false;
+    }
+    offset = static_cast<u64>(start);
+    size = static_cast<u64>(length);
+    return true;
+}
 
 bool readAsset(AAssetManager* am, const char* name, Vector<u8>& out) {
     AAsset* a = AAssetManager_open(am, name, AASSET_MODE_BUFFER);
@@ -68,7 +88,17 @@ struct State {
                     dev->caps().astc ? 1 : 0);
         Stopwatch sw;
         AAssetManager* am = host->app()->activity->assetManager;
-        // Uu tien mmap thang tu APK (asset khong nen -> co fd + offset); khong duoc thi copy vao RAM.
+        // Co manifest (bo pak theo zone) -> chi mount pak zone can, mo qua fd trong APK.
+        Vector<u8> manifest(systemAllocator(), MemTag::Game);
+        if (AAsset* ma = AAssetManager_open(am, kManifestAsset, AASSET_MODE_BUFFER)) {
+            AAsset_close(ma);
+            if (readAsset(am, kManifestAsset, manifest)) {
+                appReady = app.initWithManifestMemory(dev, manifest.span(), &openPakInApk, am, kScene);
+                TE_LOG_INFO("sample", "manifest %s: nap scene + GPU: %.0f ms", kManifestAsset, sw.elapsedMs());
+                return;
+            }
+        }
+        // Khong co manifest: 1 pak. Uu tien mmap thang tu APK (asset khong nen -> co fd + offset); khong duoc thi copy.
         platform::FileHandle fh;
         u64 fileSize = 0;
         off64_t start = 0, length = 0;

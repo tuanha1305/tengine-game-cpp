@@ -42,7 +42,7 @@ struct StringTable {
 
 } // namespace
 
-bool SceneCooker::cook(ImportedScene& scene, resource::PakWriter& pak, CookReport& rep) {
+bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookReport& rep) {
     using namespace resource;
     Stopwatch sw;
 

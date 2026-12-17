@@ -109,6 +109,8 @@ public:
     // Tuong thich 1 scene: requestScene = go het + addScene; loadScene = requestScene + waitScene (dong bo);
     // unloadScene() = go het scene.
     TE_API bool requestScene(resource::AssetId sceneId);
+    // Id asset scene cua handle (kInvalidAssetId neu handle chet).
+    TE_API resource::AssetId sceneId(SceneHandle h) const noexcept;
     TE_API bool loadScene(resource::AssetId sceneId);
     TE_API void unloadScene();
     // Bom loader: nhan blob da giai nen, tao GPU theo ngan sach, kich hoat renderable, LRU. render() tu goi.

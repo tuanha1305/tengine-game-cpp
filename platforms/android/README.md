@@ -53,6 +53,8 @@ shared nên APK sample dùng `c++_shared` (thêm `libc++_shared.so`). `vsync = f
 Kéo file nhị phân từ máy phải dùng `adb exec-out run-as <pkg> cat files/x.ppm > x.ppm` (`adb shell` trên
 Windows đổi LF→CRLF, ảnh bị lệch kênh màu theo dải).
 
+Có `zones.manifest` trong assets (cook nhiều `--input`) thì viewer đọc manifest và `mountScenePaks` qua `setPakOpener`
+(mỗi pak = fd + offset trong APK); không có thì mount 1 pak `008_SZ.pak`.
 Pak trong APK để `noCompress "pak"` (zstd bên trong rồi) → `AAsset_openFileDescriptor64` cho fd + offset → `mountPakFromFile` mmap
 thẳng, không copy vào heap (MuMu: `.apk mmap` PSS 7 MB sau khi thả trang, native heap 10,8 MB); asset bị nén thì fallback
 đọc buffer → `mountPakFromMemory`.

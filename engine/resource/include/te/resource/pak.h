@@ -85,6 +85,8 @@ public:
     PakWriter() = default;
     ~PakWriter() = default;
     TE_NONCOPYABLE(PakWriter);
+    PakWriter(PakWriter&&) noexcept = default;
+    PakWriter& operator=(PakWriter&&) noexcept = default;
 
     void setSourceClass(SourceClass sc) noexcept { m_sourceClass = sc; }
     void setCompression(PakCompression c, int zstdLevel = 19) noexcept {

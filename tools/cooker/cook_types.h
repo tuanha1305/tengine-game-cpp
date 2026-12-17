@@ -31,6 +31,7 @@ struct Options {
     f32 hlodRatio = 0.25f;       // ti le tam giac proxy
     bool hlod = true;
     u32 hlodTexture = 256;       // tile texture proxy HLOD (0 = khong atlas HLOD)
+    bool singlePak = false;      // gop het vao 1 pak (manifest van ghi)
     std::string overrides;  // file override theo ten node
     std::string textureDir; // thu muc texture cho override (rong = <glb>/../textures/<stem>)
 };

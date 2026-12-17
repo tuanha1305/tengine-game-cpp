@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 #include <te/resource/asset_views.h>
+#include <te/resource/manifest.h>
 #include <te/resource/pak.h>
 #include <te/resource/resource.h>
 #include <te/resource/vertex_packing.h>
 
 #include <cmath>
+#include <filesystem>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -349,4 +351,185 @@ TEST_CASE("resource: pak tu file - mapped / stream / memory + async stream") {
         rs.shutdown();
     }
     std::remove(path);
+}
+
+TEST_CASE("resource: bo pak theo zone + manifest (PakSetWriter -> mount/unmount theo scene)") {
+    // 2 scene: A dung mesh mA + mat (tex T); B dung mesh mB + cung mat (tex T) -> mat, T dung chung; mA/mB rieng.
+    auto makeMat = [](const char* name, AssetId tex) {
+        MaterialHeader m;
+        m.header.type = static_cast<u16>(AssetType::Material);
+        m.header.size = sizeof(MaterialHeader);
+        m.baseColorTexture = tex;
+        std::strncpy(m.name, name, sizeof(m.name) - 1);
+        Vector<u8> b;
+        b.resize(sizeof(m));
+        std::memcpy(b.data(), &m, sizeof(m));
+        return b;
+    };
+    auto makeScene = [](AssetId mesh, AssetId mat) {
+        SceneHeader h;
+        h.header.type = static_cast<u16>(AssetType::Scene);
+        h.nodeCount = 1;
+        h.renderableCount = 1;
+        h.nodesOffset = alignUp(static_cast<u32>(sizeof(SceneHeader)), 16u);
+        h.renderablesOffset = h.nodesOffset + static_cast<u32>(sizeof(SceneNode));
+        h.stringsOffset = h.renderablesOffset + static_cast<u32>(sizeof(SceneRenderable));
+        h.stringsSize = 1;
+        h.header.size = h.stringsOffset + 1;
+        Vector<u8> b;
+        b.resize(h.header.size);
+        std::memset(b.data(), 0, b.size());
+        std::memcpy(b.data(), &h, sizeof(h));
+        SceneNode n;
+        std::memcpy(b.data() + h.nodesOffset, &n, sizeof(n));
+        SceneRenderable r;
+        r.mesh = mesh;
+        r.material = mat;
+        std::memcpy(b.data() + h.renderablesOffset, &r, sizeof(r));
+        return b;
+    };
+    Vector<u8> blobA, blobB, blobT;
+    blobA.resize(4000); blobB.resize(5000); blobT.resize(3000);
+    for (usize i = 0; i < blobA.size(); ++i) blobA[i] = static_cast<u8>(i / 3);
+    for (usize i = 0; i < blobB.size(); ++i) blobB[i] = static_cast<u8>(i / 5);
+    for (usize i = 0; i < blobT.size(); ++i) blobT[i] = static_cast<u8>(i / 7);
+    const AssetId mA = makeAssetId("meshes/a"), mB = makeAssetId("meshes/b"), tex = makeAssetId("textures/t"),
+                  mat = makeAssetId("materials/m"), sA = makeAssetId("scenes/za"), sB = makeAssetId("scenes/zb");
+    PakSetWriter w;
+    REQUIRE(w.add("meshes/a", AssetType::Mesh, blobA.span()));
+    REQUIRE(w.add("meshes/b", AssetType::Mesh, blobB.span()));
+    REQUIRE(w.add("textures/t", AssetType::Texture, blobT.span()));
+    REQUIRE(w.add("materials/m", AssetType::Material, makeMat("m", tex).span()));
+    REQUIRE(w.add("scenes/za", AssetType::Scene, makeScene(mA, mat).span()));
+    REQUIRE(w.add("scenes/zb", AssetType::Scene, makeScene(mB, mat).span()));
+    REQUIRE(w.add("extra/orphan", AssetType::Unknown, Span<const u8>(blobT.data(), 100))); // khong zone nao -> chung
+    CHECK(!w.add("Meshes/A", AssetType::Mesh, blobA.span()));
+
+    SUBCASE("1 zone -> 1 pak") {
+        PakSetWriter one;
+        REQUIRE(one.add("meshes/a", AssetType::Mesh, blobA.span()));
+        REQUIRE(one.add("scenes/solo", AssetType::Scene, makeScene(mA, kInvalidAssetId).span()));
+        PakSetWriter::Output out;
+        REQUIRE(one.build("base", out));
+        REQUIRE(out.paks.size() == 1);
+        CHECK(std::strcmp(out.paks[0].name, "solo.pak") == 0);
+        CHECK(out.paks[0].assets == 2);
+        CHECK(out.sharedAssets == 0);
+        const ManifestView mv = ManifestView::parse(out.manifest.span());
+        REQUIRE(mv.valid());
+        CHECK(mv.header->pakCount == 1);
+        CHECK(mv.header->sceneCount == 1);
+        CHECK(mv.sceneDeps(mv.scenes()[0]).size() == 1);
+    }
+    SUBCASE("nhieu zone: pak rieng + pak chung, manifest, mount/unmount theo scene") {
+        const char* dir = "te_test_zones";
+        std::filesystem::create_directories(dir);
+        PakSetWriter::Output out;
+        REQUIRE(w.writeFiles(dir, "zones", &out));
+        REQUIRE(out.paks.size() == 3);
+        CHECK(std::strcmp(out.paks[0].name, "za.pak") == 0);
+        CHECK(std::strcmp(out.paks[1].name, "zb.pak") == 0);
+        CHECK(std::strcmp(out.paks[2].name, "zones_shared.pak") == 0);
+        CHECK(out.paks[0].assets == 2); // mesh a + scene za
+        CHECK(out.paks[1].assets == 2);
+        CHECK(out.paks[2].assets == 3); // mat, tex, orphan
+        CHECK(out.sharedAssets == 3);
+        const ManifestView mv = ManifestView::parse(out.manifest.span());
+        REQUIRE(mv.valid());
+        CHECK(mv.header->pakCount == 3);
+        CHECK(mv.header->assetCount == 7);
+        CHECK((mv.paks()[2].flags & ManifestPakFlag_Shared) != 0u);
+        const ManifestScene* msA = mv.findScene(sA);
+        REQUIRE(msA);
+        CHECK(std::strcmp(mv.string(msA->nameOffset), "za") == 0);
+        REQUIRE(mv.sceneDeps(*msA).size() == 2);
+        CHECK(mv.sceneDeps(*msA)[0] == 0);
+        CHECK(mv.sceneDeps(*msA)[1] == 2);
+        const ManifestAsset* maT = mv.findAsset(tex);
+        REQUIRE(maT);
+        CHECK(maT->pak == 2);
+        CHECK(maT->rawSize == 3000);
+
+        JobSystem jobs;
+        JobSystem::Config jc;
+        jc.workerCount = 1;
+        REQUIRE(jobs.init(jc));
+        ResourceSystem rs;
+        ResourceConfig cfg;
+        cfg.jobs = &jobs;
+        REQUIRE(rs.init(cfg));
+        REQUIRE(rs.loadManifest("te_test_zones/zones.manifest"));
+        CHECK(!rs.hasAsset(mA));
+        ManifestAsset ma;
+        CHECK(rs.findManifestAsset(mA, ma));
+        CHECK(ma.pak == 0);
+        CHECK(!rs.mountScenePaks(makeAssetId("scenes/khong")));
+        // zone A: za.pak + shared
+        REQUIRE(rs.mountScenePaks(sA));
+        CHECK(rs.paksMounted() == 2);
+        CHECK(rs.hasAsset(mA));
+        CHECK(rs.hasAsset(tex));
+        CHECK(!rs.hasAsset(mB));
+        Vector<u8> blob;
+        REQUIRE(rs.loadBlob(mA, blob, AssetType::Mesh));
+        CHECK(blob.size() == 4000);
+        // zone B them zb.pak; shared da co
+        REQUIRE(rs.mountScenePaks(sB));
+        CHECK(rs.paksMounted() == 3);
+        CHECK(rs.stats().pakMounts == 3);
+        CHECK(rs.hasAsset(mB));
+        // go A: za.pak di, shared con (B dung)
+        REQUIRE(rs.unmountScenePaks(sA));
+        CHECK(rs.paksMounted() == 2);
+        CHECK(!rs.hasAsset(mA));
+        CHECK(rs.hasAsset(tex));
+        CHECK(rs.hasAsset(mB));
+        CHECK(!rs.unmountScenePaks(sA)); // da go
+        // mount lai A: dung lai slot trong
+        REQUIRE(rs.mountScenePaks(sA));
+        CHECK(rs.paksMounted() == 3);
+        CHECK(rs.pakCount() == 3);
+        AssetInfo info;
+        REQUIRE(rs.findAsset(mA, info));
+        CHECK(info.rawSize == 4000);
+        // unmount hoan khi con job doc: yeu cau async tu zb.pak roi go B
+        LoadHandle h;
+        REQUIRE(rs.requestLoad(mB, h) == LoadRequestResult::Ok);
+        const bool immediate = rs.unmountScenePaks(sB); // true (da go hoac hoan)
+        CHECK(immediate);
+        rs.waitLoads();
+        REQUIRE(rs.takeBlob(h, blob)); // blob van toan ven
+        CHECK(blob.size() == 5000);
+        rs.update(0.0f); // go hoan
+        CHECK(rs.paksMounted() == 2);
+        CHECK(!rs.hasAsset(mB));
+        CHECK(rs.hasAsset(tex)); // A van dung shared
+        REQUIRE(rs.unmountScenePaks(sA));
+        rs.update(0.0f);
+        CHECK(rs.paksMounted() == 0);
+        CHECK(rs.stats().assetsRegistered == 0);
+        CHECK(rs.stats().pakMappedBytes == 0);
+        rs.shutdown();
+        jobs.shutdown();
+        std::filesystem::remove_all(dir);
+    }
+    SUBCASE("manifest: pak sai hash bi tu choi") {
+        const char* dir = "te_test_zones2";
+        std::filesystem::create_directories(dir);
+        REQUIRE(w.writeFiles(dir, "zones"));
+        // ghi de za.pak bang pak khac (hash table khac)
+        PakWriter other;
+        REQUIRE(other.add("meshes/a", AssetType::Mesh, Span<const u8>(blobA.data(), 10)));
+        REQUIRE(other.writeFile("te_test_zones2/za.pak"));
+        ResourceSystem rs;
+        ResourceConfig cfg;
+        REQUIRE(rs.init(cfg));
+        REQUIRE(rs.loadManifest("te_test_zones2/zones.manifest"));
+        CHECK(!rs.mountScenePaks(sA));
+        CHECK(rs.paksMounted() == 0);
+        REQUIRE(rs.mountScenePaks(sB)); // zb + shared van tot
+        CHECK(rs.paksMounted() == 2);
+        rs.shutdown();
+        std::filesystem::remove_all(dir);
+    }
 }

@@ -2,6 +2,7 @@
 #include "cook_texture.h"
 #include "cook_types.h"
 
+#include <te/resource/manifest.h>
 #include <te/resource/pak.h>
 
 namespace te::cook {
@@ -20,7 +21,7 @@ class SceneCooker {
 public:
     SceneCooker(const Options& opt, TextureEncoder& texEncoder) : m_opt(opt), m_texEncoder(texEncoder) {}
     // scene bi sua tai cho (atlas/merge them anh, material, mesh, node).
-    bool cook(ImportedScene& scene, resource::PakWriter& pak, CookReport& report);
+    bool cook(ImportedScene& scene, resource::PakSetWriter& pak, CookReport& report);
 
 private:
     const Options& m_opt;

@@ -9,10 +9,13 @@ te_cooker --input <file.glb|thu muc> [--output cooked] [--name <pak>] [--platfor
           [--texture-format auto|rgba8|astc4x4|astc6x6|astc8x8] [--astc-quality fastest|fast|medium|thorough]
           [--overrides <file>] [--texture-dir <dir>]
           [--no-atlas] [--atlas-size N] [--merge N] [--merge-cell N]
-          [--cell N] [--hlod-dist N] [--hlod-ratio R] [--hlod-tex N] [--no-hlod]
+          [--cell N] [--hlod-dist N] [--hlod-ratio R] [--hlod-tex N] [--no-hlod] [--single-pak]
 ```
 
-Mỗi file glTF → 1 asset `scenes/<stem>`; tất cả vào `<output>/<name>.pak`. `--tier low` ép `--max-texture 512`.
+`--input` lặp lại được (file hoặc thư mục). Mỗi file glTF → 1 asset `scenes/<stem>` = 1 zone → `<output>/<stem>.pak`;
+asset mà ≥ 2 zone dùng (texture/mesh trùng hash) hoặc không zone nào dùng → `<output>/<name>_shared.pak`; luôn kèm
+`<output>/<name>.manifest` (bảng pak + hash, asset → pak, scene → pak cần; xem `te/resource/manifest.h`). 1 zone →
+chỉ `<stem>.pak`. `--single-pak` gộp hết vào `<name>.pak`. `--tier low` ép `--max-texture 512`.
 `--source-class reference` + `--release` bị từ chối (docs/06 §0); pak ghi `sourceClass` để runtime kiểm tra lại.
 
 ## Các bước
@@ -102,7 +105,19 @@ riêng `<node>_override` (mesh dùng chung được clone). Ví dụ `overrides/
 `FXWater01` = alpha_blend màu nước, bỏ `SkyCube` (scale 50 000, không texture) và `Sun/Moon/Star/MilkyWay` (quad 5 000 đơn vị đặt ở
 gốc, vị trí do script ngày-đêm của game đặt lúc chạy; chờ hệ ngày-đêm).
 
+## Pak theo zone + manifest
+
+```
+te_cooker --input .../008_SZ.glb --input .../018_JY.glb --name zones --output cooked --source-class reference --overrides overrides/008_SZ.txt
+→ cooked/008_SZ.pak (14,1 MB, 181 asset)  cooked/018_JY.pak (0,5 MB, 33)  cooked/zones_shared.pak (0,1 MB, 15)  cooked/zones.manifest (12 KB)
+```
+
+Phụ thuộc tính từ blob đã cook (scene → mesh/material, material → texture), không cần cooker báo. Runtime:
+`ResourceSystem::loadManifest` rồi `mountScenePaks(scene)` mount đúng pak zone cần (kiểm tra hash khớp manifest),
+`unmountScenePaks` gỡ pak không zone nào dùng (hoãn nếu còn job đọc). Override theo tên node áp cho mọi file đầu vào
+(node không có thì cảnh báo). Chưa: dictionary zstd theo loại, patch/diff manifest, pak theo tier.
+
 ## Chưa làm (theo docs/06 §7)
 
 ETC2 (chỉ khi cần), pad non-pow2, primitive Unity mặc định,
-PVS + HLOD nhiều cấp, skeleton/animation, pak theo zone + manifest phụ thuộc, incremental cache, chạy song song.
+PVS + HLOD nhiều cấp, skeleton/animation, incremental cache, chạy song song, dictionary zstd, patch manifest.

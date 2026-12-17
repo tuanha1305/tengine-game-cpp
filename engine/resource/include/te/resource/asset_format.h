@@ -231,6 +231,62 @@ struct PakEntry {
 };
 static_assert(sizeof(PakEntry) == 40);
 
+// ---------------------------------------------------------------------------
+// Manifest: danh sach pak + asset + scene (zone) va pak moi scene can (docs/02 §4.5). Cooker ghi 1 manifest cho
+// 1 bo pak (1 pak/zone + 1 pak chung cho asset >= 2 zone dung). Runtime doc manifest de biet mount pak nao cho
+// zone, kiem tra hash pak, tim asset chua mount.
+// Layout: [ManifestHeader][ManifestPak * pakCount][ManifestAsset * assetCount][ManifestScene * sceneCount]
+//         [u16 deps * depCount][strings]
+inline constexpr u32 kManifestMagic = fourcc('T', 'E', 'M', 'F');
+inline constexpr u16 kManifestVersion = 1;
+
+struct ManifestHeader {
+    u32 magic = kManifestMagic;
+    u16 version = kManifestVersion;
+    u8 sourceClass = 0; // SourceClass cua ca bo
+    u8 pad = 0;
+    u32 pakCount = 0;
+    u32 assetCount = 0;
+    u32 sceneCount = 0;
+    u32 depCount = 0;
+    u32 stringsSize = 0;
+    u32 paksOffset = 0;
+    u32 assetsOffset = 0;
+    u32 scenesOffset = 0;
+    u32 depsOffset = 0;
+    u32 stringsOffset = 0;
+    u64 contentHash = 0; // hash bang asset (so sanh phien ban manifest)
+};
+static_assert(sizeof(ManifestHeader) == 56);
+
+struct ManifestPak {
+    u32 nameOffset = 0;  // ten file pak (cung thu muc voi manifest), vd "008_SZ.pak"
+    u32 entryCount = 0;
+    u64 size = 0;        // byte file
+    u64 contentHash = 0; // = PakHeader::contentHash (hash bang entry) de kiem tra pak dung phien ban
+    u32 flags = 0;       // ManifestPakFlag
+    u32 pad = 0;
+};
+static_assert(sizeof(ManifestPak) == 32);
+enum ManifestPakFlags : u32 { ManifestPakFlag_Shared = 1u << 0 };
+
+struct ManifestAsset {
+    AssetId id = kInvalidAssetId;
+    u32 pathOffset = 0;
+    u32 rawSize = 0;
+    u16 type = 0; // AssetType
+    u16 pak = 0;  // index vao bang pak
+    u32 pad = 0;
+};
+static_assert(sizeof(ManifestAsset) == 24);
+
+struct ManifestScene {
+    AssetId id = kInvalidAssetId; // asset Scene
+    u32 nameOffset = 0;           // ten zone (stem), vd "008_SZ"
+    u16 firstDep = 0, depCount = 0; // pak can mount (pak rieng + pak chung), index vao bang deps
+};
+static_assert(sizeof(ManifestScene) == 16);
+
 // Hash duong dan logic -> AssetId. Chuan hoa: chu thuong, '\\' -> '/'.
 TE_API AssetId makeAssetId(const char* logicalPath);
 TE_API AssetId makeAssetId(const char* logicalPath, usize len);
