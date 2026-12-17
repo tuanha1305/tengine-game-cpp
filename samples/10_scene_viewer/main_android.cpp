@@ -12,6 +12,7 @@
 #include <android/asset_manager.h>
 #include <game-activity/native_app_glue/android_native_app_glue.h>
 
+#include <cmath>
 #include <cstdio>
 
 using namespace te;
@@ -164,6 +165,10 @@ extern "C" void android_main(android_app* androidApp) {
     f64 lastT = 0.0;
     Stopwatch statSw;
     u32 statFrames = 0;
+    // Cham: 1 ngon keo = xoay (di bo: nhin), 2 ngon pinch = zoom (di bo: len/xuong), 2 ngon keo = di chuyen muc tieu,
+    // cham = tu xoay bat/tat, cham doi = orbit <-> di bo.
+    platform::TouchGesture gesture;
+    f32 touchDrag = 0.0f, touchPan = 0.0f, touchPinch = 0.0f; // cong don 1 luot cham de log
 
     for (;;) {
         const bool idle = !host.hasSurface() || !host.isResumed() || !st.appReady;
@@ -176,10 +181,33 @@ extern "C" void android_main(android_app* androidApp) {
         clock.tick();
         const f32 dt = static_cast<f32>(clock.elapsed - lastT);
         lastT = clock.elapsed;
+        gesture.feed(host.touchEvents(), clock.elapsed);
+        const platform::TouchGestureFrame g = gesture.take(clock.elapsed);
+        const f32 w = static_cast<f32>(host.width() ? host.width() : 1u);
+        const f32 h = static_cast<f32>(host.height() ? host.height() : 1u);
+        ViewerInput vi;
+        vi.orbitDx = -g.dragDx / w * 5.0f; // keo het chieu ngang ~ 290 do
+        vi.orbitDy = g.dragDy / h * 3.0f;
+        vi.zoom = g.pinch * 10.0f;                           // pinch 10% ~ 1 nac lan chuot
+        vi.panForward = -g.panDy / h * 25.0f;                // 2 ngon keo nua man hinh = 25% khoang cach
+        vi.panRight = g.panDx / w * 25.0f;
+        vi.toggleAutoRotate = g.taps == 1;
+        vi.toggleWalk = g.taps == 2;
+        touchDrag += std::fabs(g.dragDx) + std::fabs(g.dragDy);
+        touchPan += std::fabs(g.panDx) + std::fabs(g.panDy);
+        touchPinch += g.pinch;
+        if (g.taps) {
+            TE_LOG_INFO("sample", "touch: cham %s", g.taps == 2 ? "doi -> doi orbit/di bo" : "don -> tu xoay");
+        }
+        if (g.fingers == 0 && (touchDrag > 0.0f || touchPan > 0.0f || touchPinch != 0.0f)) {
+            TE_LOG_INFO("sample", "touch: keo %.0f px, pan %.0f px, pinch %.2f", static_cast<double>(touchDrag),
+                        static_cast<double>(touchPan), static_cast<double>(touchPinch));
+            touchDrag = touchPan = touchPinch = 0.0f;
+        }
         if (!st.dev->beginFrame()) {
             continue;
         }
-        st.app.render(host.width(), host.height(), dt, static_cast<f32>(clock.elapsed), ViewerInput{});
+        st.app.render(host.width(), host.height(), dt, static_cast<f32>(clock.elapsed), vi);
         if (clock.frameIndex == 60) {
             char path[512];
             std::snprintf(path, sizeof(path), "%s/te_screenshot.ppm", host.internalDataPath());

@@ -5,6 +5,7 @@ add_executable(te_tests
   test_core_math.cpp
   test_core_jobs.cpp
   test_core_misc.cpp
+  test_platform_touch.cpp
   test_rhi_null.cpp
   test_rhi_golden.cpp
   test_resource_pak.cpp

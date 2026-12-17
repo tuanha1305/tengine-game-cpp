@@ -62,7 +62,12 @@ thẳng, không copy vào heap (MuMu: `.apk mmap` PSS 7 MB sau khi thả trang, 
 Sample 10 (`viewer`, 2026-12-17, MuMu): pak `008_SZ` ASTC 6×6 9,0 MB đọc từ `AAssetManager` 51 ms, nạp scene + upload GPU
 618 ms (Vulkan) / 314 ms (GLES3), 16,7 ms/frame cả hai backend (vsync 60; cull 0,3–0,5 ms, record 0,3 ms Vulkan / 1,2 ms
 GLES3), 185 draw call, 7,3 MB texture ASTC nạp thẳng (`caps.astc = 1`). Lớp dịch Vulkan của MuMu báo `dev tex 117 MB` vì
-giải nén ASTC trên host; GLES3 báo 15,6 MB (số thật của máy ARM). Chưa có touch: camera tự xoay.
+giải nén ASTC trên host; GLES3 báo 15,6 MB (số thật của máy ARM).
+
+Touch (`te/platform/touch.h`, `AndroidHost::touchEvents()` từ `GameActivityMotionEvent`): 1 ngón kéo = xoay (đi bộ:
+nhìn), 2 ngón pinch = zoom (đi bộ: lên/xuống), 2 ngón kéo = dời mục tiêu, chạm = bật/tắt tự xoay, chạm đôi = orbit ↔
+đi bộ. `TouchGesture` không phụ thuộc nền (test `test_platform_touch.cpp`); thử trên MuMu qua `adb shell input
+swipe/tap` (pinch chưa giả lập được, chỉ có test đơn vị).
 
 Lưu ý: CI job Android chỉ build thư viện engine bằng CMake thuần (không Gradle, không prefab) → host
 GameActivity và APK chưa được build trên CI. Chưa chạy trên điện thoại thật.

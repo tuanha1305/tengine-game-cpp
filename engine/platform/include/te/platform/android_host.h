@@ -3,7 +3,9 @@
 // Mo hinh: android_main() cua app tao AndroidHost, dang ky handler, moi vong lap goi pollEvents() roi ve.
 // Event duoc giao DONG BO trong pollEvents(): SurfaceLost phai huy swapchain/device ngay trong handler,
 // vi sau khi glue tra ve TERM_WINDOW thi ANativeWindow bi huy.
+#include <te/core/containers/vector.h>
 #include <te/core/types.h>
+#include <te/platform/touch.h>
 
 struct android_app;
 struct ANativeWindow;
@@ -44,6 +46,8 @@ public:
     u32 width() const noexcept { return m_width; }
     u32 height() const noexcept { return m_height; }
     android_app* app() const noexcept { return m_app; }
+    // Su kien cham cua lan pollEvents() gan nhat (GameActivityMotionEvent -> TouchEvent, theo thu tu); xoa o lan sau.
+    Span<const TouchEvent> touchEvents() const noexcept { return m_touch.span(); }
     // Duong dan internal storage (files dir) de luu cache/pipeline cache.
     const char* internalDataPath() const;
     // JNIEnv* cua thread android_main (attach lan dau, detach khi huy host) va jobject GameActivity:
@@ -62,6 +66,7 @@ private:
     AndroidEventFn m_handler = nullptr;
     void* m_handlerUser = nullptr;
     u32 m_width = 0, m_height = 0;
+    Vector<TouchEvent> m_touch;
     bool m_resumed = false, m_focused = false, m_destroyed = false;
     void* m_jniEnv = nullptr;
     bool m_jniAttached = false;

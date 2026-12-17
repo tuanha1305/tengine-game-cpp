@@ -2,6 +2,7 @@
 #include <te/core/log.h>
 #include <te/platform/android_host.h>
 
+#include <android/input.h>
 #include <android/looper.h>
 #include <jni.h>
 #include <android/native_window.h>
@@ -114,6 +115,7 @@ void AndroidHost::handleCmd(int32_t cmd) {
 }
 
 bool AndroidHost::pollEvents(bool block) {
+    m_touch.clear();
     for (;;) {
         android_poll_source* source = nullptr;
         const int timeoutMs = block ? -1 : 0;
@@ -133,8 +135,42 @@ bool AndroidHost::pollEvents(bool block) {
         }
         block = false; // da co 1 event, xa not phan con lai khong block
     }
-    // Xa input buffer (bat buoc voi GameActivity de hang doi khong day). Input that: Phase 1.
+    // Input buffer cua GameActivity: motion -> TouchEvent (phai xa de hang doi khong day).
     if (android_input_buffer* ib = android_app_swap_input_buffers(m_app)) {
+        for (u64 i = 0; i < ib->motionEventsCount; ++i) {
+            const GameActivityMotionEvent& ev = ib->motionEvents[i];
+            const i32 act = ev.action & AMOTION_EVENT_ACTION_MASK;
+            const u32 idx = static_cast<u32>(ev.action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
+                            AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+            auto push = [&](u32 p, TouchPhase ph) {
+                if (p >= ev.pointerCount) {
+                    return;
+                }
+                TouchEvent t;
+                t.id = ev.pointers[p].id;
+                t.phase = ph;
+                t.x = GameActivityPointerAxes_getX(&ev.pointers[p]);
+                t.y = GameActivityPointerAxes_getY(&ev.pointers[p]);
+                m_touch.pushBack(t);
+            };
+            switch (act) {
+            case AMOTION_EVENT_ACTION_DOWN:
+            case AMOTION_EVENT_ACTION_POINTER_DOWN: push(idx, TouchPhase::Down); break;
+            case AMOTION_EVENT_ACTION_UP:
+            case AMOTION_EVENT_ACTION_POINTER_UP: push(idx, TouchPhase::Up); break;
+            case AMOTION_EVENT_ACTION_MOVE:
+                for (u32 p = 0; p < ev.pointerCount; ++p) {
+                    push(p, TouchPhase::Move);
+                }
+                break;
+            case AMOTION_EVENT_ACTION_CANCEL:
+                for (u32 p = 0; p < ev.pointerCount; ++p) {
+                    push(p, TouchPhase::Cancel);
+                }
+                break;
+            default: break;
+            }
+        }
         if (ib->motionEventsCount) {
             android_app_clear_motion_events(ib);
         }
