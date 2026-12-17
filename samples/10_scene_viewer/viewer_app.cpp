@@ -17,9 +17,11 @@ bool ViewerApp::initResources() {
     rc.allowReferenceAssets = true; // sample dev; build ship tat qua TE_ALLOW_REFERENCE_ASSETS=OFF
     rc.jobs = &m_jobs;
     rc.pakMode = m_pakMode;
+    rc.hotReload = m_hotReload;
     m_rssBefore = platform::queryProcessResidentBytes();
-    TE_LOG_INFO("sample", "job system: %u worker; nap scene %s; pak %s", m_jobs.workerCount(),
-                m_syncLoad ? "dong bo" : "async", resource::pakOpenModeName(m_pakMode));
+    TE_LOG_INFO("sample", "job system: %u worker; nap scene %s; pak %s%s", m_jobs.workerCount(),
+                m_syncLoad ? "dong bo" : "async", resource::pakOpenModeName(m_pakMode),
+                m_hotReload ? "; hot-reload bat" : "");
     return m_res.init(rc);
 }
 
@@ -162,6 +164,16 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
     u32 sw = 0, sh = 0;
     m_dev->swapchainSize(sw, sh);
     ensureDepth(sw ? sw : width, sh ? sh : height);
+    m_res.update(dt); // go pak hoan + poll hot-reload
+    if (m_renderer.stats().hotAssets != m_hotLogged) {
+        m_hotLogged = m_renderer.stats().hotAssets;
+        const renderer::SceneRenderStats& s = m_renderer.stats();
+        TE_LOG_INFO("sample", "hot-reload: %u asset doi, %u scene nap lai, %u muc cache bo; pak mo lai %u lan",
+                    s.hotAssets, s.hotScenes, s.hotEvictions, m_res.stats().hotReloads);
+        m_readyLogged = false; // log lai "san sang sau N frame"
+        m_framesSinceRequest = 0;
+        m_loadSw.reset();
+    }
 
     if (in.toggleAutoRotate) {
         m_autoRotate = !m_autoRotate;

@@ -533,3 +533,102 @@ TEST_CASE("resource: bo pak theo zone + manifest (PakSetWriter -> mount/unmount 
         std::filesystem::remove_all(dir);
     }
 }
+
+#if defined(TE_ENABLE_HOTRELOAD)
+namespace {
+void writeHotPak(const char* path, u32 variant) {
+    PakWriter w;
+    w.setSourceClass(SourceClass::Production);
+    Vector<u8> a, b, c;
+    a.resize(3000);
+    for (usize k = 0; k < a.size(); ++k) a[k] = static_cast<u8>(k * 7 + variant); // doi theo variant
+    b.resize(2000 + variant * 100); // giu nguyen noi dung, chi doi kich thuoc? -> khong: b giu nguyen
+    for (usize k = 0; k < 2000; ++k) b[k] = static_cast<u8>(k * 3);
+    b.resize(2000);
+    c.resize(64);
+    for (usize k = 0; k < c.size(); ++k) c[k] = static_cast<u8>(k + variant);
+    REQUIRE(w.add("h/a", AssetType::Unknown, a.span()));
+    REQUIRE(w.add("h/b", AssetType::Unknown, b.span()));
+    if (variant == 0) {
+        REQUIRE(w.add("h/old", AssetType::Unknown, c.span())); // bi bo o ban 1
+    } else {
+        REQUIRE(w.add("h/new", AssetType::Unknown, c.span())); // them o ban 1
+    }
+    REQUIRE(w.writeFile(path));
+}
+bool hasId(Span<const AssetId> ids, AssetId id) {
+    for (usize i = 0; i < ids.size(); ++i) {
+        if (ids[i] == id) return true;
+    }
+    return false;
+}
+} // namespace
+
+TEST_CASE("resource: hot-reload pak tu file (doi hash entry -> nhat ky doi, hoan khi con job)") {
+    const char* path = "te_test_hot.pak";
+    writeHotPak(path, 0);
+    const AssetId idA = makeAssetId("h/a"), idB = makeAssetId("h/b"), idOld = makeAssetId("h/old"),
+                  idNew = makeAssetId("h/new");
+    SUBCASE("reloadPak ep + changesSince") {
+        ResourceSystem rs;
+        ResourceConfig rc;
+        REQUIRE(rs.init(rc));
+        REQUIRE(rs.mountPak(path) == 0);
+        const u64 s0 = rs.changeSerial();
+        CHECK(rs.changesSince(s0).empty());
+        CHECK(rs.hasAsset(idOld));
+        CHECK(!rs.hasAsset(idNew));
+        Vector<u8> before;
+        REQUIRE(rs.loadBlob(idA, before));
+        writeHotPak(path, 1);
+        REQUIRE(rs.reloadPak(0));
+        CHECK(rs.stats().hotReloads == 1);
+        const Span<const AssetId> ch = rs.changesSince(s0);
+        CHECK(ch.size() == 3); // a doi, old bo, new them; b giu nguyen
+        CHECK(hasId(ch, idA));
+        CHECK(hasId(ch, idOld));
+        CHECK(hasId(ch, idNew));
+        CHECK(!hasId(ch, idB));
+        CHECK(rs.changesSince(rs.changeSerial()).empty());
+        CHECK(!rs.hasAsset(idOld));
+        CHECK(rs.hasAsset(idNew));
+        Vector<u8> after;
+        REQUIRE(rs.loadBlob(idA, after));
+        CHECK(after.size() == before.size());
+        CHECK(std::memcmp(after.data(), before.data(), after.size()) != 0);
+        CHECK(after[0] == static_cast<u8>(1));
+        rs.shutdown();
+    }
+    SUBCASE("poll qua update(): doi phai on dinh 2 lan, hoan khi con slot async dang doc") {
+        ResourceSystem rs;
+        ResourceConfig rc;
+        rc.hotReload = true;
+        rc.hotReloadIntervalSec = 0.0f;
+        REQUIRE(rs.init(rc));
+        REQUIRE(rs.mountPak(path) == 0);
+        const u64 s0 = rs.changeSerial();
+        rs.update(0.016f);
+        CHECK(rs.stats().hotReloads == 0);
+        LoadHandle h;
+        REQUIRE(rs.requestLoad(idB, h) == LoadRequestResult::Ok); // khong job -> xong ngay nhung slot con giu pak
+        // ghi ban moi; file co the doi mtime trong cung tick -> ghi ban khac kich thuoc (them h/new 64 B, bo h/old 64 B
+        // -> cung size, nhung a doi noi dung). Buoc 1: thay doi -> ghi nho; buoc 2: on dinh -> reload (nhung hoan vi
+        // slot dang doc).
+        writeHotPak(path, 1);
+        rs.update(0.016f); // lan 1: ghi nhan size/mtime moi
+        rs.update(0.016f); // lan 2: on dinh -> reloadPak -> hoan (inFlight)
+        CHECK(rs.stats().hotReloads == 0);
+        Vector<u8> blob;
+        REQUIRE(rs.takeBlob(h, blob));
+        CHECK(blob.size() == 2000);
+        rs.update(0.016f); // slot da tra -> reload
+        CHECK(rs.stats().hotReloads == 1);
+        CHECK(rs.changesSince(s0).size() == 3);
+        CHECK(rs.hasAsset(idNew));
+        rs.update(0.016f);
+        CHECK(rs.stats().hotReloads == 1); // khong doi nua
+        rs.shutdown();
+    }
+    std::remove(path);
+}
+#endif

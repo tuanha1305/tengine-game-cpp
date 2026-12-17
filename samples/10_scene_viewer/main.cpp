@@ -3,6 +3,7 @@
 //      [--pak them.pak ...] [--scene2 <ten>] (frame 60 them zone, frame 120 go zone dau) [--budget-mb N] (cache GPU) [--hlod-scale S | --no-hlod]
 //      [--pak-mode mapped|stream|memory] (cach mo pak; mac dinh mmap) [--no-priority] [--near-dist N] (uu tien nap theo khoang cach)
 //      [--manifest cooked/<ten>.manifest] (bo pak theo zone: chi mount pak zone can; --scene2 mount/go pak theo zone)
+//      [--hot-reload] (theo doi file pak/manifest; cook lai trong luc chay -> asset doi tu nap lai)
 // Phim: chuot trai keo = xoay, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo.
 #include "sample_util.h"
 #include "viewer_app.h"
@@ -29,6 +30,7 @@ int main(int argc, char** argv) {
     f32 hlodScale = 1.0f;
     resource::PakOpenMode pakMode = resource::PakOpenMode::Auto;
     bool loadPriority = true;
+    bool hotReload = false;
     f32 nearDist = 40.0f;
     const char* sceneName = "008_SZ";
     bool vsync = true;
@@ -49,6 +51,8 @@ int main(int argc, char** argv) {
             hlodScale = 0.0f;
         } else if (std::strcmp(argv[i], "--no-priority") == 0) {
             loadPriority = false;
+        } else if (std::strcmp(argv[i], "--hot-reload") == 0) {
+            hotReload = true;
         } else if (std::strcmp(argv[i], "--near-dist") == 0 && i + 1 < argc) {
             nearDist = static_cast<f32>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--pak-mode") == 0 && i + 1 < argc) {
@@ -88,6 +92,7 @@ int main(int argc, char** argv) {
     app.setHlodScale(hlodScale);
     app.setPakMode(pakMode);
     app.setLoadPriority(loadPriority, nearDist);
+    app.setHotReload(hotReload);
     const bool ok = manifestPath ? app.initWithManifest(dev, manifestPath, sceneName)
                                  : app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName);
     if (!ok) {

@@ -74,14 +74,43 @@ bool fileSizeOf(HANDLE h, u64& sizeOut) {
 }
 } // namespace
 
+bool replaceFile(const char* from, const char* to) {
+    wchar_t wfrom[1024], wto[1024];
+    if (!from || !to || MultiByteToWideChar(CP_UTF8, 0, from, -1, wfrom, 1024) <= 0 ||
+        MultiByteToWideChar(CP_UTF8, 0, to, -1, wto, 1024) <= 0) {
+        return false;
+    }
+    // MoveFileEx(REPLACE_EXISTING) that bai neu dich dang mo (ke ca share delete); DeleteFile thi duoc (POSIX delete
+    // tren NTFS Win10+: ten bien ngay, handle cu van doc duoc), roi doi ten vao cho.
+    if (!DeleteFileW(wto) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+        return false;
+    }
+    return MoveFileExW(wfrom, wto, MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
+bool fileInfo(const char* path, u64& sizeOut, u64& mtimeOut) {
+    wchar_t wpath[1024];
+    if (!path || MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024) <= 0) {
+        return false;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad)) {
+        return false;
+    }
+    sizeOut = (static_cast<u64>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+    mtimeOut = (static_cast<u64>(fad.ftLastWriteTime.dwHighDateTime) << 32) | fad.ftLastWriteTime.dwLowDateTime;
+    return true;
+}
+
 bool openFileRead(const char* path, FileHandle& out, u64& sizeOut) {
     out = FileHandle{};
     wchar_t wpath[1024];
     if (!path || MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024) <= 0) {
         return false;
     }
-    HANDLE h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
+    // share write/delete: cooker ghi de (writeFileAtomic: xoa + doi ten) khi pak dang mo/map -> hot-reload
+    HANDLE h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         return false;
     }

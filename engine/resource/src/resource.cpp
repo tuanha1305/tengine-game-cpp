@@ -68,6 +68,9 @@ void ResourceSystem::shutdown() {
     m_manifestSlot.clear();
     m_manifestUsers.clear();
     m_mountedScenes.clear();
+    m_changeLog.clear();
+    m_changeBase = 0;
+    m_manifestPath[0] = '\0';
     m_stats.pakResidentBytes = m_stats.pakMappedBytes = 0;
     m_stats.paksMounted = 0;
     m_initialized = false;
@@ -77,7 +80,6 @@ void ResourceSystem::shutdown() {
 }
 
 void ResourceSystem::update(f32 dt) {
-    TE_UNUSED(dt);
     ++m_stats.updates;
     reclaimReleased();
     for (usize i = 0; i < m_pakMeta.size(); ++i) {
@@ -85,9 +87,185 @@ void ResourceSystem::update(f32 dt) {
             doUnmount(static_cast<u32>(i));
         }
     }
+#if defined(TE_ENABLE_HOTRELOAD)
+    if (m_config.hotReload) {
+        m_hotTimer += dt;
+        if (m_hotTimer >= m_config.hotReloadIntervalSec) {
+            m_hotTimer = 0.0f;
+            pollHotReload();
+        }
+    }
+#else
+    TE_UNUSED(dt);
+#endif
 }
 
-i32 ResourceSystem::addPak(PakFile&& pak, i32 manifestPak) {
+// ---------------------------------------------------------------------------
+// Hot-reload
+// ---------------------------------------------------------------------------
+Span<const AssetId> ResourceSystem::changesSince(u64 serial) const noexcept {
+    const u64 end = m_changeBase + m_changeLog.size();
+    if (serial >= end) {
+        return Span<const AssetId>();
+    }
+    const u64 from = serial > m_changeBase ? serial - m_changeBase : 0;
+    return Span<const AssetId>(m_changeLog.data() + from, static_cast<usize>(m_changeLog.size() - from));
+}
+
+void ResourceSystem::noteChange(AssetId id) {
+    if (m_changeLog.size() >= 4096) { // cat nua dau; nguoi xem qua cham se nhan ca phan con lai
+        const usize drop = m_changeLog.size() / 2;
+        for (usize i = drop; i < m_changeLog.size(); ++i) {
+            m_changeLog[i - drop] = m_changeLog[i];
+        }
+        m_changeLog.resize(m_changeLog.size() - drop);
+        m_changeBase += drop;
+    }
+    m_changeLog.pushBack(id);
+    ++m_stats.hotReloadAssets;
+}
+
+bool ResourceSystem::reloadPak(u32 index) {
+    if (index >= m_paks.size() || !m_paks[index].isOpen() || !m_pakMeta[index].fromPath) {
+        return false;
+    }
+    PakMeta& meta = m_pakMeta[index];
+    if (meta.inFlight > 0) {
+        meta.pendingReload = true;
+        return false;
+    }
+    PakFile& old = m_paks[index];
+    char path[260];
+    std::strncpy(path, old.path(), sizeof(path) - 1);
+    path[sizeof(path) - 1] = '\0';
+    PakFile fresh;
+    if (!fresh.open(path, m_config.allowReferenceAssets, m_config.pakMode)) {
+        TE_LOG_WARN("resource", "hot-reload '%s': khong mo lai duoc, giu ban cu", path);
+        meta.pendingReload = false;
+        return false;
+    }
+    if (meta.manifestPak >= 0 && m_manifest.valid() && static_cast<u32>(meta.manifestPak) < m_manifest.header->pakCount) {
+        const ManifestPak& info = m_manifest.paks()[static_cast<u32>(meta.manifestPak)];
+        if (fresh.header().contentHash != info.contentHash) {
+            TE_LOG_WARN("resource", "hot-reload '%s': hash khac manifest (manifest cu?), van nap", path);
+        }
+    }
+    // so hash tung entry
+    u32 changed = 0;
+    const Span<const PakEntry> ne = fresh.entries();
+    for (usize i = 0; i < ne.size(); ++i) {
+        const PakEntry* oe = old.find(ne[i].id);
+        if (!oe || oe->contentHash != ne[i].contentHash || oe->rawSize != ne[i].rawSize) {
+            noteChange(ne[i].id);
+            ++changed;
+        }
+    }
+    const Span<const PakEntry> oe = old.entries();
+    for (usize i = 0; i < oe.size(); ++i) {
+        if (!fresh.find(oe[i].id)) {
+            noteChange(oe[i].id);
+            ++changed;
+        }
+    }
+    m_stats.pakResidentBytes -= old.residentBytes();
+    m_stats.pakMappedBytes -= old.mappedBytes();
+    old = std::move(fresh);
+    m_stats.pakResidentBytes += old.residentBytes();
+    m_stats.pakMappedBytes += old.mappedBytes();
+    platform::fileInfo(path, meta.size, meta.mtime);
+    meta.seenSize = meta.size;
+    meta.seenMtime = meta.mtime;
+    meta.pendingReload = false;
+    ++m_stats.hotReloads;
+    rebuildRegistry();
+    TE_LOG_INFO("resource", "hot-reload '%s': %u asset, %u doi/them/bo", path, old.header().entryCount, changed);
+    return true;
+}
+
+bool ResourceSystem::reloadManifestFile() {
+    Vector<u8> bytes;
+    if (!platform::readFile(m_manifestPath, bytes)) {
+        return false;
+    }
+    const ManifestView v = ManifestView::parse(bytes.span());
+    if (!v.valid()) {
+        TE_LOG_WARN("resource", "hot-reload manifest '%s': hong, giu ban cu", m_manifestPath);
+        return false;
+    }
+    // giu slot/users theo ten pak
+    Vector<i32> newSlot;
+    Vector<u32> newUsers;
+    newSlot.resize(v.header->pakCount);
+    newUsers.resize(v.header->pakCount);
+    for (usize i = 0; i < m_pakMeta.size(); ++i) {
+        if (m_pakMeta[i].manifestPak >= 0) {
+            m_pakMeta[i].manifestPak = -1; // gan lai theo ten ben duoi
+        }
+    }
+    for (u32 p = 0; p < v.header->pakCount; ++p) {
+        newSlot[p] = -1;
+        newUsers[p] = 0;
+        for (u32 q = 0; q < m_manifest.header->pakCount; ++q) {
+            if (std::strcmp(v.pakName(p), m_manifest.pakName(q)) == 0) {
+                newSlot[p] = m_manifestSlot[q];
+                newUsers[p] = m_manifestUsers[q];
+                if (newSlot[p] >= 0) {
+                    m_pakMeta[static_cast<u32>(newSlot[p])].manifestPak = static_cast<i32>(p);
+                }
+                break;
+            }
+        }
+    }
+    m_manifestBytes = std::move(bytes);
+    m_manifest = ManifestView::parse(m_manifestBytes.span());
+    m_manifestSlot = std::move(newSlot);
+    m_manifestUsers = std::move(newUsers);
+    m_manifestAssets.clear();
+    const Span<const ManifestAsset> assets = m_manifest.assets();
+    for (usize i = 0; i < assets.size(); ++i) {
+        m_manifestAssets.insert(assets[i].id, static_cast<u32>(i));
+    }
+    platform::fileInfo(m_manifestPath, m_manifestSize, m_manifestMtime);
+    m_manifestSeenSize = m_manifestSize;
+    m_manifestSeenMtime = m_manifestMtime;
+    TE_LOG_INFO("resource", "hot-reload manifest '%s': %u pak, %u asset", m_manifestPath, m_manifest.header->pakCount,
+                m_manifest.header->assetCount);
+    return true;
+}
+
+void ResourceSystem::pollHotReload() {
+    u64 size = 0, mtime = 0;
+    if (m_manifestPath[0] && platform::fileInfo(m_manifestPath, size, mtime) &&
+        (size != m_manifestSize || mtime != m_manifestMtime)) {
+        if (size == m_manifestSeenSize && mtime == m_manifestSeenMtime) {
+            reloadManifestFile(); // on dinh 2 lan poll
+        } else {
+            m_manifestSeenSize = size;
+            m_manifestSeenMtime = mtime;
+        }
+    }
+    for (u32 i = 0; i < m_paks.size(); ++i) {
+        PakMeta& meta = m_pakMeta[i];
+        if (!m_paks[i].isOpen() || !meta.fromPath || meta.pendingUnmount) {
+            continue;
+        }
+        if (meta.pendingReload) {
+            reloadPak(i); // cho het job doc
+            continue;
+        }
+        if (!platform::fileInfo(m_paks[i].path(), size, mtime) || (size == meta.size && mtime == meta.mtime)) {
+            continue;
+        }
+        if (size == meta.seenSize && mtime == meta.seenMtime) {
+            reloadPak(i); // doi va on dinh qua 2 lan poll (cooker ghi xong)
+        } else {
+            meta.seenSize = size;
+            meta.seenMtime = mtime;
+        }
+    }
+}
+
+i32 ResourceSystem::addPak(PakFile&& pak, i32 manifestPak, bool fromPath) {
     u32 idx = static_cast<u32>(m_paks.size());
     for (u32 i = 0; i < m_paks.size(); ++i) {
         if (!m_paks[i].isOpen() && !m_pakMeta[i].pendingUnmount) {
@@ -105,6 +283,11 @@ i32 ResourceSystem::addPak(PakFile&& pak, i32 manifestPak) {
     meta = PakMeta{};
     meta.serial = ++m_mountSerial;
     meta.manifestPak = manifestPak;
+    if (fromPath) {
+        meta.fromPath = platform::fileInfo(m_paks[idx].path(), meta.size, meta.mtime);
+        meta.seenSize = meta.size;
+        meta.seenMtime = meta.mtime;
+    }
     ++m_stats.pakMounts;
     registerPak(idx);
     return static_cast<i32>(idx);
@@ -116,7 +299,7 @@ i32 ResourceSystem::mountPak(const char* path) {
     if (!pak.open(path, m_config.allowReferenceAssets, m_config.pakMode)) {
         return -1;
     }
-    return addPak(std::move(pak), -1);
+    return addPak(std::move(pak), -1, true);
 }
 
 i32 ResourceSystem::mountPakFromFile(platform::FileHandle file, u64 offset, u64 size, const char* debugName) {
@@ -125,7 +308,7 @@ i32 ResourceSystem::mountPakFromFile(platform::FileHandle file, u64 offset, u64 
     if (!pak.openFromFile(file, offset, size, m_config.allowReferenceAssets, m_config.pakMode, debugName)) {
         return -1;
     }
-    return addPak(std::move(pak), -1);
+    return addPak(std::move(pak), -1, false);
 }
 
 i32 ResourceSystem::mountPakFromMemory(Span<const u8> bytes, bool copy) {
@@ -134,7 +317,7 @@ i32 ResourceSystem::mountPakFromMemory(Span<const u8> bytes, bool copy) {
     if (!pak.openFromMemory(bytes, m_config.allowReferenceAssets, copy)) {
         return -1;
     }
-    return addPak(std::move(pak), -1);
+    return addPak(std::move(pak), -1, false);
 }
 
 void ResourceSystem::registerPak(u32 pakIndex) {
@@ -235,7 +418,14 @@ bool ResourceSystem::loadManifest(const char* path) {
     } else {
         std::strcpy(dir, ".");
     }
-    return loadManifestFromMemory(bytes.span(), dir);
+    if (!loadManifestFromMemory(bytes.span(), dir)) {
+        return false;
+    }
+    std::strncpy(m_manifestPath, path, sizeof(m_manifestPath) - 1);
+    platform::fileInfo(m_manifestPath, m_manifestSize, m_manifestMtime);
+    m_manifestSeenSize = m_manifestSize;
+    m_manifestSeenMtime = m_manifestMtime;
+    return true;
 }
 
 bool ResourceSystem::loadManifestFromMemory(Span<const u8> bytes, const char* pakDir) {
@@ -257,6 +447,7 @@ bool ResourceSystem::loadManifestFromMemory(Span<const u8> bytes, const char* pa
     m_manifestBytes = std::move(copy);
     m_manifest = ManifestView::parse(m_manifestBytes.span());
     std::strncpy(m_manifestDir, pakDir ? pakDir : ".", sizeof(m_manifestDir) - 1);
+    m_manifestPath[0] = '\0';
     m_manifestAssets.clear();
     m_manifestAssets.reserve(m_manifest.header->assetCount);
     const Span<const ManifestAsset> assets = m_manifest.assets();
@@ -315,7 +506,7 @@ bool ResourceSystem::mountScenePaks(AssetId sceneId) {
                          static_cast<unsigned long long>(info.contentHash), pak.header().entryCount, info.entryCount);
             return false;
         }
-        m_manifestSlot[mp] = addPak(std::move(pak), static_cast<i32>(mp));
+        m_manifestSlot[mp] = addPak(std::move(pak), static_cast<i32>(mp), m_pakOpener == nullptr);
     }
     for (usize d = 0; d < deps.size(); ++d) {
         ++m_manifestUsers[deps[d]];

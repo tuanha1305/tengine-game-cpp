@@ -305,13 +305,13 @@ bool PakSetWriter::writeFiles(const char* dir, const char* baseName, Output* out
     char path[1024];
     for (usize p = 0; p < out.paks.size(); ++p) {
         std::snprintf(path, sizeof(path), "%s/%s", dir, out.paks[p].name);
-        if (!platform::writeFile(path, out.paks[p].bytes.span())) {
+        if (!platform::writeFileAtomic(path, out.paks[p].bytes.span())) {
             TE_LOG_ERROR("manifest", "Khong ghi duoc '%s'", path);
             return false;
         }
     }
     std::snprintf(path, sizeof(path), "%s/%s.manifest", dir, baseName);
-    if (!platform::writeFile(path, out.manifest.span())) {
+    if (!platform::writeFileAtomic(path, out.manifest.span())) {
         TE_LOG_ERROR("manifest", "Khong ghi duoc '%s'", path);
         return false;
     }

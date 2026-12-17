@@ -1,6 +1,7 @@
 #include <te/platform/platform.h>
 
 #include <cstdio>
+#include <cstring>
 
 namespace te::platform {
 
@@ -30,6 +31,22 @@ bool writeFile(const char* path, Span<const u8> data) {
     const usize written = data.empty() ? 0 : std::fwrite(data.data(), 1, data.size(), f);
     std::fclose(f);
     return written == data.size();
+}
+
+bool writeFileAtomic(const char* path, Span<const u8> data) {
+    char tmp[1100];
+    if (!path || std::strlen(path) + 5 > sizeof(tmp)) {
+        return false;
+    }
+    std::snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    if (!writeFile(tmp, data)) {
+        return false;
+    }
+    if (!replaceFile(tmp, path)) {
+        std::remove(tmp);
+        return false;
+    }
+    return true;
 }
 
 bool fileExists(const char* path) {

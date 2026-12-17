@@ -24,6 +24,11 @@ struct ResourceConfig {
     u32 maxAsyncLoads = 256;
     // Cach mo pak tu file (mountPak/mountPakFromFile): Auto = mmap, fallback stream.
     PakOpenMode pakMode = PakOpenMode::Auto;
+    // Hot-reload (dev, chi build TE_ENABLE_HOTRELOAD): update() poll file pak mo tu duong dan (va manifest) moi
+    // hotReloadIntervalSec; file doi (size/mtime on dinh qua 2 lan poll, khong con job doc) -> mo lai, so hash tung
+    // entry, asset doi/them/bo ghi vao nhat ky doi (changesSince) de renderer nap lai.
+    bool hotReload = false;
+    f32 hotReloadIntervalSec = 0.5f;
 };
 
 struct ResourceStats {
@@ -39,6 +44,8 @@ struct ResourceStats {
     u64 pakMappedBytes = 0;   // pak map (ao; trang thuc do OS quyet)
     u64 bytesCompressed = 0;  // byte nen da doc/giai (ca dong bo lan async)
     u32 pakMounts = 0, pakUnmounts = 0;
+    u32 hotReloads = 0;      // lan pak duoc mo lai
+    u32 hotReloadAssets = 0; // asset doi/them/bo cong don
 };
 
 // Yeu cau nap async. Handle 0 = khong hop le.
@@ -107,6 +114,13 @@ public:
     // Asset co trong manifest (du chua mount)? out: pak manifest chua no.
     TE_API bool findManifestAsset(AssetId id, ManifestAsset& out) const noexcept;
 
+    // --- Hot-reload: nhat ky asset doi (id doi noi dung, them, hoac bo) ---
+    // changeSerial tang moi asset doi; changesSince(serialDaXem) tra ve cac id tu do (nhat ky cat bot khi dai:
+    // serial cu hon dau nhat ky -> tra ve ca nhat ky con lai). Goi reloadPak de ep mo lai pak slot (test/tool).
+    u64 changeSerial() const noexcept { return m_changeBase + m_changeLog.size(); }
+    TE_API Span<const AssetId> changesSince(u64 serial) const noexcept;
+    TE_API bool reloadPak(u32 index);
+
     TE_API bool findAsset(AssetId id, AssetInfo& out) const noexcept;
     bool hasAsset(AssetId id) const noexcept { return m_registry.contains(id); }
     // Nap blob (giai nen) dong bo. type = AssetType::Unknown de khong kiem tra loai.
@@ -148,6 +162,10 @@ private:
         u32 inFlight = 0;    // slot async dang doc tu pak nay
         i32 manifestPak = -1; // index trong manifest (-1: mount tay)
         bool pendingUnmount = false;
+        bool fromPath = false; // mo tu duong dan (pak.path()) -> hot-reload theo doi duoc
+        u64 size = 0, mtime = 0;         // luc mount/reload
+        u64 seenSize = 0, seenMtime = 0; // lan poll truoc (doi phai on dinh 2 lan)
+        bool pendingReload = false;
     };
     struct LoadSlot {
         std::atomic<u32> state{0}; // LoadState; worker ghi Done/Failed (release), main doc (acquire)
@@ -163,10 +181,13 @@ private:
         Vector<u8> scratch;       // byte nen khi stream
     };
     static void loadJob(void* data, u32 index);
-    i32 addPak(PakFile&& pak, i32 manifestPak);
+    i32 addPak(PakFile&& pak, i32 manifestPak, bool fromPath);
     void registerPak(u32 pakIndex);
     void rebuildRegistry();
     void doUnmount(u32 index);
+    void pollHotReload();
+    void noteChange(AssetId id);
+    bool reloadManifestFile();
     void fill(const Entry& e, AssetInfo& out) const noexcept;
     LoadSlot* slotOf(LoadHandle h) const noexcept;
     void freeSlot(u32 index);
@@ -188,6 +209,12 @@ private:
     Vector<AssetId> m_mountedScenes;        // scene da mountScenePaks (dem trung lap)
     PakOpener m_pakOpener = nullptr;
     void* m_pakOpenerUser = nullptr;
+    char m_manifestPath[512] = {};
+    u64 m_manifestSize = 0, m_manifestMtime = 0, m_manifestSeenSize = 0, m_manifestSeenMtime = 0;
+    // hot-reload
+    f32 m_hotTimer = 0.0f;
+    Vector<AssetId> m_changeLog;
+    u64 m_changeBase = 0;
     LoadSlot* m_slots = nullptr;
     u32 m_slotCount = 0;
     Vector<u32> m_freeSlots;

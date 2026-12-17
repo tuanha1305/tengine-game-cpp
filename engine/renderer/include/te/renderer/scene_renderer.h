@@ -81,6 +81,8 @@ struct SceneRenderStats {
     u32 evictions = 0, scenes = 0;
     // Cell: tong (khong tinh Global), dang chi tiet, dang nap chi tiet, thay trong frustum; renderable proxy HLOD da ve.
     u32 cells = 0, cellsDetail = 0, cellsLoading = 0, cellsVisible = 0, hlodVisible = 0;
+    // Hot-reload: so asset doi da xu ly, so scene nap lai, so muc cache cu bi bo.
+    u32 hotAssets = 0, hotScenes = 0, hotEvictions = 0;
 };
 
 // Scene da nap vao SceneRenderer (0 = khong hop le). Nhieu scene cung luc (zone hien tai + zone ke).
@@ -114,6 +116,7 @@ public:
     TE_API bool loadScene(resource::AssetId sceneId);
     TE_API void unloadScene();
     // Bom loader: nhan blob da giai nen, tao GPU theo ngan sach, kich hoat renderable, LRU. render() tu goi.
+    // Dau update(): doc nhat ky asset doi cua ResourceSystem (hot-reload) -> bo muc cache cu, nap lai scene dung no.
     TE_API void update();
     // Cho den khi moi scene xong (thread goi tham gia chay job).
     TE_API void waitScene();
@@ -245,6 +248,7 @@ private:
     struct Requested { // asset dang nap hoac da that bai (dung chung moi scene)
         u8 state = 1;    // 1 dang nap, 2 that bai
         u16 waiters = 0; // so scene dang cho -> refs ban dau khi tao
+        bool stale = false; // hot-reload: ket qua dang bay la ban cu -> bo va yeu cau lai khi ve
         f32 priority = kFarPriority; // khoang cach (m) gan nhat toi record can no; cap nhat moi update()
     };
     static constexpr f32 kFarPriority = 3.0e38f;
@@ -294,6 +298,12 @@ private:
     void finishScenes();
     void releaseSceneRefs(Scene& sc);
     void cancelLoadsIfIdle();
+    // Hot-reload: asset doi trong ResourceSystem -> bo muc cache cu (index), danh dau load dang bay, nap lai scene.
+    void applyAssetChanges();
+    void detachCacheEntry(Kind k, resource::AssetId id);
+    void reloadScene(u32 slot);
+    bool takeStale(resource::AssetId id, resource::AssetType type); // true: ket qua cu, da yeu cau lai
+    void dropPendingMaterialRefs(const PendingMaterial& pm);
     void recomputeBounds();
     Scene* sceneOf(SceneHandle h) noexcept;
     const Scene* sceneOf(SceneHandle h) const noexcept;
@@ -354,6 +364,7 @@ private:
     HashMap<resource::AssetId, Requested> m_requested;
     JobCounter m_decodeCounter;
     u32 m_loadSeq = 0;
+    u64 m_changeSerial = 0; // da xem nhat ky doi cua ResourceSystem den day
     float3 m_camPos;
     float4 m_frustum[6]; // mat phang frustum frame truoc (n.xyz, d) cho uu tien nap
     bool m_hasCam = false;

@@ -29,6 +29,8 @@ public:
         m_loadPriority = on;
         m_nearDistance = nearDistance;
     }
+    // Hot-reload: theo doi file pak/manifest, cook lai trong luc chay -> asset doi tu nap lai (desktop dev).
+    void setHotReload(bool on) { m_hotReload = on; }
     bool init(te::rhi::Device* dev, te::Span<const char* const> pakPaths, const char* sceneName);
     // Manifest bo pak theo zone: chi mount pak ma zone can; --scene2 mount them pak zone 2 va go pak zone 1.
     bool initWithManifest(te::rhi::Device* dev, const char* manifestPath, const char* sceneName);
@@ -61,6 +63,8 @@ private:
     bool m_readyLogged = false;
     bool m_nearLogged = false;
     bool m_loadPriority = true;
+    bool m_hotReload = false;
+    te::u32 m_hotLogged = 0;
     te::f32 m_nearDistance = 40.0f;
     te::u32 m_framesSinceRequest = 0;
     te::Stopwatch m_loadSw;

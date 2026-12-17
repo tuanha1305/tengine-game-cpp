@@ -122,6 +122,24 @@ bool fdSize(int fd, u64& sizeOut) {
 }
 } // namespace
 
+bool replaceFile(const char* from, const char* to) {
+    return from && to && ::rename(from, to) == 0;
+}
+
+bool fileInfo(const char* path, u64& sizeOut, u64& mtimeOut) {
+    struct stat st;
+    if (!path || ::stat(path, &st) != 0) {
+        return false;
+    }
+    sizeOut = static_cast<u64>(st.st_size);
+#if defined(__APPLE__)
+    mtimeOut = static_cast<u64>(st.st_mtimespec.tv_sec) * 1000000000ull + static_cast<u64>(st.st_mtimespec.tv_nsec);
+#else
+    mtimeOut = static_cast<u64>(st.st_mtim.tv_sec) * 1000000000ull + static_cast<u64>(st.st_mtim.tv_nsec);
+#endif
+    return true;
+}
+
 bool openFileRead(const char* path, FileHandle& out, u64& sizeOut) {
     out = FileHandle{};
     if (!path) {

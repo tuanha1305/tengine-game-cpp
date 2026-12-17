@@ -5,6 +5,7 @@
 #include <te/resource/resource.h>
 #include <te/rhi/rhi.h>
 
+#include <cstdio>
 #include <cstring>
 #include <thread>
 
@@ -192,12 +193,12 @@ struct Fixture {
     Device* dev = nullptr;
     TextureHandle depth;
 
-    Fixture() {
-        PakWriter w;
+    // meshAQuads / texSize: bien the de thu hot-reload (doi noi dung mesh a / texture t).
+    static void buildPak(PakWriter& w, u32 meshAQuads = 2, u32 texSize = 8) {
         w.setSourceClass(SourceClass::Production);
         const AssetId tex = makeAssetId("textures/t");
-        REQUIRE(w.add("textures/t", AssetType::Texture, makeTextureBlob(8, 8).span()));
-        REQUIRE(w.add("meshes/a", AssetType::Mesh, makeMeshBlob(2).span()));
+        REQUIRE(w.add("textures/t", AssetType::Texture, makeTextureBlob(texSize, texSize).span()));
+        REQUIRE(w.add("meshes/a", AssetType::Mesh, makeMeshBlob(meshAQuads).span()));
         REQUIRE(w.add("meshes/b", AssetType::Mesh, makeMeshBlob(5).span()));
         REQUIRE(w.add("materials/a", AssetType::Material, makeMaterialBlob("a", MaterialTemplate::Opaque, tex).span()));
         REQUIRE(w.add("materials/b", AssetType::Material,
@@ -212,6 +213,10 @@ struct Fixture {
         REQUIRE(w.add("scenes/prio", AssetType::Scene,
                       makePrioSceneBlob(makeAssetId("meshes/a"), makeAssetId("meshes/b"), makeAssetId("materials/b"))
                           .span()));
+    }
+    Fixture() {
+        PakWriter w;
+        buildPak(w);
         REQUIRE(w.build(pakBytes));
         DeviceDesc dd;
         dd.backend = Backend::Null;
@@ -517,3 +522,76 @@ TEST_CASE("renderer: uu tien nap theo khoang cach camera (null device)") {
     }
     res.shutdown();
 }
+
+#if defined(TE_ENABLE_HOTRELOAD)
+TEST_CASE("renderer: hot-reload - mesh doi nap lai scene giu handle, texture doi keo theo material (null device)") {
+    Fixture f;
+    const char* path = "te_test_hot_renderer.pak";
+    {
+        PakWriter w;
+        Fixture::buildPak(w);
+        REQUIRE(w.writeFile(path));
+    }
+    ResourceSystem res;
+    ResourceConfig rc;
+    REQUIRE(res.init(rc));
+    REQUIRE(res.mountPak(path) == 0);
+    renderer::SceneRenderer r;
+    renderer::SceneRendererConfig cfg;
+    REQUIRE(r.init(f.dev, &res, cfg));
+    const renderer::SceneHandle h = r.addScene(makeAssetId("scenes/s"));
+    REQUIRE(h.isValid());
+    r.waitScene();
+    f.renderFrame(r);
+    Fixture::checkLoaded(r.stats());
+    const u32 evictions0 = r.stats().evictions;
+
+    // 1) mesh a doi -> scene nap lai (cung handle), mesh cu bi xoa, mesh moi tao
+    {
+        PakWriter w;
+        Fixture::buildPak(w, 4, 8);
+        REQUIRE(w.writeFile(path));
+    }
+    REQUIRE(res.reloadPak(0));
+    CHECK(res.changesSince(0).size() == 1);
+    f.renderFrame(r); // update(): applyAssetChanges -> reloadScene
+    CHECK(r.stats().hotAssets == 1);
+    CHECK(r.stats().hotScenes == 1);
+    CHECK(r.stats().hotEvictions == 1);
+    CHECK(r.isSceneReady(h) == false);
+    CHECK(r.sceneId(h) == makeAssetId("scenes/s")); // handle con song
+    r.waitScene();
+    f.renderFrame(r);
+    CHECK(r.isSceneReady(h));
+    CHECK(r.stats().renderables == 3);
+    CHECK(r.stats().meshes == 2);
+    CHECK(r.stats().materials == 2);
+    CHECK(r.stats().textures == 1);
+    CHECK(r.stats().evictions == evictions0 + 1);
+    CHECK(r.stats().loadTotal == 6 + 1); // nap lai chi yeu cau mesh a (ban moi); mesh b con cache, mesh missing da danh dau that bai
+    // 2) texture t doi -> material a (dung t) cung bi bo, scene nap lai
+    {
+        PakWriter w;
+        Fixture::buildPak(w, 4, 16);
+        REQUIRE(w.writeFile(path));
+    }
+    REQUIRE(res.reloadPak(0));
+    f.renderFrame(r);
+    CHECK(r.stats().hotAssets == 2);
+    CHECK(r.stats().hotScenes == 2);
+    CHECK(r.stats().hotEvictions == 3); // mesh a (lan 1) + material a + texture t
+    r.waitScene();
+    f.renderFrame(r);
+    CHECK(r.isSceneReady(h));
+    CHECK(r.stats().renderables == 3);
+    CHECK(r.stats().textures == 1);
+    CHECK(r.stats().materials == 2);
+    CHECK(r.stats().evictions == evictions0 + 3);
+    // 3) khong doi gi -> khong lam gi
+    f.renderFrame(r);
+    CHECK(r.stats().hotScenes == 2);
+    r.shutdown();
+    res.shutdown();
+    std::remove(path);
+}
+#endif

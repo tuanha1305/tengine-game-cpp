@@ -394,7 +394,7 @@ bool PakWriter::writeFile(const char* path) {
     if (!build(bytes)) {
         return false;
     }
-    if (!platform::writeFile(path, bytes.span())) {
+    if (!platform::writeFileAtomic(path, bytes.span())) { // an toan khi viewer dang map pak nay (hot-reload)
         TE_LOG_ERROR("pak", "Khong ghi duoc '%s'", path);
         return false;
     }

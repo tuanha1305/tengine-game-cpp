@@ -184,8 +184,16 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
         s.frameGroup = dev->createBindGroup(gd);
     }
     m_instanceScratch.resize(static_cast<usize>(cfg.maxInstancesPerFrame) * sizeof(InstanceData));
+    m_changeSerial = res->changeSerial();
     m_initialized = true;
     return true;
+}
+
+static void eraseIndexIf(HashMap<AssetId, u32>& index, AssetId id, u32 idx) {
+    const u32* p = index.find(id);
+    if (p && *p == idx) { // muc cu (hot-reload) khong con trong index -> khong xoa ban moi
+        index.erase(id);
+    }
 }
 
 void SceneRenderer::shutdown() {
@@ -275,7 +283,7 @@ void SceneRenderer::evictEntry(Kind k, u32 index) {
         m_stats.gpuIndexBytes -= m.bytes - m.vertexBytes;
         m_dev->destroyBuffer(m.vb);
         m_dev->destroyBuffer(m.ib);
-        m_meshIndex.erase(m.id);
+        eraseIndexIf(m_meshIndex, m.id, index);
         --m_stats.meshes;
         m_freeMeshes.pushBack(index);
         break;
@@ -291,7 +299,7 @@ void SceneRenderer::evictEntry(Kind k, u32 index) {
             }
         }
         m_dev->destroyTexture(t.tex);
-        m_textureIndex.erase(t.id);
+        eraseIndexIf(m_textureIndex, t.id, index);
         m_stats.gpuTextureBytes -= t.bytes;
         --m_stats.textures;
         m_freeTextures.pushBack(index);
@@ -301,7 +309,7 @@ void SceneRenderer::evictEntry(Kind k, u32 index) {
         GpuMaterial& m = m_materials[index];
         m_dev->destroyBindGroup(m.group);
         m_dev->destroyBuffer(m.ubo);
-        m_materialIndex.erase(m.id);
+        eraseIndexIf(m_materialIndex, m.id, index);
         --m_stats.materials;
         for (u32 i = 0; i < 1 + kMaterialMaxLayers; ++i) {
             if (m.textures[i] != ~0u) {
@@ -1036,6 +1044,9 @@ void SceneRenderer::pollLoads() {
         a.blob = Vector<u8>(systemAllocator(), MemTag::Renderer);
         const bool ok = m_res->takeBlob(pl.handle, a.blob);
         m_loads.eraseSwap(i);
+        if (takeStale(a.id, a.type)) {
+            continue; // ban cu (pak da doi) -> bo, da yeu cau lai
+        }
         if (ok) {
             onBlobLoaded(std::move(a));
         } else {
@@ -1051,6 +1062,10 @@ void SceneRenderer::pollLoads() {
             continue;
         }
         m_decodes.eraseSwap(i);
+        if (takeStale(d->id, AssetType::Texture)) {
+            systemAllocator().destroy(d, MemTag::Renderer);
+            continue;
+        }
         if (st == 1) {
             ReadyAsset a;
             a.id = d->id;
@@ -1173,6 +1188,14 @@ void SceneRenderer::createReadyAssets(bool unlimited) {
         if (used > 0 && used + cost > budget) {
             break; // het ngan sach frame nay (luon tao it nhat 1 muc)
         }
+        if (takeStale(a.id, a.type)) {
+            if (a.decode) {
+                systemAllocator().destroy(a.decode, MemTag::Renderer);
+                a.decode = nullptr;
+            }
+            ++done;
+            continue;
+        }
         used += cost;
         if (a.type == AssetType::Mesh) {
             const MeshView mv = MeshView::parse(a.blob.span());
@@ -1219,6 +1242,13 @@ void SceneRenderer::resolveMaterials() {
         }
         if (!ready) {
             ++i;
+            continue;
+        }
+        if (const Requested* r = m_requested.find(pm.id); r && r->stale) {
+            dropPendingMaterialRefs(pm);
+            const AssetId id = pm.id;
+            m_pendingMaterials.eraseSwap(i);
+            takeStale(id, AssetType::Material);
             continue;
         }
         createMaterial(pm.id, mh);
@@ -1323,6 +1353,196 @@ void SceneRenderer::recomputeBounds() {
             m_sceneBounds.expand(m_scenes[s].bounds);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Hot-reload
+// ---------------------------------------------------------------------------
+bool SceneRenderer::takeStale(AssetId id, AssetType type) {
+    Requested* r = m_requested.find(id);
+    if (!r || !r->stale) {
+        return false;
+    }
+    r->stale = false;
+    r->state = 1;
+    enqueueLoad(id, type); // waiters giu nguyen: scene van dang cho ban moi
+    return true;
+}
+
+void SceneRenderer::dropPendingMaterialRefs(const PendingMaterial& pm) {
+    auto drop = [&](AssetId tid) {
+        if (tid == kInvalidAssetId) {
+            return;
+        }
+        if (const u32* i = m_textureIndex.find(tid)) {
+            release(Kind::Texture, *i);
+        } else if (Requested* r = m_requested.find(tid)) {
+            if (r->state == 1 && r->waiters > 0) {
+                --r->waiters;
+            }
+        }
+    };
+    if (pm.header.baseColorTexture != kInvalidAssetId) {
+        drop(pm.header.baseColorTexture);
+        if (pm.header.header.flags & MaterialFlag_Splat) {
+            for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
+                drop(pm.header.layerTextures[k]);
+            }
+        }
+    }
+}
+
+// Bo muc cache cu khoi index (ban moi se duoc nap vao slot khac); 0 ref -> xoa ngay, con ref -> xoa khi ve 0 (LRU).
+void SceneRenderer::detachCacheEntry(Kind k, AssetId id) {
+    HashMap<AssetId, u32>& index = k == Kind::Mesh ? m_meshIndex : k == Kind::Texture ? m_textureIndex : m_materialIndex;
+    const u32* p = index.find(id);
+    if (!p) {
+        return;
+    }
+    const u32 idx = *p;
+    index.erase(id);
+    ++m_stats.hotEvictions;
+    CacheEntry& e = entry(k, idx);
+    if (e.refs == 0) {
+        evictEntry(k, idx);
+    } else {
+        TE_LOG_DEBUG("renderer", "hot-reload: muc %016llx con %u ref, xoa khi ve 0", static_cast<unsigned long long>(id),
+                     e.refs);
+    }
+}
+
+// Nap lai scene tai cho (giu handle): go renderable + ref, doc lai header scene, chon lai cell.
+void SceneRenderer::reloadScene(u32 slot) {
+    Scene& sc = m_scenes[slot];
+    for (usize i = 0; i < m_renderables.size();) {
+        if (m_renderables[i].scene == slot) {
+            m_renderables.eraseSwap(i);
+        } else {
+            ++i;
+        }
+    }
+    releaseSceneRefs(sc);
+    const u32 gen = sc.gen;
+    const AssetId id = sc.id;
+    sc = Scene();
+    sc.gen = gen;
+    sc.id = id;
+    sc.alive = true;
+    sc.sw.reset();
+    ++m_stats.hotScenes;
+    if (!parseScene(sc)) {
+        TE_LOG_ERROR("renderer", "hot-reload: scene %016llx hong sau khi doi, go", static_cast<unsigned long long>(id));
+        releaseSceneRefs(sc);
+        sc.alive = false;
+        sc.gen = (gen + 1u) & 0xFFFFu;
+        if (sc.gen == 0) {
+            sc.gen = 1;
+        }
+        --m_stats.scenes;
+        return;
+    }
+    if (m_hasCam) {
+        selectCells(sc, slot, m_camPos);
+    }
+}
+
+void SceneRenderer::applyAssetChanges() {
+    const Span<const AssetId> ch = m_res->changesSince(m_changeSerial);
+    if (ch.empty()) {
+        return;
+    }
+    m_changeSerial = m_res->changeSerial();
+    HashMap<AssetId, u8> changed;
+    for (usize i = 0; i < ch.size(); ++i) {
+        if (!changed.contains(ch[i])) {
+            changed.insert(ch[i], u8{1});
+        }
+    }
+    // material dung texture doi -> cung doi (bind group giu texture cu)
+    for (usize i = 0; i < m_materials.size(); ++i) {
+        const GpuMaterial& m = m_materials[i];
+        if (!m.alive || changed.contains(m.id)) {
+            continue;
+        }
+        for (u32 t = 0; t < 1 + kMaterialMaxLayers; ++t) {
+            if (m.textures[t] != ~0u && changed.contains(m_textures[m.textures[t]].id)) {
+                changed.insert(m.id, u8{1});
+                break;
+            }
+        }
+    }
+    for (usize i = 0; i < m_pendingMaterials.size(); ++i) {
+        const PendingMaterial& pm = m_pendingMaterials[i];
+        if (changed.contains(pm.id)) {
+            continue;
+        }
+        bool hit = changed.contains(pm.header.baseColorTexture);
+        for (u32 k = 0; !hit && k < kMaterialMaxLayers; ++k) {
+            hit = changed.contains(pm.header.layerTextures[k]);
+        }
+        if (hit) {
+            changed.insert(pm.id, u8{1});
+        }
+    }
+    // yeu cau dang nap -> ban ve la cu; da that bai -> cho thu lai (asset moi them vao pak)
+    Vector<AssetId> failed;
+    changed.forEach([&](const AssetId& id, const u8&) {
+        if (Requested* r = m_requested.find(id)) {
+            if (r->state == 2) {
+                failed.pushBack(id);
+            } else {
+                r->stale = true;
+            }
+        }
+    });
+    for (usize i = 0; i < failed.size(); ++i) {
+        m_requested.erase(failed[i]);
+    }
+    for (usize i = 0; i < m_loadQueue.size(); ++i) { // chua gui -> se doc ban moi, khong stale
+        if (Requested* r = m_requested.find(m_loadQueue[i].id)) {
+            r->stale = false;
+        }
+    }
+    // scene bi anh huong: id scene doi, hoac record dung mesh/material doi (ke ca that bai truoc do)
+    Vector<u32> affected;
+    for (usize s = 0; s < m_scenes.size(); ++s) {
+        const Scene& sc = m_scenes[s];
+        if (!sc.alive) {
+            continue;
+        }
+        bool hit = changed.contains(sc.id);
+        for (usize r = 0; !hit && r < sc.records.size(); ++r) {
+            hit = changed.contains(sc.records[r].mesh) || changed.contains(sc.records[r].material);
+        }
+        if (hit) {
+            affected.pushBack(static_cast<u32>(s));
+        }
+    }
+    for (usize i = 0; i < affected.size(); ++i) { // tha ref truoc de muc cu ve 0
+        Scene& sc = m_scenes[affected[i]];
+        for (usize r = 0; r < m_renderables.size();) {
+            if (m_renderables[r].scene == affected[i]) {
+                m_renderables.eraseSwap(r);
+            } else {
+                ++r;
+            }
+        }
+        releaseSceneRefs(sc);
+        sc.pending.clear();
+    }
+    // bo muc cache cu: material truoc (tha texture), roi mesh, roi texture
+    changed.forEach([&](const AssetId& id, const u8&) { detachCacheEntry(Kind::Material, id); });
+    changed.forEach([&](const AssetId& id, const u8&) { detachCacheEntry(Kind::Mesh, id); });
+    changed.forEach([&](const AssetId& id, const u8&) { detachCacheEntry(Kind::Texture, id); });
+    for (usize i = 0; i < affected.size(); ++i) {
+        reloadScene(affected[i]);
+    }
+    m_stats.hotAssets += static_cast<u32>(ch.size());
+    m_stats.renderables = static_cast<u32>(m_renderables.size());
+    recomputeBounds();
+    cancelLoadsIfIdle();
+    TE_LOG_INFO("renderer", "hot-reload: %u asset doi (%u ke ca material lien quan), nap lai %u scene, bo %u muc cache",
+                static_cast<u32>(ch.size()), changed.size(), static_cast<u32>(affected.size()), m_stats.hotEvictions);
 }
 
 // Khong con scene nao -> bo moi yeu cau dang bay (ket qua khong ai dung).
@@ -1513,6 +1733,7 @@ AABB SceneRenderer::sceneBounds(SceneHandle h) const noexcept {
 }
 
 void SceneRenderer::update() {
+    applyAssetChanges();
     if (m_stats.scenes == 0) {
         return;
     }

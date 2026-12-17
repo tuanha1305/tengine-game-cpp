@@ -23,7 +23,14 @@ TE_API u64 queryAvailableMemoryBytes();
 // Doc toan bo file vao vector (dong bo; chi dung cho tool/test, runtime dung resource/ async loader).
 TE_API bool readFile(const char* path, Vector<u8>& out);
 TE_API bool writeFile(const char* path, Span<const u8> data);
+// Ghi an toan cho file dang duoc doc/map (hot-reload): ghi "<path>.tmp" roi thay the (rename; Win32: xoa + doi ten,
+// handle dang mo van doc ban cu). Nguoi doc thay file "doi" tron ven, khong bao gio thay nua chung.
+TE_API bool writeFileAtomic(const char* path, Span<const u8> data);
+// Doi ten from -> to, ghi de to neu co (to dang mo: Win32 can file mo voi share delete, xem openFileRead).
+TE_API bool replaceFile(const char* from, const char* to);
 TE_API bool fileExists(const char* path);
+// Kich thuoc + thoi diem sua (don vi tuy he, chi de so sanh thay doi). false neu khong co file.
+TE_API bool fileInfo(const char* path, u64& sizeOut, u64& mtimeOut);
 
 // Bo nho thuc (resident/working set) cua process. 0 = khong biet.
 TE_API u64 queryProcessResidentBytes();

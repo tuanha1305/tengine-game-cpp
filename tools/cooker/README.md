@@ -117,6 +117,15 @@ Phụ thuộc tính từ blob đã cook (scene → mesh/material, material → t
 `unmountScenePaks` gỡ pak không zone nào dùng (hoãn nếu còn job đọc). Override theo tên node áp cho mọi file đầu vào
 (node không có thì cảnh báo). Chưa: dictionary zstd theo loại, patch/diff manifest, pak theo tier.
 
+## Hot-reload (desktop dev)
+
+Mọi file cooker ghi (`.pak`, `.manifest`) đi qua `platform::writeFileAtomic`: ghi `<file>.tmp` rồi đổi tên vào chỗ
+(Win32: xóa + đổi tên, handle đang map vẫn đọc bản cũ; pak mở với share write/delete), nên có thể cook lại ngay khi viewer
+đang chạy. Viewer `--hot-reload` (`ResourceConfig::hotReload`): `ResourceSystem::update()` poll size/mtime pak + manifest
+mỗi 0,5 s, đổi và ổn định qua 2 lần poll (không còn job đọc) → mở lại pak cùng slot, so `contentHash` từng entry →
+nhật ký asset đổi/thêm/bỏ; `SceneRenderer` bỏ mục cache cũ (material dùng texture đổi cũng bỏ), đánh dấu load đang bay là
+cũ (bỏ kết quả, yêu cầu lại) và nạp lại scene dùng chúng tại chỗ (giữ `SceneHandle`). Chỉ build `TE_ENABLE_HOTRELOAD`.
+
 ## Chưa làm (theo docs/06 §7)
 
 ETC2 (chỉ khi cần), pad non-pow2, primitive Unity mặc định,
