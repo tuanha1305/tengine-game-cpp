@@ -47,7 +47,7 @@ jobs:
         run: cmake --build --preset ${{ matrix.build }}
       - name: Test
         run: ctest --preset ${{ matrix.test }}
-      - name: Golden test chi tiet (Linux: lavapipe)
+      - name: "Golden test chi tiet (Linux, lavapipe)"
         if: runner.os == 'Linux'
         run: ./build/${{ matrix.build }}/tests/te_tests -tc="rhi golden*" -s 2>&1 | grep -E "logged|bo qua|Status|assertions" | sort -u || true
 
