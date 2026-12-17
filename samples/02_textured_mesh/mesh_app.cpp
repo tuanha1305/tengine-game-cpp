@@ -1,7 +1,9 @@
 #include "mesh_app.h"
 
+#include "compiled/textured_frag.glsl.h"
 #include "compiled/textured_frag.msl.h"
 #include "compiled/textured_frag.spv.h"
+#include "compiled/textured_vert.glsl.h"
 #include "compiled/textured_vert.msl.h"
 #include "compiled/textured_vert.spv.h"
 #include "sample_util.h"

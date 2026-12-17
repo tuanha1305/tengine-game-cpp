@@ -1,9 +1,12 @@
 #include "stress_app.h"
 
+#include "compiled/stress_dynamic_vert.glsl.h"
 #include "compiled/stress_dynamic_vert.msl.h"
 #include "compiled/stress_dynamic_vert.spv.h"
+#include "compiled/stress_frag.glsl.h"
 #include "compiled/stress_frag.msl.h"
 #include "compiled/stress_frag.spv.h"
+#include "compiled/stress_instanced_vert.glsl.h"
 #include "compiled/stress_instanced_vert.msl.h"
 #include "compiled/stress_instanced_vert.spv.h"
 #include "sample_util.h"

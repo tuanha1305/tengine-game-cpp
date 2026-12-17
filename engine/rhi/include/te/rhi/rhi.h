@@ -180,7 +180,7 @@ struct SamplerDesc {
 
 struct ShaderDesc {
     ShaderStage stage = ShaderStage::Vertex;
-    Span<const u8> bytecode; // SPIR-V (Vulkan) / MSL lib (Metal) / ESSL source (GLES3)
+    Span<const u8> bytecode; // SPIR-V (Vulkan) / MSL blob (Metal) / GLSL ES 3.00 NUL-terminated (GLES3, te_spv2glsl)
     const char* entryPoint = "main";
     const char* debugName = nullptr;
 };
@@ -334,6 +334,12 @@ struct DeviceDesc {
     u64 targetFrameNs = 0;
     void* androidJniEnv = nullptr;
     void* androidActivity = nullptr;
+    // GLES3 tren desktop: host (SDL) tao context ES 3.0 + make current roi cung cap loader/swap. Android: de trong,
+    // backend tu tao EGL tu nativeWindow (nullptr -> pbuffer headless). glSwapBuffers == nullptr -> headless.
+    void* (*glGetProcAddress)(const char* name) = nullptr;
+    void (*glSwapBuffers)(void* user) = nullptr;
+    void (*glSetSwapInterval)(void* user, int interval) = nullptr;
+    void* glHostUser = nullptr;
 };
 
 struct DeviceStats {

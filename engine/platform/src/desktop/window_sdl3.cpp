@@ -60,6 +60,21 @@ bool Window::create(const WindowDesc& desc) {
     if (desc.metal) {
         flags |= SDL_WINDOW_METAL;
     }
+    if (desc.gles) {
+        flags |= SDL_WINDOW_OPENGL;
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+        SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+        SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+        SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+        SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24); // depth cua default framebuffer (backend GLES3 dung)
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    }
+    if (desc.hidden) {
+        flags |= SDL_WINDOW_HIDDEN;
+    }
     m_window = SDL_CreateWindow(desc.title, static_cast<int>(desc.width), static_cast<int>(desc.height), flags);
     if (!m_window) {
         TE_LOG_ERROR("platform", "SDL_CreateWindow that bai: %s", SDL_GetError());
@@ -79,6 +94,10 @@ bool Window::create(const WindowDesc& desc) {
 }
 
 void Window::destroy() {
+    if (m_glContext) {
+        SDL_GL_DestroyContext(static_cast<SDL_GLContext>(m_glContext));
+        m_glContext = nullptr;
+    }
     if (m_metalView) {
         SDL_Metal_DestroyView(static_cast<SDL_MetalView>(m_metalView));
         m_metalView = nullptr;
@@ -189,6 +208,41 @@ bool Window::createVulkanSurface(void* vkInstance, void* outVkSurfaceKHR) const 
 
 bool Window::surfaceCreateThunk(void* instance, void* user, void* outSurface) {
     return static_cast<const Window*>(user)->createVulkanSurface(instance, outSurface);
+}
+
+bool Window::createGlContext() {
+    TE_ASSERT(m_window && !m_glContext);
+    m_glContext = SDL_GL_CreateContext(sdl(m_window));
+    if (!m_glContext) {
+        TE_LOG_ERROR("platform", "SDL_GL_CreateContext (ES 3.0) that bai: %s", SDL_GetError());
+        return false;
+    }
+    if (!SDL_GL_MakeCurrent(sdl(m_window), static_cast<SDL_GLContext>(m_glContext))) {
+        TE_LOG_ERROR("platform", "SDL_GL_MakeCurrent that bai: %s", SDL_GetError());
+        return false;
+    }
+    return true;
+}
+
+void* Window::glGetProcAddress(const char* name) {
+    SDL_FunctionPointer fn = SDL_GL_GetProcAddress(name);
+    void* p = nullptr;
+    static_assert(sizeof(fn) == sizeof(p));
+    std::memcpy(&p, &fn, sizeof(p));
+    return p;
+}
+
+void Window::glSwapThunk(void* user) {
+    Window* w = static_cast<Window*>(user);
+    if (w && w->m_window) {
+        SDL_GL_SwapWindow(sdl(w->m_window));
+    }
+}
+
+void Window::glSwapIntervalThunk(void*, int interval) {
+    if (!SDL_GL_SetSwapInterval(interval)) {
+        TE_LOG_WARN("platform", "SDL_GL_SetSwapInterval(%d) that bai: %s", interval, SDL_GetError());
+    }
 }
 
 void* Window::metalLayer() {

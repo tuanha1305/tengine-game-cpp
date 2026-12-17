@@ -35,6 +35,11 @@ if(TE_RHI_GLES3 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/gles3/gles3_device.cp
   list(APPEND TE_RHI_DEFS TE_RHI_GLES3=1)
   file(GLOB _gles_src CONFIGURE_DEPENDS src/gles3/*.cpp)
   list(APPEND TE_RHI_SOURCES ${_gles_src})
+  # Header GLES3 Khronos vendored (desktop khong co); ham GL nap dong qua getProcAddress. Android: EGL + dl.
+  set(TE_RHI_GLES_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/src/gles3/khronos)
+  if(TE_PLATFORM_ANDROID)
+    list(APPEND TE_RHI_PRIVATE_DEPS EGL dl)
+  endif()
 endif()
 
 te_add_module(rhi
@@ -46,4 +51,7 @@ te_add_module(rhi
 # Backend defines chi o PRIVATE: lop tren hoi qua isBackendCompiled(), khong #ifdef.
 if(TE_RHI_DEFS)
   target_compile_definitions(te_rhi PRIVATE ${TE_RHI_DEFS})
+endif()
+if(TE_RHI_GLES_INCLUDE)
+  target_include_directories(te_rhi SYSTEM PRIVATE ${TE_RHI_GLES_INCLUDE})
 endif()

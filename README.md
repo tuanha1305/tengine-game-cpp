@@ -37,9 +37,11 @@ ctest --preset windows-gcc-debug
 
 Lần configure đầu kéo SDL3, Vulkan-Headers, volk, VMA, glslang, SPIRV-Cross qua git (vài phút). Không cần
 Vulkan SDK: loader lấy từ driver, validation layer chỉ bật được khi đã cài SDK. Shader GLSL trong `shaders/`
-được glslang biên dịch ra SPIR-V rồi `te_spv2msl` (SPIRV-Cross) ra MSL; kết quả là `shaders/compiled/*.spv.h`
-và `*.msl.h` (commit, để build Android/iOS không cần tool). Sample tự chọn backend: Metal trên macOS, Vulkan
-nơi khác (`te::rhi::defaultBackend()`). Pipeline cache Vulkan lưu `te_pipeline_cache.bin` cạnh file chạy.
+được glslang biên dịch ra SPIR-V rồi `te_spv2msl` (SPIRV-Cross) ra MSL và `te_spv2glsl` ra GLSL ES 3.00; kết quả là
+`shaders/compiled/*.{spv,msl,glsl}.h` (commit, để build Android/iOS không cần tool). Sample tự chọn backend: Metal trên
+macOS, Vulkan nơi khác (`te::rhi::defaultBackend()`); đặt biến môi trường `TE_BACKEND=gles3|vulkan|metal|null` để ép
+backend khác (GLES3 trên desktop chạy qua context ES 3.0 của SDL, driver NVIDIA/Mesa/ANGLE đều hỗ trợ). Pipeline cache
+Vulkan lưu `te_pipeline_cache.bin` cạnh file chạy.
 
 Android: `ANDROID_NDK_HOME=... cmake --preset android-arm64` (chỉ thư viện). APK sample: xem [platforms/android](platforms/android/README.md).
 iOS (trên macOS): `cmake --preset ios-arm64`.

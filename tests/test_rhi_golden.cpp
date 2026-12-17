@@ -1,11 +1,16 @@
-// Golden test cho backend GPU that (Vulkan, Metal): device headless, ve tam giac vao texture offscreen,
+// Golden test cho backend GPU that (Vulkan, Metal, GLES3): device headless, ve tam giac vao texture offscreen,
 // doc ve CPU va kiem tra pixel. Khong co GPU (CI Windows) -> bo qua, khong fail.
 // Tam giac NDC (-1,-1) (1,-1) (-1,1) -> nua duoi-trai anh (Y clip len tren, hang 0 cua anh o tren).
 #include <doctest/doctest.h>
 #include <te/rhi/rhi.h>
+#if defined(TE_HAS_WINDOW)
+#include <te/platform/window.h> // GLES3 desktop: can context GL tu cua so an
+#endif
 
+#include "compiled/test_solid_frag.glsl.h"
 #include "compiled/test_solid_frag.msl.h"
 #include "compiled/test_solid_frag.spv.h"
+#include "compiled/test_solid_vert.glsl.h"
 #include "compiled/test_solid_vert.msl.h"
 #include "compiled/test_solid_vert.spv.h"
 
@@ -21,13 +26,36 @@ struct Vtx {
     f32 r, g, b, a;
 };
 
-Span<const u8> blobFor(Backend b, Span<const u8> spv, Span<const u8> msl) { return b == Backend::Metal ? msl : spv; }
+Span<const u8> blobFor(Backend b, Span<const u8> spv, Span<const u8> msl, Span<const u8> glsl) {
+    return b == Backend::Metal ? msl : b == Backend::Gles3 ? glsl : spv;
+}
 
 void runGolden(Backend backend) {
     DeviceDesc dd;
     dd.backend = backend;
     dd.width = 64;
     dd.height = 64;
+#if defined(TE_HAS_WINDOW)
+    platform::Window glWindow; // GLES3: context ES 3.0 tu cua so an, khong swap -> headless
+    if (backend == Backend::Gles3) {
+        platform::WindowDesc wd;
+        wd.title = "golden";
+        wd.width = wd.height = 64;
+        wd.vulkan = false;
+        wd.gles = true;
+        wd.hidden = true;
+        if (!glWindow.create(wd) || !glWindow.createGlContext()) {
+            MESSAGE("bo qua golden test gles3: khong tao duoc context ES 3.0 (khong co GPU/display?)");
+            return;
+        }
+        dd.glGetProcAddress = &platform::Window::glGetProcAddress;
+    }
+#else
+    if (backend == Backend::Gles3) {
+        MESSAGE("bo qua golden test gles3: khong co host cua so");
+        return;
+    }
+#endif
     Device* dev = createDevice(dd); // khong surface -> headless
     if (!dev) {
         MESSAGE("bo qua golden test: khong tao duoc device ", backendName(backend), " (khong co GPU?)");
@@ -53,12 +81,14 @@ void runGolden(Backend backend) {
     ShaderDesc vsd;
     vsd.stage = ShaderStage::Vertex;
     vsd.bytecode = blobFor(backend, Span<const u8>(k_test_solid_vert_spv, k_test_solid_vert_spv_size),
-                           Span<const u8>(k_test_solid_vert_msl, k_test_solid_vert_msl_size));
+                           Span<const u8>(k_test_solid_vert_msl, k_test_solid_vert_msl_size),
+                           Span<const u8>(k_test_solid_vert_glsl, k_test_solid_vert_glsl_size));
     vsd.debugName = "test_solid.vert";
     ShaderDesc fsd;
     fsd.stage = ShaderStage::Fragment;
     fsd.bytecode = blobFor(backend, Span<const u8>(k_test_solid_frag_spv, k_test_solid_frag_spv_size),
-                           Span<const u8>(k_test_solid_frag_msl, k_test_solid_frag_msl_size));
+                           Span<const u8>(k_test_solid_frag_msl, k_test_solid_frag_msl_size),
+                           Span<const u8>(k_test_solid_frag_glsl, k_test_solid_frag_glsl_size));
     fsd.debugName = "test_solid.frag";
     ShaderHandle vs = dev->createShader(vsd);
     ShaderHandle fs = dev->createShader(fsd);
@@ -133,7 +163,7 @@ void runGolden(Backend backend) {
 
 TEST_CASE("rhi golden: tam giac offscreen tren backend GPU") {
     bool any = false;
-    const Backend backends[] = {Backend::Metal, Backend::Vulkan};
+    const Backend backends[] = {Backend::Metal, Backend::Vulkan, Backend::Gles3};
     for (Backend b : backends) {
         if (isBackendCompiled(b)) {
             any = true;

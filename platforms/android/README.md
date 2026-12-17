@@ -25,8 +25,13 @@ máy build Android. Khi sửa shader: build desktop trước để sinh lại he
 
 `android_main` (samples/01_triangle/main_android.cpp) → `te::platform::AndroidHost` (engine/platform/src/android)
 xử lý lifecycle, giao event **đồng bộ** trong `pollEvents()`: `SurfaceReady` → tạo `rhi::Device` (Vulkan,
-`VK_KHR_android_surface`) → vẽ; `SurfaceLost` → huỷ device ngay trong handler (window bị huỷ sau khi glue trả
-về); pause → block chờ event (không đốt pin). Phase 1: Swappy (frame pacing), Memory Advice, Oboe.
+`VK_KHR_android_surface`, hoặc GLES3 qua EGL) → vẽ; `SurfaceLost` → huỷ device ngay trong handler (window bị huỷ sau khi
+glue trả về); pause → block chờ event (không đốt pin). Phase 1: Memory Advice, Oboe.
+
+Chọn backend lúc chạy (sample đọc `samples/common/sample_android.h`): `adb shell setprop debug.tengine.backend gles3`
+rồi mở lại app; đặt rỗng (`setprop debug.tengine.backend '""'`) để về Vulkan. GLES3 dùng depth 24 bit của EGL window
+(không pre-rotation, không Swappy; swap interval qua `eglSwapInterval`). MuMu (Adreno 640 nhãn, ES 3.2): triangle/mesh/stress
+đều chạy, stress dynamic 9.3 ms, instanced 4.2 ms (Vulkan: 8.2 / 5.2).
 
 Đã kiểm tra trên MuMu Player (Android 15 x86_64 + Houdini, Vulkan 1.3 qua lớp dịch): vẽ đúng, lifecycle
 HOME/quay lại đúng. Surface báo `currentTransform = ROTATE_90` → backend **pre-rotate**: swapchain

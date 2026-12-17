@@ -11,6 +11,8 @@ struct WindowDesc {
     bool resizable = true;
     bool vulkan = true; // SDL_WINDOW_VULKAN (desktop Vulkan)
     bool metal = false; // SDL_WINDOW_METAL (macOS): metalLayer() tra ve CAMetalLayer*
+    bool gles = false;  // SDL_WINDOW_OPENGL + context OpenGL ES 3.0 (createGlContext())
+    bool hidden = false; // SDL_WINDOW_HIDDEN (test headless can context GL)
 };
 
 enum class KeyCode : u16 { Unknown = 0, Escape, Space, Enter, Left, Right, Up, Down, W, A, S, D, Q, E, F1, F2, F3, Count };
@@ -53,9 +55,17 @@ public:
     // Metal (macOS): CAMetalLayer* cho DeviceDesc::nativeWindow; tao view lan dau goi. nullptr neu khong ho tro.
     void* metalLayer();
 
+    // OpenGL ES 3.0 (WindowDesc::gles): tao context + make current. Dung voi DeviceDesc::glGetProcAddress/
+    // glSwapBuffers/glSetSwapInterval (user = Window*).
+    bool createGlContext();
+    static void* glGetProcAddress(const char* name);
+    static void glSwapThunk(void* user);
+    static void glSwapIntervalThunk(void* user, int interval);
+
 private:
     void* m_window = nullptr;    // SDL_Window*
     void* m_metalView = nullptr; // SDL_MetalView
+    void* m_glContext = nullptr; // SDL_GLContext
     InputState m_input;
     u32 m_width = 0, m_height = 0, m_pixelWidth = 0, m_pixelHeight = 0;
 };

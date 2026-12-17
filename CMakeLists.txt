@@ -30,7 +30,7 @@ elseif(APPLE)
 else()
   set(_te_vk ON)
   set(_te_mtl OFF)
-  set(_te_gles OFF)
+  set(_te_gles ON) # desktop: context ES 3.0 qua SDL (NVIDIA/AMD/Mesa ho tro ES profile) de test backend
 endif()
 option(TE_RHI_VULKAN "Build Vulkan RHI backend"    ${_te_vk})
 option(TE_RHI_METAL  "Build Metal RHI backend"     ${_te_mtl})

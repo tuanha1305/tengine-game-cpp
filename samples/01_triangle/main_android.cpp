@@ -4,6 +4,8 @@
 #include "triangle_app.h"
 
 #include <te/platform/android_host.h>
+
+#include "sample_android.h"
 #include <te/platform/platform.h>
 
 #include <game-activity/native_app_glue/android_native_app_glue.h>
@@ -24,7 +26,7 @@ struct State {
     void create() {
         destroy();
         DeviceDesc dd;
-        dd.backend = Backend::Vulkan;
+        dd.backend = sample::androidBackend(); // setprop debug.tengine.backend gles3
         dd.nativeWindow = host->window();
         dd.width = host->width();
         dd.height = host->height();
@@ -37,7 +39,7 @@ struct State {
         dd.androidActivity = host->javaActivity();
         dev = createDevice(dd);
         if (!dev) {
-            TE_LOG_ERROR("sample", "Khong tao duoc Vulkan device");
+            TE_LOG_ERROR("sample", "Khong tao duoc device");
             return;
         }
         TE_LOG_INFO("sample", "GPU: %s | %s", dev->caps().gpuName, dev->caps().driverInfo);

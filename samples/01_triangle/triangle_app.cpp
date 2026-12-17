@@ -1,7 +1,9 @@
 #include "triangle_app.h"
 
+#include "compiled/triangle_frag.glsl.h"
 #include "compiled/triangle_frag.msl.h"
 #include "compiled/triangle_frag.spv.h"
+#include "compiled/triangle_vert.glsl.h"
 #include "compiled/triangle_vert.msl.h"
 #include "compiled/triangle_vert.spv.h"
 #include "sample_util.h"
