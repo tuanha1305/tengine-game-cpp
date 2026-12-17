@@ -96,7 +96,15 @@ bool SceneCooker::cook(const ImportedScene& scene, resource::PakWriter& pak, Coo
         const MaterialClass cls = classifyMaterial(m, ti ? ti->hasAlpha : false, ti ? ti->coverage : 1.0f);
         matClass[i] = cls;
         Vector<u8> blob;
-        buildMaterialBlob(m, cls, ti ? ti->id : kInvalidAssetId, blob);
+        AssetId layers[4] = {kInvalidAssetId, kInvalidAssetId, kInvalidAssetId, kInvalidAssetId};
+        for (u32 k = 0; k < 4; ++k) {
+            const i32 li = m.splatLayers[k];
+            if (li >= 0 && static_cast<usize>(li) < texInfo.size()) {
+                layers[k] = texInfo[static_cast<usize>(li)].id;
+            }
+        }
+        buildMaterialBlob(m, cls, ti ? ti->id : kInvalidAssetId, layers, ti && ti->hasAlpha && ti->coverage < 0.995f,
+                          blob);
         std::string path = "materials/" + scene.name + "/" + m.name;
         AssetId id = makeAssetId(path.c_str());
         // ten trung trong cung file -> them hau to index
@@ -121,7 +129,7 @@ bool SceneCooker::cook(const ImportedScene& scene, resource::PakWriter& pak, Coo
         dm.name = "__default";
         MaterialClass cls;
         Vector<u8> blob;
-        buildMaterialBlob(dm, cls, kInvalidAssetId, blob);
+        buildMaterialBlob(dm, cls, kInvalidAssetId, nullptr, false, blob);
         pak.add(defaultMatPath.c_str(), AssetType::Material, blob.span());
     }
 
@@ -170,7 +178,7 @@ bool SceneCooker::cook(const ImportedScene& scene, resource::PakWriter& pak, Coo
                                       ? matIds[static_cast<usize>(p.material)]
                                       : defaultMatId;
             const bool skyMat = p.material >= 0 && static_cast<usize>(p.material) < matClass.size() &&
-                                matClass[static_cast<usize>(p.material)].tmpl == MaterialTemplate::Unlit;
+                                matClass[static_cast<usize>(p.material)].sky;
             meshPrims[mi].push_back({id, matId, r.bounds, r.trianglesLod0, skyMat});
             if (m_opt.verbose) {
                 TE_LOG_INFO("cooker", "  mesh %-32s v=%u tri=%u lod=%u%s", p.debugName.c_str(), r.vertexCount,

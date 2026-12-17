@@ -36,6 +36,9 @@ void main() {
     vec4 p = vec4(inPos.xyz, 1.0);
     vec3 world = vec3(dot(inWorld0, p), dot(inWorld1, p), dot(inWorld2, p));
     gl_Position = frame.viewProj * vec4(world, 1.0);
+    if (inNormal0.w > 0.5) {
+        gl_Position.z = 0.0; // sky: xa vo cuc (reverse-Z), vuot qua depth test GreaterEqual voi clear 0
+    }
     vec3 n = decodeOct(inNormalOct);
     vNormal = vec3(dot(inNormal0.xyz, n), dot(inNormal1.xyz, n), dot(inNormal2.xyz, n));
     vUv = inUv;

@@ -1,6 +1,7 @@
 // te_cooker: asset pipeline offline (docs/02 §4.14, docs/06 §7).
 // Phase 1 lat 1: glTF -> texture (RGBA8 + mip, dedupe) / mesh (meshoptimizer, quantize, LOD) / material (phan loai
 // theo ten) / scene -> pak zstd. Chua: ASTC/ETC2, atlas/merge material, cell split, incremental cache.
+#include "cook_overrides.h"
 #include "cook_scene.h"
 #include "import_gltf.h"
 
@@ -26,6 +27,7 @@ void usage() {
               "Usage: te_cooker --input <file.glb|dir> [--output <dir>] [--name <pak>] [--platform android|ios|desktop]\n"
               "                 [--tier low|mid|high|all] [--source-class production|licensed|reference] [--release]\n"
               "                 [--max-texture N] [--no-lod] [--zstd N] [--verbose]\n"
+              "                 [--overrides <file>] [--texture-dir <dir>]  (gan texture/material theo ten node)\n"
               "Moi file .glb/.gltf trong input -> 1 scene asset; tat ca vao 1 pak <output>/<name>.pak\n"
               "(mac dinh name = ten file hoac ten thu muc).");
 }
@@ -69,6 +71,10 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName) {
             o.zstdLevel = std::atoi(v.c_str());
         } else if (!std::strcmp(a, "--verbose")) {
             o.verbose = true;
+        } else if (!std::strcmp(a, "--overrides")) {
+            if (!next(o.overrides)) return false;
+        } else if (!std::strcmp(a, "--texture-dir")) {
+            if (!next(o.textureDir)) return false;
         } else if (!std::strcmp(a, "--help") || !std::strcmp(a, "-h")) {
             return false;
         } else {
@@ -153,6 +159,17 @@ int main(int argc, char** argv) {
         TE_LOG_INFO("cooker", "import '%s': %zu node, %zu mesh, %zu material, %zu image, %u skinned prim (%.0f ms)",
                     fstr.c_str(), scene.nodes.size(), scene.meshes.size(), scene.materials.size(),
                     scene.images.size(), scene.skinnedPrimitives, sw.elapsedMs());
+        if (!opt.overrides.empty()) {
+            std::vector<NodeOverride> ov;
+            if (!loadOverrides(opt.overrides.c_str(), ov)) {
+                return 1;
+            }
+            std::string texDir = opt.textureDir;
+            if (texDir.empty()) {
+                texDir = (f.parent_path().parent_path() / "textures" / f.stem()).string();
+            }
+            applyOverrides(ov, texDir, scene);
+        }
         if (scene.skinnedPrimitives) {
             TE_LOG_WARN("cooker", "  skin: joints/weights duoc giu, skeleton/inverse bind chua cook (Phase 2)");
         }

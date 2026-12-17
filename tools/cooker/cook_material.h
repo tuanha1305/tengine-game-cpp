@@ -7,6 +7,7 @@ struct MaterialClass {
     resource::MaterialTemplate tmpl = resource::MaterialTemplate::Opaque;
     bool doubleSided = false;
     bool depthWrite = true;
+    bool sky = false; // doi tuong bau troi (dome, sao, mat troi/trang): renderer ve theo camera, xa vo cuc
     const char* reason = "";
 };
 
@@ -16,6 +17,6 @@ MaterialClass classifyMaterial(const ImportedMaterial& m, bool textureHasAlpha, 
 
 // Serialize MaterialHeader.
 void buildMaterialBlob(const ImportedMaterial& m, const MaterialClass& cls, resource::AssetId baseColorTexture,
-                       Vector<u8>& outBlob);
+                       const resource::AssetId* layerTextures, bool textureHasAlpha, Vector<u8>& outBlob);
 
 } // namespace te::cook

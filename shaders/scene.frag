@@ -13,8 +13,13 @@ layout(set = 1, binding = 0) uniform texture2D uBaseColor;
 layout(set = 1, binding = 1) uniform sampler uSampler;
 layout(set = 1, binding = 2) uniform MaterialData {
     vec4 baseColor;
-    vec4 params; // x = alpha cutoff (0 = khong test), y = unlit (1), z = khong co texture (1)
+    vec4 params; // x = alpha cutoff (0 = khong test), y = unlit (1), z = khong co texture (1), w = splat (1)
+    vec4 tiling; // splat: so lan lap UV moi lop
 } material;
+layout(set = 1, binding = 3) uniform texture2D uLayer0;
+layout(set = 1, binding = 4) uniform texture2D uLayer1;
+layout(set = 1, binding = 5) uniform texture2D uLayer2;
+layout(set = 1, binding = 6) uniform texture2D uLayer3;
 
 layout(location = 0) in vec3 vNormal;
 layout(location = 1) in vec2 vUv;
@@ -27,6 +32,15 @@ vec3 linearToSrgb(vec3 c) {
 
 void main() {
     vec4 tex = material.params.z > 0.5 ? vec4(1.0) : texture(sampler2D(uBaseColor, uSampler), vUv);
+    if (material.params.w > 0.5) { // terrain splat: tex = control map (trong so 4 lop)
+        vec4 w = tex;
+        float sum = max(w.r + w.g + w.b + w.a, 1e-4);
+        vec3 c = texture(sampler2D(uLayer0, uSampler), vUv * material.tiling.x).rgb * w.r +
+                 texture(sampler2D(uLayer1, uSampler), vUv * material.tiling.y).rgb * w.g +
+                 texture(sampler2D(uLayer2, uSampler), vUv * material.tiling.z).rgb * w.b +
+                 texture(sampler2D(uLayer3, uSampler), vUv * material.tiling.w).rgb * w.a;
+        tex = vec4(c / sum, 1.0);
+    }
     vec4 albedo = tex * material.baseColor;
     if (material.params.x > 0.0 && albedo.a < material.params.x) {
         discard;

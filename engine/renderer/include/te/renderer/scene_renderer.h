@@ -38,7 +38,7 @@ struct SceneRenderTarget {
 };
 
 struct SceneRenderStats {
-    u32 renderables = 0, visible = 0, drawCalls = 0, instances = 0;
+    u32 renderables = 0, visible = 0, drawCalls = 0, instances = 0, skyDraws = 0;
     u64 triangles = 0;
     f64 cullMs = 0, recordMs = 0;
     u32 lodHistogram[resource::kMeshMaxLods] = {};
@@ -98,6 +98,7 @@ private:
         float3x4 world;
         float3x4 normal;
         AABB bounds;
+        bool sky = false; // SceneRenderableFlag_Sky: ve theo camera, depth xa vo cuc, khong ghi depth
     };
     struct DrawItem {
         u64 key;
@@ -119,7 +120,7 @@ private:
     u32 getOrLoadMesh(resource::AssetId id);
     u32 getOrLoadTexture(resource::AssetId id);
     u32 getOrLoadMaterial(resource::AssetId id);
-    rhi::PipelineHandle getPipeline(const GpuMaterial& mat, u32 vertexStride);
+    rhi::PipelineHandle getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky);
     void cullAndSort(const SceneCamera& cam, const float4x4& viewProj);
     void destroyGpuResources();
 

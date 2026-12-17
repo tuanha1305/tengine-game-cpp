@@ -10,6 +10,7 @@ struct ViewerInput {
     te::f32 zoom = 0;                 // >0 lai gan
     te::f32 panForward = 0, panRight = 0; // don vi the gioi
     bool toggleAutoRotate = false;
+    bool toggleWalk = false; // doi orbit <-> di bo (eye = target, nhin theo yaw/pitch)
 };
 
 class ViewerApp {
@@ -34,4 +35,5 @@ private:
     te::float3 m_target;
     te::f32 m_yaw = 0.6f, m_pitch = 0.45f, m_distance = 50.0f, m_near = 0.5f;
     bool m_autoRotate = true;
+    bool m_walk = false;
 };

@@ -19,6 +19,8 @@ struct Options {
     bool lods = true;
     int zstdLevel = 9;
     bool verbose = false;
+    std::string overrides;  // file override theo ten node
+    std::string textureDir; // thu muc texture cho override (rong = <glb>/../textures/<stem>)
 };
 
 struct ImportedImage {
@@ -35,6 +37,10 @@ struct ImportedMaterial {
     AlphaMode alphaMode = AlphaMode::Opaque;
     f32 alphaCutoff = 0.5f;
     bool doubleSided = false;
+    std::string forceTemplate; // tu override: opaque|alpha_test|alpha_blend|additive|unlit (rong = tu phan loai)
+    i32 splatLayers[4] = {-1, -1, -1, -1}; // terrain splat: baseColorImage = control map, layer image index
+    float4 splatTiling{1, 1, 1, 1};
+    bool splat = false;
 };
 
 struct ImportedPrimitive {

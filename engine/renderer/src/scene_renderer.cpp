@@ -29,7 +29,8 @@ struct FrameUbo {
 };
 struct MaterialUbo {
     float4 baseColor;
-    float4 params; // x cutoff, y unlit, z noTexture
+    float4 params; // x cutoff, y unlit, z noTexture, w splat
+    float4 tiling; // splat: so lan lap moi lop
 };
 struct InstanceData {
     float4 world[3];
@@ -115,14 +116,16 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
     }
 
     const BindGroupLayoutEntry frameEntries[] = {{0, BindingType::UniformBuffer, 1, static_cast<u8>(kVS | kFS)}};
-    const BindGroupLayoutEntry materialEntries[] = {{0, BindingType::SampledTexture, 1, kFS},
-                                                    {1, BindingType::Sampler, 1, kFS},
-                                                    {2, BindingType::UniformBuffer, 1, kFS}};
+    const BindGroupLayoutEntry materialEntries[] = {
+        {0, BindingType::SampledTexture, 1, kFS}, {1, BindingType::Sampler, 1, kFS},
+        {2, BindingType::UniformBuffer, 1, kFS},  {3, BindingType::SampledTexture, 1, kFS},
+        {4, BindingType::SampledTexture, 1, kFS}, {5, BindingType::SampledTexture, 1, kFS},
+        {6, BindingType::SampledTexture, 1, kFS}}; // 3..6: lop splat (terrain), white neu khong dung
     BindGroupLayoutDesc ld;
     ld.entries = Span<const BindGroupLayoutEntry>(frameEntries, 1);
     ld.debugName = "scene_set0_frame";
     m_frameLayout = dev->createBindGroupLayout(ld);
-    ld.entries = Span<const BindGroupLayoutEntry>(materialEntries, 3);
+    ld.entries = Span<const BindGroupLayoutEntry>(materialEntries, 7);
     ld.debugName = "scene_set1_material";
     m_materialLayout = dev->createBindGroupLayout(ld);
     m_emptyLayout = dev->createBindGroupLayout(BindGroupLayoutDesc{});
@@ -329,18 +332,28 @@ u32 SceneRenderer::getOrLoadMaterial(AssetId id) {
     if (mh.baseColorTexture != kInvalidAssetId) {
         texIdx = getOrLoadTexture(mh.baseColorTexture);
     }
+    const bool splat = (mh.header.flags & MaterialFlag_Splat) != 0 && texIdx != ~0u;
+    u32 layerIdx[kMaterialMaxLayers] = {~0u, ~0u, ~0u, ~0u};
+    if (splat) {
+        for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
+            if (mh.layerTextures[k] != kInvalidAssetId) {
+                layerIdx[k] = getOrLoadTexture(mh.layerTextures[k]);
+            }
+        }
+    }
+    const bool alphaTest = gm.tmpl == MaterialTemplate::AlphaTest || (mh.header.flags & MaterialFlag_AlphaTest) != 0;
     MaterialUbo ubo;
     ubo.baseColor = mh.baseColor;
-    ubo.params = float4(gm.tmpl == MaterialTemplate::AlphaTest ? (mh.alphaCutoff > 0.0f ? mh.alphaCutoff : 0.5f)
-                                                                 : 0.0f,
+    ubo.params = float4(alphaTest ? (mh.alphaCutoff > 0.0f ? mh.alphaCutoff : 0.5f) : 0.0f,
                         gm.tmpl == MaterialTemplate::Unlit || gm.tmpl == MaterialTemplate::Additive ? 1.0f : 0.0f,
-                        texIdx == ~0u ? 1.0f : 0.0f, 0.0f);
+                        texIdx == ~0u ? 1.0f : 0.0f, splat ? 1.0f : 0.0f);
+    ubo.tiling = mh.layerTiling;
     BufferDesc bd;
     bd.size = m_materialUboStride;
     bd.usage = BufferUsage::Uniform | BufferUsage::TransferDst;
     bd.debugName = "scene_material_ubo";
     gm.ubo = m_dev->createBuffer(bd, Span<const u8>(reinterpret_cast<const u8*>(&ubo), sizeof(ubo)));
-    BindGroupEntry e[3];
+    BindGroupEntry e[7];
     e[0].binding = 0;
     e[0].texture = texIdx == ~0u ? m_whiteTexture : m_textures[texIdx].tex;
     e[1].binding = 1;
@@ -348,9 +361,13 @@ u32 SceneRenderer::getOrLoadMaterial(AssetId id) {
     e[2].binding = 2;
     e[2].buffer = gm.ubo;
     e[2].bufferRange = sizeof(MaterialUbo);
+    for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
+        e[3 + k].binding = 3 + k;
+        e[3 + k].texture = layerIdx[k] == ~0u ? m_whiteTexture : m_textures[layerIdx[k]].tex;
+    }
     BindGroupDesc gd;
     gd.layout = m_materialLayout;
-    gd.entries = Span<const BindGroupEntry>(e, 3);
+    gd.entries = Span<const BindGroupEntry>(e, 7);
     gd.debugName = mh.name;
     gm.group = m_dev->createBindGroup(gd);
     m_materials.pushBack(gm);
@@ -359,10 +376,12 @@ u32 SceneRenderer::getOrLoadMaterial(AssetId id) {
     return idx;
 }
 
-PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStride) {
+PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky) {
     PipelineKey key;
-    key.value = static_cast<u32>(mat.tmpl) | (mat.doubleSided ? 1u << 8 : 0u) | (mat.depthWrite ? 1u << 9 : 0u) |
-                (vertexStride << 16);
+    const bool depthWrite = mat.depthWrite && !sky;
+    const bool doubleSided = mat.doubleSided || sky;
+    key.value = static_cast<u32>(mat.tmpl) | (doubleSided ? 1u << 8 : 0u) | (depthWrite ? 1u << 9 : 0u) |
+                (sky ? 1u << 10 : 0u) | (vertexStride << 16);
     for (usize i = 0; i < m_pipelineKeys.size(); ++i) {
         if (m_pipelineKeys[i] == key) {
             return m_pipelines[i];
@@ -404,9 +423,9 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     pd.colorTargets = Span<const ColorTargetState>(&ct, 1);
     pd.depthStencil.format = Format::D32_FLOAT;
     pd.depthStencil.depthTest = true;
-    pd.depthStencil.depthWrite = mat.depthWrite;
+    pd.depthStencil.depthWrite = depthWrite;
     pd.depthStencil.depthCompare = CompareOp::GreaterEqual;
-    pd.cullMode = mat.doubleSided ? CullMode::None : CullMode::Back;
+    pd.cullMode = doubleSided ? CullMode::None : CullMode::Back;
     pd.frontFace = FrontFace::CCW;
     pd.debugName = materialTemplateName(mat.tmpl);
     const PipelineHandle pso = m_dev->createRenderPipeline(pd);
@@ -461,6 +480,7 @@ bool SceneRenderer::loadScene(AssetId sceneId) {
         out.world = world[r.node] * dequant;
         out.normal = normalMatrix(world[r.node]);
         out.bounds = r.worldBounds;
+        out.sky = (r.flags & SceneRenderableFlag_Sky) != 0;
         m_renderables.pushBack(out);
     }
     m_sceneBounds = sv.header->bounds;
@@ -536,11 +556,23 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
     const f32 tanHalf = cam.tanHalfFovY > 1e-4f ? cam.tanHalfFovY : 0.5f;
     for (usize i = 0; i < m_renderables.size(); ++i) {
         const Renderable& r = m_renderables[i];
+        const GpuMesh& gm = m_meshes[r.mesh];
+        const GpuMaterial& mat = m_materials[r.material];
+        if (r.sky) {
+            // Bau troi: luon thay (bao quanh camera), lop 2 sau opaque/alpha test, dome truoc sao/billboard.
+            const u64 order = mat.tmpl == MaterialTemplate::Unlit || mat.tmpl == MaterialTemplate::Opaque ? 0u
+                              : mat.tmpl == MaterialTemplate::AlphaTest                                   ? 1u
+                              : mat.tmpl == MaterialTemplate::AlphaBlend                                  ? 2u
+                                                                                                          : 3u;
+            const u64 key = (2ull << 62) | (order << 58) | (static_cast<u64>(r.material & 0xFFFFu) << 40) |
+                            (static_cast<u64>(r.mesh & 0xFFFFu) << 24);
+            m_items.pushBack(DrawItem{key, static_cast<u32>(i), 0});
+            ++m_stats.lodHistogram[0];
+            continue;
+        }
         if (!aabbInFrustum(planes, r.bounds)) {
             continue;
         }
-        const GpuMesh& gm = m_meshes[r.mesh];
-        const GpuMaterial& mat = m_materials[r.material];
         const f32 dist = length(r.bounds.center() - cam.position);
         u32 lod = 0;
         if (gm.lodCount > 1) {
@@ -598,6 +630,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     // instance data theo thu tu da sort; gop draw
     struct Batch {
         u32 firstInstance, instanceCount, mesh, material, lod;
+        bool sky;
     };
     Vector<Batch> batches(systemAllocator(), MemTag::Renderer);
     batches.reserve(m_items.size());
@@ -609,13 +642,13 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         const Renderable& r = m_renderables[it.renderable];
         if (!batches.empty()) {
             Batch& b = batches[batches.size() - 1];
-            if (b.mesh == r.mesh && b.material == r.material && b.lod == it.lod) {
+            if (b.mesh == r.mesh && b.material == r.material && b.lod == it.lod && b.sky == r.sky) {
                 ++b.instanceCount;
             } else {
-                batches.pushBack(Batch{instanceCount, 1, r.mesh, r.material, it.lod});
+                batches.pushBack(Batch{instanceCount, 1, r.mesh, r.material, it.lod, r.sky});
             }
         } else {
-            batches.pushBack(Batch{instanceCount, 1, r.mesh, r.material, it.lod});
+            batches.pushBack(Batch{instanceCount, 1, r.mesh, r.material, it.lod, r.sky});
         }
         InstanceData& d = inst[instanceCount++];
         d.world[0] = r.world.r[0];
@@ -624,6 +657,14 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         d.normal[0] = r.normal.r[0];
         d.normal[1] = r.normal.r[1];
         d.normal[2] = r.normal.r[2];
+        if (r.sky) { // di theo camera (skybox Unity la camera-relative); shader ep depth = xa vo cuc
+            d.world[0].w += cam.position.x;
+            d.world[1].w += cam.position.y;
+            d.world[2].w += cam.position.z;
+            d.normal[0].w = 1.0f;
+        } else {
+            d.normal[0].w = 0.0f;
+        }
     }
     if (instanceCount) {
         void* p = dev->mapBuffer(slot.instanceBuffer);
@@ -665,13 +706,13 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     cmd->beginRenderPass(rp);
     PipelineHandle curPso;
     u32 curMat = ~0u, curMesh = ~0u;
-    u32 draws = 0;
+    u32 draws = 0, skyDraws = 0;
     u64 tris = 0;
     for (usize i = 0; i < batches.size(); ++i) {
         const Batch& b = batches[i];
         const GpuMesh& gm = m_meshes[b.mesh];
         const GpuMaterial& mat = m_materials[b.material];
-        const PipelineHandle pso = getPipeline(mat, gm.vertexStride);
+        const PipelineHandle pso = getPipeline(mat, gm.vertexStride, b.sky);
         if (!pso.isValid()) {
             continue;
         }
@@ -694,6 +735,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         const MeshLod& lod = gm.lods[b.lod];
         cmd->drawIndexed(lod.indexCount, b.instanceCount, lod.indexOffset, 0, 0);
         ++draws;
+        skyDraws += b.sky ? 1u : 0u;
         tris += static_cast<u64>(lod.indexCount / 3) * b.instanceCount;
     }
     cmd->endRenderPass();
@@ -701,6 +743,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     CommandList* lists[] = {cmd};
     dev->submit(Span<CommandList* const>(lists, 1));
     m_stats.drawCalls = draws;
+    m_stats.skyDraws = skyDraws;
     m_stats.instances = instanceCount;
     m_stats.triangles = tris;
     m_stats.recordMs = sw.elapsedMs();

@@ -119,7 +119,14 @@ enum class MaterialTemplate : u8 {
 };
 TE_API const char* materialTemplateName(MaterialTemplate t);
 
-enum MaterialFlags : u32 { MaterialFlag_DoubleSided = 1u << 0, MaterialFlag_NoDepthWrite = 1u << 1 };
+enum MaterialFlags : u32 {
+    MaterialFlag_DoubleSided = 1u << 0,
+    MaterialFlag_NoDepthWrite = 1u << 1,
+    MaterialFlag_AlphaTest = 1u << 2, // discard < alphaCutoff ke ca khi template khong phai AlphaTest (sky co alpha)
+    MaterialFlag_Splat = 1u << 3,     // terrain: baseColorTexture = control map RGBA, layerTextures[4] tiling theo layerTiling
+};
+
+inline constexpr u32 kMaterialMaxLayers = 4;
 
 struct MaterialHeader {
     AssetHeader header; // flags = MaterialFlags
@@ -129,6 +136,8 @@ struct MaterialHeader {
     u8 templateId = 0; // MaterialTemplate
     u8 pad[3] = {};
     char name[64] = {}; // debug (NUL-terminated, cat ngan)
+    AssetId layerTextures[kMaterialMaxLayers] = {}; // MaterialFlag_Splat
+    float4 layerTiling{1, 1, 1, 1};                 // so lan lap UV moi lop
 };
 
 // ---------------------------------------------------------------------------

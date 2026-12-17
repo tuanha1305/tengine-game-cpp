@@ -1,6 +1,6 @@
 // Sample 10 (host desktop): xem scene da cook. te_cooker --input <glb> --output cooked --source-class reference
 // roi: sample_10_scene_viewer --pak cooked/008_SZ.pak --scene 008_SZ
-// Phim: chuot trai keo = xoay, lan chuot = zoom, W/S = tien/lui, A/D = trai/phai, Space = bat/tat tu xoay.
+// Phim: chuot trai keo = xoay, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo.
 #include "sample_util.h"
 #include "viewer_app.h"
 
@@ -80,6 +80,7 @@ int main(int argc, char** argv) {
         if (key(platform::KeyCode::Q)) vi.zoom -= 0.3f;
         if (key(platform::KeyCode::E)) vi.zoom += 0.3f;
         vi.toggleAutoRotate = pressed(platform::KeyCode::Space);
+        vi.toggleWalk = pressed(platform::KeyCode::F1);
         app.render(window.pixelWidth(), window.pixelHeight(), dt, static_cast<f32>(clock.elapsed), vi);
         if (screenshotPath && clock.frameIndex == 60) {
             app.saveScreenshotPpm(screenshotPath);

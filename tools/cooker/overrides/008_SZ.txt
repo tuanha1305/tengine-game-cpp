@@ -1,0 +1,16 @@
+# Override cho canh tham chieu 008_SZ (docs/06): du lieu GLB thieu material cua Unity Terrain/water/skybox.
+# Cu phap: node <ten node> key=value ... | skip. Texture tim trong --texture-dir (mac dinh <glb>/../textures/<stem>).
+# Terrain: texture= control map RGBA (moi kenh = trong so 1 lop), layers= 4 texture lop, tiling= so lan lap tren UV 0..1.
+node SZ texture=SZ_133.png template=opaque layers=wls_tudi03_111.png,wls_caodi02_124.png,SZ_dimian01_130.png,SZ_dimian02_131.png tiling=24,24,40,40
+node FXWater01 template=alpha_blend color=0.30,0.50,0.70,0.55
+node SkyCube skip
+# Tham le hoi (carpet decal) khong co texture trong canh -> bo; be mat san co texture cung ten.
+node GG_qingdianditanzhu03_1 (1) skip
+node GG_qingdianditanzhu (1) skip
+node XSZ_DiMianPingTai_01 (1) texture=XSZ_DiMianPingTai_01_142.png template=opaque
+# Troi dem (Star/MilkyWay: additive) va billboard Sun/Moon: trong GLB chi la quad 5000x5000 dat o goc (0,0,0),
+# vi tri/huong do script ngay-dem cua game dat luc chay -> ve nguyen se thanh dai doc xuyen man hinh. Bo cho den khi co he ngay-dem.
+node Star skip
+node MilkyWay skip
+node Sun skip
+node Moon skip

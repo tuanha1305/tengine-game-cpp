@@ -23,6 +23,26 @@ MaterialClass classifyMaterial(const ImportedMaterial& m, bool textureHasAlpha, 
     using resource::MaterialTemplate;
     MaterialClass c;
     const std::string n = lower(m.name);
+    if (!m.forceTemplate.empty()) {
+        c.reason = "override";
+        if (m.forceTemplate == "alpha_test") {
+            c.tmpl = MaterialTemplate::AlphaTest;
+            c.doubleSided = true;
+        } else if (m.forceTemplate == "alpha_blend") {
+            c.tmpl = MaterialTemplate::AlphaBlend;
+            c.doubleSided = true;
+            c.depthWrite = false;
+        } else if (m.forceTemplate == "additive") {
+            c.tmpl = MaterialTemplate::Additive;
+            c.doubleSided = true;
+            c.depthWrite = false;
+        } else if (m.forceTemplate == "unlit") {
+            c.tmpl = MaterialTemplate::Unlit;
+        } else {
+            c.tmpl = MaterialTemplate::Opaque;
+        }
+        return c;
+    }
     // Bang tien to/tu khoa tieng Trung pinyin cua base tham chieu (docs/06 §5) + ten tieng Anh thong dung.
     if (has(n, "lizi") || has(n, "liuguang") || has(n, "daoguang") || has(n, "glow") || has(n, "additive") ||
         has(n, "huo_") || n.rfind("huo", 0) == 0 || has(n, "fire") || has(n, "lightning") || has(n, "shandian")) {
@@ -36,6 +56,7 @@ MaterialClass classifyMaterial(const ImportedMaterial& m, bool textureHasAlpha, 
         c.tmpl = MaterialTemplate::Additive; // billboard sao: nen den = trong suot
         c.doubleSided = true;
         c.depthWrite = false;
+        c.sky = true;
         c.reason = "sky:additive";
         return c;
     }
@@ -43,12 +64,14 @@ MaterialClass classifyMaterial(const ImportedMaterial& m, bool textureHasAlpha, 
         c.tmpl = MaterialTemplate::AlphaBlend;
         c.doubleSided = true;
         c.depthWrite = false;
+        c.sky = true;
         c.reason = "sky:billboard";
         return c;
     }
     if (has(n, "sky") || has(n, "tiankong") || has(n, "skybox")) {
         c.tmpl = MaterialTemplate::Unlit;
         c.doubleSided = false;
+        c.sky = true;
         c.reason = "sky";
         return c;
     }
@@ -97,12 +120,23 @@ MaterialClass classifyMaterial(const ImportedMaterial& m, bool textureHasAlpha, 
 }
 
 void buildMaterialBlob(const ImportedMaterial& m, const MaterialClass& cls, resource::AssetId baseColorTexture,
-                       Vector<u8>& outBlob) {
+                       const resource::AssetId* layerTextures, bool textureHasAlpha, Vector<u8>& outBlob) {
     using namespace resource;
     MaterialHeader h;
     h.header.type = static_cast<u16>(AssetType::Material);
     h.header.size = sizeof(MaterialHeader);
     h.header.flags = (cls.doubleSided ? MaterialFlag_DoubleSided : 0u) | (cls.depthWrite ? 0u : MaterialFlag_NoDepthWrite);
+    // Trời (dome/panorama núi) có alpha trong texture -> cắt alpha dù template unlit.
+    if (cls.sky && textureHasAlpha && cls.tmpl != MaterialTemplate::AlphaBlend && cls.tmpl != MaterialTemplate::Additive) {
+        h.header.flags |= MaterialFlag_AlphaTest;
+    }
+    if (m.splat && layerTextures) {
+        h.header.flags |= MaterialFlag_Splat;
+        for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
+            h.layerTextures[k] = layerTextures[k];
+        }
+        h.layerTiling = m.splatTiling;
+    }
     h.baseColorTexture = baseColorTexture;
     h.baseColor = m.baseColor;
     h.alphaCutoff = m.alphaMode == AlphaMode::Mask ? m.alphaCutoff : 0.5f;

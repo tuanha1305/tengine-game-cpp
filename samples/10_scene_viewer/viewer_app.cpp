@@ -33,7 +33,7 @@ bool ViewerApp::init(Device* dev, const char* pakPath, const char* sceneName) {
     const AABB& b = m_renderer.sceneBounds();
     m_target = b.center();
     const f32 radius = length(b.extents());
-    m_distance = radius * 0.9f;
+    m_distance = radius * 0.55f; // trong canh (gan tuong thanh), khong nhin tu ngoai
     m_near = max(0.1f, radius * 0.002f);
     TE_LOG_INFO("sample", "scene bounds (%.1f %.1f %.1f)-(%.1f %.1f %.1f), radius %.1f",
                 static_cast<double>(b.min.x), static_cast<double>(b.min.y), static_cast<double>(b.min.z),
@@ -81,7 +81,14 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
     if (in.toggleAutoRotate) {
         m_autoRotate = !m_autoRotate;
     }
-    if (m_autoRotate) {
+    if (in.toggleWalk) {
+        m_walk = !m_walk;
+        if (m_walk) { // dat mat nguoi tren mat dat thap nhat cua bounds (chua co raycast dia hinh)
+            m_target.y = m_renderer.sceneBounds().min.y + 6.0f;
+            m_pitch = 0.05f;
+        }
+    }
+    if (m_autoRotate && !m_walk) {
         m_yaw += dt * 0.15f;
     }
     m_yaw += in.orbitDx;
@@ -91,10 +98,11 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
     const float3 right = normalize(cross(forward, float3(0, 1, 0)));
     m_target += forward * (in.panForward * m_distance * 0.02f) + right * (in.panRight * m_distance * 0.02f);
 
-    const float3 eye = m_target + float3(te::cos(m_pitch) * te::sin(m_yaw), te::sin(m_pitch),
-                                         te::cos(m_pitch) * te::cos(m_yaw)) * m_distance;
+    const float3 toEye{te::cos(m_pitch) * te::sin(m_yaw), te::sin(m_pitch), te::cos(m_pitch) * te::cos(m_yaw)};
+    const float3 eye = m_walk ? m_target : m_target + toEye * m_distance;
+    const float3 lookTarget = m_walk ? m_target - toEye : m_target;
     renderer::SceneCamera cam;
-    cam.view = float4x4::lookAt(eye, m_target, float3(0, 1, 0));
+    cam.view = float4x4::lookAt(eye, lookTarget, float3(0, 1, 0));
     const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height ? height : 1u);
     const f32 fovY = radians(55.0f);
     cam.proj = float4x4::perspectiveReverseZInfinite(fovY, aspect, m_near);
