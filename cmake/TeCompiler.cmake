@@ -31,8 +31,11 @@ else()
     # Giam kich thuoc binary tren device
     target_compile_options(te_compiler_flags INTERFACE
       $<$<CONFIG:Release,MinSizeRel>:-fvisibility=hidden -fvisibility-inlines-hidden>)
-    target_link_options(te_compiler_flags INTERFACE
-      $<$<CONFIG:Release,MinSizeRel>:-Wl,--gc-sections>)
+    if(APPLE)
+      target_link_options(te_compiler_flags INTERFACE $<$<CONFIG:Release,MinSizeRel>:-Wl,-dead_strip>)
+    else()
+      target_link_options(te_compiler_flags INTERFACE $<$<CONFIG:Release,MinSizeRel>:-Wl,--gc-sections>)
+    endif()
   endif()
 endif()
 

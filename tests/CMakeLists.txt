@@ -9,6 +9,8 @@ add_executable(te_tests
   test_runtime_engine.cpp
 )
 target_link_libraries(te_tests PRIVATE te::compiler_flags te::runtime doctest::doctest)
+# doctest la header ben thu ba: SYSTEM include de khong ap -Werror cua minh (vd <ciso646> tren Clang 20)
+target_include_directories(te_tests SYSTEM PRIVATE ${doctest_SOURCE_DIR})
 target_compile_definitions(te_tests PRIVATE DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS)
 if(MSVC)
   # doctest 2.4.11 specialize std::tuple -> C5285 tren MSVC 19.5x
