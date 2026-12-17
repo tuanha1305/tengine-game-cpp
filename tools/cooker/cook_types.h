@@ -26,6 +26,11 @@ struct Options {
     u32 atlasSize = 2048;        // canh trang atlas
     u32 mergeMaxInstances = 4;   // gop mesh tinh dung <= N lan (0 = tat)
     f32 mergeCell = 128.0f;      // canh o gop (don vi the gioi; 0 = ca zone)
+    f32 cellSize = 64.0f;        // canh cell (cull/HLOD/streaming; 0 = khong chia)
+    f32 hlodDistance = 0.0f;     // khoang cach chuyen sang proxy (0 = 2 x cell)
+    f32 hlodRatio = 0.25f;       // ti le tam giac proxy
+    bool hlod = true;
+    u32 hlodTexture = 256;       // tile texture proxy HLOD (0 = khong atlas HLOD)
     std::string overrides;  // file override theo ten node
     std::string textureDir; // thu muc texture cho override (rong = <glb>/../textures/<stem>)
 };
@@ -101,6 +106,8 @@ struct MeshStats {
     u32 primitives = 0, unique = 0, withLods = 0, generatedNormals = 0;
     u32 mergedGroups = 0, mergedInstances = 0;
     u32 atlasPages = 0, atlasMaterialsIn = 0;
+    u32 cells = 0, hlodMeshes = 0, hlodInstances = 0, globalNodes = 0, hlodAtlasPages = 0;
+    u64 hlodTrianglesIn = 0, hlodTrianglesOut = 0;
     u64 trianglesLod0 = 0, verticesLod0 = 0, vertexBytes = 0, indexBytes = 0;
 };
 

@@ -12,6 +12,16 @@ struct AtlasOptions {
     u32 pageSize = 2048;  // canh trang atlas (pow2)
     u32 maxTile = 1024;   // texture lon hon khong atlas
     f32 uvEpsilon = 0.02f; // UV ngoai [-eps, 1+eps] = tiling -> khong atlas
+    // HLOD atlas: chi xet/remap prim cua mesh co meshMask[i] != 0 (material goc van duoc prim khac dung); tile downscale
+    // ve <= tileDownscale (0 = giu); mergeSideFlags: nhom chi theo template (ep 2 mat, ghi depth, cutoff 0.5).
+    const std::vector<u8>* meshMask = nullptr;
+    u32 tileDownscale = 0;
+    bool mergeSideFlags = false;
+    // Material UV tiling: thay vi bo, lap san texture vao tile theo vung UV [min,max] cua material (toi da maxRepeats
+    // lan) roi remap UV ve [0,1] (proxy xa, chap nhan mat chi tiet).
+    bool wrapTiledUv = false;
+    f32 maxRepeats = 32.0f;
+    const char* namePrefix = "atlas";
 };
 
 struct AtlasStats {

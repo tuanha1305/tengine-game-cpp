@@ -24,6 +24,11 @@ struct SceneRendererConfig {
     // tai nguyen dang dung khong bao gio bi xoa (co the vuot ngan sach, canh bao 1 lan). 0 = khong gioi han: 0 ref
     // giu lai den khi trim().
     u64 gpuBudgetBytes = 0;
+    // Cell/HLOD (scene cook co bang cell): cell xa hon hlodDistance * hlodDistanceScale chi ve proxy HLOD va khong
+    // nap chi tiet; vao gan -> nap chi tiet (hien khi du), ra xa * hysteresis -> tha (ve LRU). hlod=false: luon chi tiet.
+    bool hlod = true;
+    f32 hlodDistanceScale = 1.0f;
+    f32 hlodHysteresis = 1.15f;
 };
 
 struct SceneCamera {
@@ -65,6 +70,8 @@ struct SceneRenderStats {
     // Cache GPU: byte dang cu tru (= gpuVertex+Index+TextureBytes), byte 0 ref (LRU, xoa duoc), so lan xoa, so scene.
     u64 gpuUnusedBytes = 0;
     u32 evictions = 0, scenes = 0;
+    // Cell: tong (khong tinh Global), dang chi tiet, dang nap chi tiet, thay trong frustum; renderable proxy HLOD da ve.
+    u32 cells = 0, cellsDetail = 0, cellsLoading = 0, cellsVisible = 0, hlodVisible = 0;
 };
 
 // Scene da nap vao SceneRenderer (0 = khong hop le). Nhieu scene cung luc (zone hien tai + zone ke).
@@ -159,7 +166,9 @@ private:
     };
     struct Renderable {
         u32 mesh = 0, material = 0;
-        u32 scene = 0; // slot scene
+        u32 scene = 0;    // slot scene
+        u32 cell = ~0u;   // index cell trong scene (~0u = khong cell)
+        bool hlod = false; // proxy HLOD: chi ve khi cell khong hien chi tiet
         float3x4 world;
         float3x4 normal;
         AABB bounds;
@@ -202,10 +211,23 @@ private:
         resource::AssetId id;
         resource::MaterialHeader header;
     };
-    struct PendingRenderable { // cho mesh + material
+    struct PendingRenderable { // ban ghi renderable cua scene (giu suot doi scene de cell vao/ra chi tiet)
         u32 node = 0, flags = 0;
         resource::AssetId mesh, material;
         AABB bounds;
+        u32 cell = ~0u;
+        bool hlod = false;
+    };
+    struct Cell {
+        AABB bounds;
+        u32 first = 0, count = 0, hlodFirst = 0, hlodCount = 0;
+        f32 hlodDistance = 0.0f;
+        bool alwaysDetail = true; // Global / khong proxy / cfg.hlod = false
+        bool detail = false;      // dang muon chi tiet (theo camera)
+        bool visible = true;      // frustum frame nay
+        bool showDetail = true;   // detail && da nap xong -> ve chi tiet, an proxy
+        Vector<u32> pending;      // record chi tiet cho mesh + material
+        Vector<resource::AssetId> wantMeshes, wantMaterials;
     };
     struct Requested { // asset dang nap hoac da that bai (dung chung moi scene)
         u8 state = 1;    // 1 dang nap, 2 that bai
@@ -221,12 +243,22 @@ private:
         AABB bounds;
         Stopwatch sw;
         Vector<float3x4> nodeWorld;
-        Vector<PendingRenderable> pending;
+        Vector<PendingRenderable> records;
+        Vector<u32> pending; // record muc scene (global + HLOD + cell luon chi tiet) cho mesh + material
+        Vector<Cell> cells;
         Vector<resource::AssetId> wantMeshes, wantMaterials; // asset scene giu ref (1 lan/id)
     };
 
     bool parseScene(Scene& sc);
-    void want(Scene& sc, resource::AssetId id, resource::AssetType type); // scene can asset: ref hoac yeu cau nap
+    // Scene/cell can asset: da co -> ref, dang nap -> cho (ref khi tao), chua -> yeu cau nap. Ghi id vao list.
+    void want(Vector<resource::AssetId>& list, resource::AssetId id, resource::AssetType type);
+    void wantRecords(Scene& sc, const Vector<u32>& recs, Vector<resource::AssetId>& meshes,
+                     Vector<resource::AssetId>& mats);
+    void releaseRefs(Vector<resource::AssetId>& meshes, Vector<resource::AssetId>& mats);
+    bool wantsResolved(const Vector<resource::AssetId>& meshes, const Vector<resource::AssetId>& mats) const noexcept;
+    void setCellDetail(Scene& sc, u32 slot, u32 cell, bool on);
+    void selectCells(Scene& sc, u32 slot, const float3& camPos);
+    void activateAll();
     void enqueueLoad(resource::AssetId id, resource::AssetType type);
     void pumpRequests();
     void pollLoads();
@@ -234,7 +266,7 @@ private:
     void onLoadFailed(resource::AssetId id, resource::AssetType type);
     void createReadyAssets(bool unlimited);
     void resolveMaterials();
-    void activateRenderables(Scene& sc, u32 slot);
+    void activateRenderables(Scene& sc, u32 slot, Vector<u32>& pending);
     bool textureResolved(resource::AssetId id) const noexcept;
     u32 textureOrWhite(resource::AssetId id) const noexcept; // index texture hoac ~0u (trang)
     bool assetResolved(resource::AssetId id, resource::AssetType type) const noexcept;
@@ -300,6 +332,8 @@ private:
     Vector<TextureDecode*> m_decodes;
     HashMap<resource::AssetId, Requested> m_requested;
     JobCounter m_decodeCounter;
+    float3 m_camPos;
+    bool m_hasCam = false;
     bool m_initialized = false;
 };
 

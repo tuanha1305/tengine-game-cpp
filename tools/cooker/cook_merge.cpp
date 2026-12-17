@@ -37,7 +37,9 @@ void smoothNormals(const ImportedPrimitive& p, std::vector<float3>& out) {
     }
 }
 
-bool mergeable(const ImportedPrimitive& p, const std::vector<MaterialClass>& classes, const ImportedScene& scene) {
+} // namespace
+
+bool isStaticMergeable(const ImportedPrimitive& p, const std::vector<MaterialClass>& classes, const ImportedScene& scene) {
     using resource::MaterialTemplate;
     if (!p.joints.empty() || p.indices.empty()) return false;
     if (p.material < 0 || static_cast<usize>(p.material) >= classes.size()) return false; // material mac dinh: bo
@@ -47,7 +49,27 @@ bool mergeable(const ImportedPrimitive& p, const std::vector<MaterialClass>& cla
            c.tmpl == MaterialTemplate::Unlit;
 }
 
-} // namespace
+void appendBakedPrimitive(ImportedPrimitive& g, const ImportedPrimitive& p, const float3x4& w) {
+    const float3x4 nm = normalMatrix(w);
+    const bool flip = det3(w) < 0.0f;
+    const u32 base = static_cast<u32>(g.positions.size());
+    std::vector<float3> normals;
+    const std::vector<float3>* srcN = &p.normals;
+    if (p.normals.size() != p.positions.size()) {
+        smoothNormals(p, normals);
+        srcN = &normals;
+    }
+    for (usize v = 0; v < p.positions.size(); ++v) {
+        g.positions.push_back(transformPoint(w, p.positions[v]));
+        g.normals.push_back(normalize(transformVector(nm, (*srcN)[v])));
+        g.uv0.push_back(v < p.uv0.size() ? p.uv0[v] : float2{0, 0});
+    }
+    for (usize i = 0; i + 2 < p.indices.size(); i += 3) {
+        g.indices.push_back(base + p.indices[i]);
+        g.indices.push_back(base + p.indices[flip ? i + 2 : i + 1]);
+        g.indices.push_back(base + p.indices[flip ? i + 1 : i + 2]);
+    }
+}
 
 void mergeStaticMeshes(ImportedScene& scene, const std::vector<MaterialClass>& classes, const MergeOptions& opt,
                        MergeStats& stats) {
@@ -67,7 +89,7 @@ void mergeStaticMeshes(ImportedScene& scene, const std::vector<MaterialClass>& c
         take[mi].assign(m.primitives.size(), 0);
         if (users[mi] == 0 || users[mi] > opt.maxInstances) continue;
         for (usize pi = 0; pi < m.primitives.size(); ++pi) {
-            take[mi][pi] = mergeable(m.primitives[pi], classes, scene) ? 1 : 0;
+            take[mi][pi] = isStaticMergeable(m.primitives[pi], classes, scene) ? 1 : 0;
         }
     }
     std::map<CellKey, ImportedPrimitive> groups;
@@ -78,8 +100,6 @@ void mergeStaticMeshes(ImportedScene& scene, const std::vector<MaterialClass>& c
         const usize mi = static_cast<usize>(n.mesh);
         const ImportedMesh& m = scene.meshes[mi];
         const float3x4& w = world[ni];
-        const float3x4 nm = normalMatrix(w);
-        const bool flip = det3(w) < 0.0f;
         for (usize pi = 0; pi < m.primitives.size(); ++pi) {
             if (!take[mi][pi]) continue;
             const ImportedPrimitive& p = m.primitives[pi];
@@ -98,23 +118,7 @@ void mergeStaticMeshes(ImportedScene& scene, const std::vector<MaterialClass>& c
                 g.debugName = "merged/" + scene.materials[static_cast<usize>(p.material)].name + "/" +
                               std::to_string(key.cx) + "_" + std::to_string(key.cz);
             }
-            const u32 base = static_cast<u32>(g.positions.size());
-            std::vector<float3> normals;
-            const std::vector<float3>* srcN = &p.normals;
-            if (p.normals.size() != p.positions.size()) {
-                smoothNormals(p, normals);
-                srcN = &normals;
-            }
-            for (usize v = 0; v < p.positions.size(); ++v) {
-                g.positions.push_back(transformPoint(w, p.positions[v]));
-                g.normals.push_back(normalize(transformVector(nm, (*srcN)[v])));
-                g.uv0.push_back(v < p.uv0.size() ? p.uv0[v] : float2{0, 0});
-            }
-            for (usize i = 0; i + 2 < p.indices.size(); i += 3) {
-                g.indices.push_back(base + p.indices[i]);
-                g.indices.push_back(base + p.indices[flip ? i + 2 : i + 1]);
-                g.indices.push_back(base + p.indices[flip ? i + 1 : i + 2]);
-            }
+            appendBakedPrimitive(g, p, w);
             ++stats.instancesMerged;
             stats.verticesMerged += p.positions.size();
         }

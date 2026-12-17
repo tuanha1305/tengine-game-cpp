@@ -2,6 +2,7 @@
 
 #include "cook_atlas.h"
 #include "cook_material.h"
+#include "cook_hlod.h"
 #include "cook_merge.h"
 #include "cook_mesh.h"
 #include "cook_texture.h"
@@ -98,6 +99,34 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakWriter& pak, CookRepor
             TE_LOG_INFO("cooker", "  merge: %u nhom (material x o %.0f) <- %u primitive / %u instance, %llu dinh, %u node rong",
                         ms.groups, static_cast<f64>(mo.cellSize), ms.primitivesMerged, ms.instancesMerged,
                         static_cast<unsigned long long>(ms.verticesMerged), ms.nodesEmptied);
+        }
+    }
+    // --- 4b. chia cell + HLOD (sau merge de nhom merged cung vao o) ---
+    CellAssignment cells;
+    {
+        CellOptions co;
+        co.cellSize = m_opt.cellSize;
+        co.hlodDistance = m_opt.hlodDistance;
+        co.hlodRatio = m_opt.hlodRatio;
+        co.hlod = m_opt.hlod;
+        co.hlodTexture = m_opt.hlodTexture;
+        CellStats cs;
+        buildCells(scene, images, matClass, co, cells, cs);
+        rep.mesh.hlodAtlasPages += cs.hlodAtlasPages;
+        rep.mesh.cells += cs.cells;
+        rep.mesh.hlodMeshes += cs.hlodMeshes;
+        rep.mesh.hlodInstances += cs.hlodInstances;
+        rep.mesh.globalNodes += cs.globalNodes;
+        rep.mesh.hlodTrianglesIn += cs.hlodTrianglesIn;
+        rep.mesh.hlodTrianglesOut += cs.hlodTrianglesOut;
+        if (cs.cells) {
+            TE_LOG_INFO("cooker",
+                        "  cell %.0f m: %u o, %u node global; HLOD %u proxy <- %u instance, %llu -> %llu tri, atlas %u "
+                        "trang %u (%u material)",
+                        static_cast<f64>(co.cellSize), cs.cells, cs.globalNodes, cs.hlodMeshes, cs.hlodInstances,
+                        static_cast<unsigned long long>(cs.hlodTrianglesIn),
+                        static_cast<unsigned long long>(cs.hlodTrianglesOut), cs.hlodAtlasPages, co.hlodAtlasPage,
+                        cs.hlodAtlasMaterialsIn);
         }
     }
     // --- 5. material/anh dang dung (sau atlas/merge, material cu co the khong con prim nao tham chieu) ---
@@ -263,11 +292,16 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakWriter& pak, CookRepor
         }
     }
 
-    // --- scene: node + renderable (world transform tinh o day) ---
+    // --- scene: node + renderable (world transform tinh o day), sap theo cell: [global][cell0 chi tiet][cell0 hlod]... ---
     StringTable strings;
     strings.add(""); // offset 0 = rong
     Vector<SceneNode> nodes;
-    Vector<SceneRenderable> rends;
+    struct Rec {
+        SceneRenderable r;
+        i32 cell;
+        bool hlod;
+    };
+    std::vector<Rec> recs;
     std::vector<float3x4> world(scene.nodes.size());
     AABB sceneBounds;
     u32 triangles = 0;
@@ -283,22 +317,69 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakWriter& pak, CookRepor
         world[i] = n.parent < 0 ? n.local : world[static_cast<usize>(n.parent)] * n.local;
         if (n.mesh >= 0 && static_cast<usize>(n.mesh) < meshPrims.size()) {
             for (const PrimRef& pr : meshPrims[static_cast<usize>(n.mesh)]) {
-                SceneRenderable r;
+                Rec rec;
+                SceneRenderable& r = rec.r;
                 r.node = static_cast<u32>(i);
                 r.mesh = pr.mesh;
                 r.material = pr.material;
                 r.worldBounds = transform(world[i], pr.bounds);
+                rec.hlod = i < cells.hlodNodeCell.size() && cells.hlodNodeCell[i] >= 0;
+                rec.cell = rec.hlod ? cells.hlodNodeCell[i] : (i < cells.nodeCell.size() ? cells.nodeCell[i] : -1);
                 // Sky/billboard troi (SkyCube scale 50000, MilkyWay/Sun/Moon 5000 trong base tham chieu) hoac object
                 // khong lo: khong tinh vao bounds canh de camera/streaming khong bi pha.
                 if (pr.sky || maxComponent(r.worldBounds.size()) > kHugeObjectExtent) {
                     r.flags |= SceneRenderableFlag_Sky;
+                    rec.cell = -1;
+                    rec.hlod = false;
                     ++skyCount;
-                } else {
+                } else if (!rec.hlod) {
                     sceneBounds.expand(r.worldBounds);
                 }
-                rends.pushBack(r);
-                triangles += pr.tris;
+                if (rec.hlod) {
+                    r.flags |= SceneRenderableFlag_Hlod;
+                } else {
+                    triangles += pr.tris;
+                }
+                recs.push_back(rec);
             }
+        }
+    }
+    Vector<SceneRenderable> rends;
+    Vector<SceneCell> cellTable;
+    rends.reserve(recs.size());
+    for (const Rec& rec : recs) {
+        if (rec.cell < 0) rends.pushBack(rec.r);
+    }
+    if (cells.cellSize > 0.0f) {
+        SceneCell g;
+        g.flags = SceneCellFlag_Global;
+        g.firstRenderable = 0;
+        g.renderableCount = static_cast<u32>(rends.size());
+        g.bounds = sceneBounds;
+        cellTable.pushBack(g);
+        for (usize c = 0; c < cells.cells.size(); ++c) {
+            SceneCell sc;
+            sc.cx = cells.cells[c].cx;
+            sc.cz = cells.cells[c].cz;
+            sc.hlodDistance = cells.cells[c].hlodDistance;
+            sc.firstRenderable = static_cast<u32>(rends.size());
+            for (const Rec& rec : recs) {
+                if (rec.cell == static_cast<i32>(c) && !rec.hlod) {
+                    rends.pushBack(rec.r);
+                    sc.bounds.expand(rec.r.worldBounds);
+                }
+            }
+            sc.renderableCount = static_cast<u32>(rends.size()) - sc.firstRenderable;
+            sc.firstHlod = static_cast<u32>(rends.size());
+            for (const Rec& rec : recs) {
+                if (rec.cell == static_cast<i32>(c) && rec.hlod) {
+                    rends.pushBack(rec.r);
+                }
+            }
+            sc.hlodCount = static_cast<u32>(rends.size()) - sc.firstHlod;
+            if (sc.hlodCount == 0) sc.hlodDistance = 0.0f; // khong co proxy -> luon chi tiet
+            if (!sc.bounds.isValid()) sc.bounds = cells.cells[c].bounds;
+            cellTable.pushBack(sc);
         }
     }
     SceneHeader sh;
@@ -307,9 +388,12 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakWriter& pak, CookRepor
     sh.nodeCount = static_cast<u32>(nodes.size());
     sh.renderableCount = static_cast<u32>(rends.size());
     sh.triangleCount = triangles;
+    sh.cellCount = static_cast<u32>(cellTable.size());
+    sh.cellSize = cells.cellSize;
     sh.nodesOffset = static_cast<u32>(alignUp(sizeof(SceneHeader), static_cast<usize>(16)));
     sh.renderablesOffset = alignUp(sh.nodesOffset + static_cast<u32>(nodes.size() * sizeof(SceneNode)), 16u);
-    sh.stringsOffset = alignUp(sh.renderablesOffset + static_cast<u32>(rends.size() * sizeof(SceneRenderable)), 16u);
+    sh.cellsOffset = alignUp(sh.renderablesOffset + static_cast<u32>(rends.size() * sizeof(SceneRenderable)), 16u);
+    sh.stringsOffset = alignUp(sh.cellsOffset + static_cast<u32>(cellTable.size() * sizeof(SceneCell)), 16u);
     sh.stringsSize = static_cast<u32>(strings.data.size());
     sh.header.size = alignUp(sh.stringsOffset + sh.stringsSize, 16u);
     Vector<u8> blob;
@@ -321,6 +405,9 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakWriter& pak, CookRepor
     if (!rends.empty()) {
         std::memcpy(blob.data() + sh.renderablesOffset, rends.data(), rends.size() * sizeof(SceneRenderable));
     }
+    if (!cellTable.empty()) {
+        std::memcpy(blob.data() + sh.cellsOffset, cellTable.data(), cellTable.size() * sizeof(SceneCell));
+    }
     std::memcpy(blob.data() + sh.stringsOffset, strings.data.data(), strings.data.size());
     const std::string scenePath = "scenes/" + scene.name;
     if (!pak.add(scenePath.c_str(), AssetType::Scene, blob.span())) {
@@ -329,8 +416,8 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakWriter& pak, CookRepor
     }
     rep.nodes += sh.nodeCount;
     rep.renderables += sh.renderableCount;
-    TE_LOG_INFO("cooker", "'%s': %u node, %u renderable (%u sky/khong lo), %u tri (LOD0), bounds %.0fx%.0fx%.0f, %.1f ms",
-                scene.name.c_str(), sh.nodeCount, sh.renderableCount, skyCount, triangles,
+    TE_LOG_INFO("cooker", "'%s': %u node, %u renderable (%u sky/khong lo), %u cell, %u tri (LOD0), bounds %.0fx%.0fx%.0f, %.1f ms",
+                scene.name.c_str(), sh.nodeCount, sh.renderableCount, skyCount, sh.cellCount, triangles,
                 static_cast<double>(sh.bounds.size().x), static_cast<double>(sh.bounds.size().y),
                 static_cast<double>(sh.bounds.size().z), sw.elapsedMs());
     return true;

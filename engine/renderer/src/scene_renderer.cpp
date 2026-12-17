@@ -601,8 +601,8 @@ void SceneRenderer::enqueueLoad(AssetId id, AssetType type) {
 }
 
 // Scene can asset id: da co -> ref ngay; dang nap -> dang ky cho (ref khi tao); chua -> yeu cau nap.
-void SceneRenderer::want(Scene& sc, AssetId id, AssetType type) {
-    (type == AssetType::Mesh ? sc.wantMeshes : sc.wantMaterials).pushBack(id);
+void SceneRenderer::want(Vector<AssetId>& list, AssetId id, AssetType type) {
+    list.pushBack(id);
     const HashMap<AssetId, u32>& index = type == AssetType::Mesh ? m_meshIndex : m_materialIndex;
     if (const u32* i = index.find(id)) {
         addRef(type == AssetType::Mesh ? Kind::Mesh : Kind::Material, *i);
@@ -616,6 +616,99 @@ void SceneRenderer::want(Scene& sc, AssetId id, AssetType type) {
     }
     m_requested.insert(id, Requested{1, 1});
     enqueueLoad(id, type);
+}
+
+// Yeu cau mesh (truoc) + material (sau, de renderable hien som) cua cac record, moi id 1 lan.
+void SceneRenderer::wantRecords(Scene& sc, const Vector<u32>& recs, Vector<AssetId>& meshes, Vector<AssetId>& mats) {
+    HashMap<AssetId, u8> seen;
+    for (usize i = 0; i < recs.size(); ++i) {
+        const AssetId m = sc.records[recs[i]].mesh;
+        if (!seen.contains(m)) {
+            seen.insert(m, u8{1});
+            want(meshes, m, AssetType::Mesh);
+        }
+    }
+    seen.clear();
+    for (usize i = 0; i < recs.size(); ++i) {
+        const AssetId m = sc.records[recs[i]].material;
+        if (!seen.contains(m)) {
+            seen.insert(m, u8{1});
+            want(mats, m, AssetType::Material);
+        }
+    }
+}
+
+void SceneRenderer::releaseRefs(Vector<AssetId>& meshes, Vector<AssetId>& mats) {
+    auto drop = [&](const Vector<AssetId>& ids, const HashMap<AssetId, u32>& index, Kind k) {
+        for (usize i = 0; i < ids.size(); ++i) {
+            if (const u32* idx = index.find(ids[i])) {
+                release(k, *idx);
+            } else if (Requested* r = m_requested.find(ids[i])) {
+                if (r->state == 1 && r->waiters > 0) {
+                    --r->waiters; // dang nap: khi tao se khong co ref -> vao LRU
+                }
+            }
+        }
+    };
+    drop(meshes, m_meshIndex, Kind::Mesh);
+    drop(mats, m_materialIndex, Kind::Material);
+    meshes.clear();
+    mats.clear();
+}
+
+bool SceneRenderer::wantsResolved(const Vector<AssetId>& meshes, const Vector<AssetId>& mats) const noexcept {
+    for (usize i = 0; i < meshes.size(); ++i) {
+        if (!assetResolved(meshes[i], AssetType::Mesh)) return false;
+    }
+    for (usize i = 0; i < mats.size(); ++i) {
+        if (!assetResolved(mats[i], AssetType::Material)) return false;
+    }
+    return true;
+}
+
+void SceneRenderer::setCellDetail(Scene& sc, u32 slot, u32 cellIdx, bool on) {
+    Cell& cell = sc.cells[cellIdx];
+    if (cell.detail == on) {
+        return;
+    }
+    cell.detail = on;
+    if (on) {
+        cell.pending.clear();
+        for (u32 i = 0; i < cell.count; ++i) {
+            cell.pending.pushBack(cell.first + i);
+        }
+        wantRecords(sc, cell.pending, cell.wantMeshes, cell.wantMaterials);
+        return;
+    }
+    for (usize i = 0; i < m_renderables.size();) {
+        const Renderable& r = m_renderables[i];
+        if (r.scene == slot && r.cell == cellIdx && !r.hlod) {
+            m_renderables.eraseSwap(i);
+        } else {
+            ++i;
+        }
+    }
+    cell.pending.clear();
+    cell.showDetail = false;
+    releaseRefs(cell.wantMeshes, cell.wantMaterials);
+}
+
+void SceneRenderer::selectCells(Scene& sc, u32 slot, const float3& camPos) {
+    for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+        Cell& cell = sc.cells[ci];
+        if (cell.alwaysDetail) {
+            continue;
+        }
+        // khoang cach camera -> hop cell
+        const float3 p = min(max(camPos, cell.bounds.min), cell.bounds.max);
+        const f32 d = distance(p, camPos);
+        const f32 thr = cell.hlodDistance * m_cfg.hlodDistanceScale;
+        if (!cell.detail && d < thr) {
+            setCellDetail(sc, slot, static_cast<u32>(ci), true);
+        } else if (cell.detail && d > thr * m_cfg.hlodHysteresis) {
+            setCellDetail(sc, slot, static_cast<u32>(ci), false);
+        }
+    }
 }
 
 bool SceneRenderer::parseScene(Scene& sc) {
@@ -635,35 +728,59 @@ bool SceneRenderer::parseScene(Scene& sc) {
         sc.nodeWorld[i] = (n.parent == kSceneNoParent || n.parent >= i) ? n.local : sc.nodeWorld[n.parent] * n.local;
     }
     const Span<const SceneRenderable> rends = sv.renderables();
-    sc.pending.reserve(rends.size());
-    m_renderables.reserve(m_renderables.size() + rends.size());
-    HashMap<AssetId, u8> seenMesh, seenMat;
+    sc.records.resize(rends.size());
     for (usize i = 0; i < rends.size(); ++i) {
         const SceneRenderable& r = rends[i];
-        if (r.node >= nodes.size()) {
-            ++sc.missing;
-            continue;
-        }
-        PendingRenderable p;
+        PendingRenderable& p = sc.records[i];
         p.node = r.node;
         p.flags = r.flags;
         p.mesh = r.mesh;
         p.material = r.material;
         p.bounds = r.worldBounds;
-        sc.pending.pushBack(p);
-        if (!seenMesh.contains(r.mesh)) {
-            seenMesh.insert(r.mesh, u8{1});
-            want(sc, r.mesh, AssetType::Mesh);
+        p.hlod = (r.flags & SceneRenderableFlag_Hlod) != 0;
+    }
+    // cell: record thuoc cell nao; scene-level pending = global + HLOD + cell luon chi tiet
+    const Span<const SceneCell> cells = sv.cells();
+    sc.cells.reserve(cells.size());
+    for (usize ci = 0; ci < cells.size(); ++ci) {
+        const SceneCell& scell = cells[ci];
+        Cell cell;
+        cell.bounds = scell.bounds;
+        cell.first = scell.firstRenderable;
+        cell.count = scell.renderableCount;
+        cell.hlodFirst = scell.firstHlod;
+        cell.hlodCount = scell.hlodCount;
+        cell.hlodDistance = scell.hlodDistance;
+        cell.alwaysDetail = (scell.flags & SceneCellFlag_Global) != 0 || scell.hlodDistance <= 0.0f ||
+                            scell.hlodCount == 0 || !m_cfg.hlod;
+        cell.detail = cell.alwaysDetail;
+        cell.showDetail = cell.alwaysDetail;
+        for (u32 i = 0; i < cell.count; ++i) {
+            if (cell.first + i < sc.records.size()) sc.records[cell.first + i].cell = static_cast<u32>(ci);
+        }
+        for (u32 i = 0; i < cell.hlodCount; ++i) {
+            if (cell.hlodFirst + i < sc.records.size()) sc.records[cell.hlodFirst + i].cell = static_cast<u32>(ci);
+        }
+        sc.cells.pushBack(std::move(cell));
+    }
+    m_renderables.reserve(m_renderables.size() + rends.size());
+    for (usize i = 0; i < sc.records.size(); ++i) {
+        const PendingRenderable& p = sc.records[i];
+        if (p.node >= nodes.size()) {
+            ++sc.missing;
+            continue;
+        }
+        if (p.hlod) {
+            if (m_cfg.hlod && p.cell != ~0u && !sc.cells[p.cell].alwaysDetail) {
+                sc.pending.pushBack(static_cast<u32>(i));
+            }
+            continue; // proxy cua cell luon chi tiet: khong can
+        }
+        if (p.cell == ~0u || sc.cells[p.cell].alwaysDetail) {
+            sc.pending.pushBack(static_cast<u32>(i));
         }
     }
-    // material sau mesh: mesh len truoc de renderable hien som
-    for (usize i = 0; i < sc.pending.size(); ++i) {
-        const AssetId m = sc.pending[i].material;
-        if (!seenMat.contains(m)) {
-            seenMat.insert(m, u8{1});
-            want(sc, m, AssetType::Material);
-        }
-    }
+    wantRecords(sc, sc.pending, sc.wantMeshes, sc.wantMaterials);
     sc.bounds = sv.header->bounds;
     if (!sc.bounds.isValid()) {
         sc.bounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
@@ -915,15 +1032,15 @@ void SceneRenderer::resolveMaterials() {
     }
 }
 
-void SceneRenderer::activateRenderables(Scene& sc, u32 slot) {
-    for (usize i = 0; i < sc.pending.size();) {
-        const PendingRenderable& p = sc.pending[i];
+void SceneRenderer::activateRenderables(Scene& sc, u32 slot, Vector<u32>& pending) {
+    for (usize i = 0; i < pending.size();) {
+        const PendingRenderable& p = sc.records[pending[i]];
         const u32* mesh = m_meshIndex.find(p.mesh);
         if (!mesh) {
             const Requested* r = m_requested.find(p.mesh);
             if (r && r->state == 2) { // mesh hong/thieu -> bo renderable
                 ++sc.missing;
-                sc.pending.eraseSwap(i);
+                pending.eraseSwap(i);
                 continue;
             }
             ++i;
@@ -939,6 +1056,8 @@ void SceneRenderer::activateRenderables(Scene& sc, u32 slot) {
         out.mesh = *mesh;
         out.material = *mat;
         out.scene = slot;
+        out.cell = p.cell;
+        out.hlod = p.hlod;
         // world * dequant: dequant = translate(posOffset) * scale(posScale)
         const float3x4 dequant{{gm.posScale.x, 0, 0, gm.posOffset.x},
                                {0, gm.posScale.y, 0, gm.posOffset.y},
@@ -949,56 +1068,57 @@ void SceneRenderer::activateRenderables(Scene& sc, u32 slot) {
         out.sky = (p.flags & SceneRenderableFlag_Sky) != 0;
         m_renderables.pushBack(out);
         ++sc.renderables;
-        sc.pending.eraseSwap(i);
+        pending.eraseSwap(i);
     }
+}
+
+void SceneRenderer::activateAll() {
+    for (usize s = 0; s < m_scenes.size(); ++s) {
+        Scene& sc = m_scenes[s];
+        if (!sc.alive) {
+            continue;
+        }
+        if (!sc.pending.empty()) {
+            activateRenderables(sc, static_cast<u32>(s), sc.pending);
+        }
+        for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+            Cell& cell = sc.cells[ci];
+            if (cell.detail && !cell.alwaysDetail) {
+                if (!cell.pending.empty()) {
+                    activateRenderables(sc, static_cast<u32>(s), cell.pending);
+                }
+                cell.showDetail = cell.pending.empty();
+            }
+        }
+    }
+    m_stats.renderables = static_cast<u32>(m_renderables.size());
 }
 
 void SceneRenderer::finishScenes() {
     for (usize s = 0; s < m_scenes.size(); ++s) {
         Scene& sc = m_scenes[s];
-        if (!sc.alive || sc.ready || !sc.pending.empty()) {
-            continue;
-        }
-        bool done = true;
-        for (usize i = 0; done && i < sc.wantMeshes.size(); ++i) {
-            done = assetResolved(sc.wantMeshes[i], AssetType::Mesh);
-        }
-        for (usize i = 0; done && i < sc.wantMaterials.size(); ++i) {
-            done = assetResolved(sc.wantMaterials[i], AssetType::Material);
-        }
-        if (!done) {
+        if (!sc.alive || sc.ready || !sc.pending.empty() || !wantsResolved(sc.wantMeshes, sc.wantMaterials)) {
             continue;
         }
         sc.ready = true;
-        sc.nodeWorld = Vector<float3x4>(systemAllocator(), MemTag::Renderer);
         m_stats.loadMs = sc.sw.elapsedMs();
         TE_LOG_INFO("renderer",
-                    "scene %016llx san sang: %u renderable (%u bo), %.0f ms | cache %u mesh, %u material, %u texture "
-                    "(%u that bai), vb %.1f MB ib %.1f MB tex %.1f MB (%.1f MB 0 ref), %u frame tao GPU",
-                    static_cast<unsigned long long>(sc.id), sc.renderables, sc.missing, m_stats.loadMs, m_stats.meshes,
-                    m_stats.materials, m_stats.textures, m_stats.loadFailed,
-                    static_cast<double>(m_stats.gpuVertexBytes) / 1e6, static_cast<double>(m_stats.gpuIndexBytes) / 1e6,
-                    static_cast<double>(m_stats.gpuTextureBytes) / 1e6,
+                    "scene %016llx san sang: %u renderable (%u bo), %u cell, %.0f ms | cache %u mesh, %u material, %u "
+                    "texture (%u that bai), vb %.1f MB ib %.1f MB tex %.1f MB (%.1f MB 0 ref), %u frame tao GPU",
+                    static_cast<unsigned long long>(sc.id), sc.renderables, sc.missing,
+                    static_cast<u32>(sc.cells.size()), m_stats.loadMs, m_stats.meshes, m_stats.materials,
+                    m_stats.textures, m_stats.loadFailed, static_cast<double>(m_stats.gpuVertexBytes) / 1e6,
+                    static_cast<double>(m_stats.gpuIndexBytes) / 1e6, static_cast<double>(m_stats.gpuTextureBytes) / 1e6,
                     static_cast<double>(m_stats.gpuUnusedBytes) / 1e6, m_stats.loadFrames);
     }
 }
 
 void SceneRenderer::releaseSceneRefs(Scene& sc) {
-    auto drop = [&](const Vector<AssetId>& ids, const HashMap<AssetId, u32>& index, Kind k) {
-        for (usize i = 0; i < ids.size(); ++i) {
-            if (const u32* idx = index.find(ids[i])) {
-                release(k, *idx);
-            } else if (Requested* r = m_requested.find(ids[i])) {
-                if (r->state == 1 && r->waiters > 0) {
-                    --r->waiters; // dang nap: khi tao se khong co ref -> vao LRU
-                }
-            }
-        }
-    };
-    drop(sc.wantMeshes, m_meshIndex, Kind::Mesh);
-    drop(sc.wantMaterials, m_materialIndex, Kind::Material);
-    sc.wantMeshes.clear();
-    sc.wantMaterials.clear();
+    releaseRefs(sc.wantMeshes, sc.wantMaterials);
+    for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+        releaseRefs(sc.cells[ci].wantMeshes, sc.cells[ci].wantMaterials);
+        sc.cells[ci].pending.clear();
+    }
 }
 
 void SceneRenderer::recomputeBounds() {
@@ -1097,9 +1217,14 @@ SceneHandle SceneRenderer::addScene(AssetId sceneId) {
     }
     ++m_stats.scenes;
     recomputeBounds();
+    if (m_hasCam) {
+        selectCells(sc, slot, m_camPos);
+    }
     TE_LOG_INFO("renderer",
-                "scene %016llx: %u node, %u renderable, %u mesh + %u material (hang cho %u asset, ngan sach %u KB/frame)",
+                "scene %016llx: %u node, %u renderable, %u cell; muc scene %u renderable = %u mesh + %u material "
+                "(hang cho %u asset, ngan sach %u KB/frame)",
                 static_cast<unsigned long long>(sceneId), static_cast<u32>(sc.nodeWorld.size()),
+                static_cast<u32>(sc.records.size()), static_cast<u32>(sc.cells.size()),
                 static_cast<u32>(sc.pending.size()), static_cast<u32>(sc.wantMeshes.size()),
                 static_cast<u32>(sc.wantMaterials.size()), static_cast<u32>(m_loadQueue.size()),
                 m_cfg.uploadBudgetBytesPerFrame >> 10);
@@ -1121,6 +1246,8 @@ void SceneRenderer::removeScene(SceneHandle h) {
     }
     releaseSceneRefs(*sc);
     sc->pending.clear();
+    sc->records = Vector<PendingRenderable>(systemAllocator(), MemTag::Renderer);
+    sc->cells = Vector<Cell>(systemAllocator(), MemTag::Renderer);
     sc->nodeWorld = Vector<float3x4>(systemAllocator(), MemTag::Renderer);
     sc->alive = false;
     sc->gen = (sc->gen + 1u) & 0xFFFFu;
@@ -1186,16 +1313,18 @@ void SceneRenderer::update() {
     if (m_stats.scenes == 0) {
         return;
     }
+    if (m_hasCam) {
+        for (usize s = 0; s < m_scenes.size(); ++s) {
+            if (m_scenes[s].alive) {
+                selectCells(m_scenes[s], static_cast<u32>(s), m_camPos);
+            }
+        }
+    }
     pollLoads();
     pumpRequests();
     createReadyAssets(false);
     resolveMaterials();
-    for (usize s = 0; s < m_scenes.size(); ++s) {
-        if (m_scenes[s].alive && !m_scenes[s].pending.empty()) {
-            activateRenderables(m_scenes[s], static_cast<u32>(s));
-        }
-    }
-    m_stats.renderables = static_cast<u32>(m_renderables.size());
+    activateAll();
     finishScenes();
     if (m_cfg.gpuBudgetBytes) {
         evictToBudget(m_cfg.gpuBudgetBytes);
@@ -1213,12 +1342,7 @@ void SceneRenderer::waitScene() {
         pollLoads();
         createReadyAssets(true);
         resolveMaterials();
-        for (usize s = 0; s < m_scenes.size(); ++s) {
-            if (m_scenes[s].alive && !m_scenes[s].pending.empty()) {
-                activateRenderables(m_scenes[s], static_cast<u32>(s));
-            }
-        }
-        m_stats.renderables = static_cast<u32>(m_renderables.size());
+        activateAll();
         finishScenes();
         if (m_loadQueue.empty() && m_loads.empty() && m_decodes.empty() && m_ready.empty() && !isSceneReady()) {
             // Khong con gi dang bay ma scene chua xong -> loi logic (pending material cho texture khong den). Thoat.
@@ -1348,8 +1472,37 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
         m_stats.lodHistogram[l] = 0;
     }
     const f32 tanHalf = cam.tanHalfFovY > 1e-4f ? cam.tanHalfFovY : 0.5f;
+    // cell: frustum theo khoi + chon chi tiet/proxy
+    u32 cellsTotal = 0, cellsDetail = 0, cellsLoading = 0, cellsVisible = 0, hlodVisible = 0;
+    for (usize s = 0; s < m_scenes.size(); ++s) {
+        Scene& sc = m_scenes[s];
+        if (!sc.alive) continue;
+        for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+            Cell& cell = sc.cells[ci];
+            if (cell.alwaysDetail) {
+                cell.visible = true;
+                continue;
+            }
+            ++cellsTotal;
+            cell.visible = aabbInFrustum(planes, cell.bounds);
+            cellsVisible += cell.visible ? 1u : 0u;
+            cellsDetail += cell.detail ? 1u : 0u;
+            cellsLoading += (cell.detail && !cell.showDetail) ? 1u : 0u;
+        }
+    }
+    m_stats.cells = cellsTotal;
+    m_stats.cellsDetail = cellsDetail;
+    m_stats.cellsLoading = cellsLoading;
+    m_stats.cellsVisible = cellsVisible;
     for (usize i = 0; i < m_renderables.size(); ++i) {
         const Renderable& r = m_renderables[i];
+        if (r.cell != ~0u) {
+            const Cell& cell = m_scenes[r.scene].cells[r.cell];
+            if (!cell.visible || r.hlod == cell.showDetail) {
+                continue; // cell ngoai frustum, hoac proxy khi dang chi tiet / chi tiet khi dang proxy
+            }
+            hlodVisible += r.hlod ? 1u : 0u;
+        }
         const GpuMesh& gm = m_meshes[r.mesh];
         const GpuMaterial& mat = m_materials[r.material];
         if (r.sky) {
@@ -1393,12 +1546,15 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
     std::sort(m_items.data(), m_items.data() + m_items.size(),
               [](const DrawItem& a, const DrawItem& b) { return a.key < b.key; });
     m_stats.visible = static_cast<u32>(m_items.size());
+    m_stats.hlodVisible = hlodVisible;
 }
 
 void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, const SceneLighting& light,
                            f32 timeSec) {
     TE_ASSERT(m_initialized);
-    update(); // bom loader async: tao GPU theo ngan sach, renderable moi hien tu frame nay
+    m_camPos = cam.position;
+    m_hasCam = true;
+    update(); // chon cell theo camera + bom loader async: tao GPU theo ngan sach, renderable moi hien tu frame nay
     Device* dev = m_dev;
     FrameSlot& slot = m_slots[m_slot];
     const float4x4 viewProj = rt.preRotation * cam.proj * cam.view;

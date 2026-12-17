@@ -19,4 +19,9 @@ struct MergeStats {
 void mergeStaticMeshes(ImportedScene& scene, const std::vector<MaterialClass>& classes, const MergeOptions& opt,
                        MergeStats& stats);
 
+// Prim tinh gop/HLOD duoc: co index, khong skin, material hop le, khong sky/splat, template opaque/alpha_test/unlit.
+bool isStaticMergeable(const ImportedPrimitive& p, const std::vector<MaterialClass>& classes, const ImportedScene& scene);
+// Them prim p (bake world transform w: vi tri, normal, lat winding neu det < 0; uv0 dien 0; bo color) vao g.
+void appendBakedPrimitive(ImportedPrimitive& g, const ImportedPrimitive& p, const float3x4& w);
+
 } // namespace te::cook

@@ -1,6 +1,6 @@
 // Sample 10 (host desktop): xem scene da cook. te_cooker --input <glb> --output cooked --source-class reference
 // roi: sample_10_scene_viewer --pak cooked/008_SZ.pak --scene 008_SZ [--sync] [--walk] [--frames N] [--screenshot x.ppm]
-//      [--pak them.pak ...] [--scene2 <ten>] (frame 60 them zone, frame 120 go zone dau) [--budget-mb N] (cache GPU)
+//      [--pak them.pak ...] [--scene2 <ten>] (frame 60 them zone, frame 120 go zone dau) [--budget-mb N] (cache GPU) [--hlod-scale S | --no-hlod]
 // Phim: chuot trai keo = xoay, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo.
 #include "sample_util.h"
 #include "viewer_app.h"
@@ -23,6 +23,7 @@ int main(int argc, char** argv) {
     u32 pakCount = 0; // 0 = mac dinh
     const char* scene2 = nullptr;
     u32 budgetMb = 0;
+    f32 hlodScale = 1.0f;
     const char* sceneName = "008_SZ";
     bool vsync = true;
     bool startWalk = false;
@@ -34,6 +35,10 @@ int main(int argc, char** argv) {
             if (pakCount < 8) pakPaths[pakCount++] = argv[++i];
         } else if (std::strcmp(argv[i], "--scene2") == 0 && i + 1 < argc) {
             scene2 = argv[++i];
+        } else if (std::strcmp(argv[i], "--hlod-scale") == 0 && i + 1 < argc) {
+            hlodScale = static_cast<f32>(std::atof(argv[++i]));
+        } else if (std::strcmp(argv[i], "--no-hlod") == 0) {
+            hlodScale = 0.0f;
         } else if (std::strcmp(argv[i], "--budget-mb") == 0 && i + 1 < argc) {
             budgetMb = static_cast<u32>(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) {
@@ -62,6 +67,7 @@ int main(int argc, char** argv) {
     app.setSyncLoad(syncLoad);
     app.setGpuBudgetMb(budgetMb);
     app.setStreamScene(scene2);
+    app.setHlodScale(hlodScale);
     if (!app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName)) {
         host.shutdown();
         return 1;

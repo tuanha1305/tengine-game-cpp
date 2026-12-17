@@ -1,7 +1,7 @@
 te_add_executable(te_cooker
   SOURCES main.cpp cook_types.h import_gltf.h import_gltf.cpp cook_texture.h cook_texture.cpp
           cook_mesh.h cook_mesh.cpp cook_material.h cook_material.cpp cook_scene.h cook_scene.cpp cook_overrides.h cook_overrides.cpp
-          cook_atlas.h cook_atlas.cpp cook_merge.h cook_merge.cpp
+          cook_atlas.h cook_atlas.cpp cook_merge.h cook_merge.cpp cook_hlod.h cook_hlod.cpp
           third_party_impl.cpp
   DEPS te::core te::platform te::resource te::rhi te_cgltf te_stb meshoptimizer te_astcenc
   FOLDER "tools")

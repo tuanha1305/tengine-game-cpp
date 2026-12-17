@@ -24,7 +24,7 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 1;
+inline constexpr u16 kAssetVersion = 2; // 2: scene co bang cell + HLOD
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -154,7 +154,8 @@ struct SceneNode {
 static_assert(sizeof(SceneNode) == 64);
 
 enum SceneRenderableFlags : u32 {
-    SceneRenderableFlag_Sky = 1u << 0, // sky/billboard troi hoac object khong lo: khong tinh vao bounds canh
+    SceneRenderableFlag_Sky = 1u << 0,  // sky/billboard troi hoac object khong lo: khong tinh vao bounds canh
+    SceneRenderableFlag_Hlod = 1u << 1, // proxy HLOD cua 1 cell (mesh gop + simplify, world space): ve khi cell xa
 };
 
 struct SceneRenderable {
@@ -164,6 +165,22 @@ struct SceneRenderable {
     AssetId material = kInvalidAssetId;
     AABB worldBounds; // da nhan world transform (tinh o cooker)
 };
+
+// Cell (o luoi cellSize x cellSize tren XZ) de cull theo khoi, HLOD va streaming chi tiet theo khoang cach:
+// renderable chi tiet [firstRenderable, +renderableCount) va proxy HLOD [firstHlod, +hlodCount) deu nam trong mang
+// renderables. Camera xa bounds hon hlodDistance -> chi ve proxy (chi tiet co the khong nap). hlodDistance = 0 ->
+// luon chi tiet. Cell Global (sky, blend/additive, skin, object khong lo, prim khong HLOD duoc) luon chi tiet.
+enum SceneCellFlags : u32 { SceneCellFlag_Global = 1u << 0 };
+
+struct SceneCell {
+    AABB bounds; // world, hop cua renderable chi tiet (co the lon hon o luoi)
+    u32 firstRenderable = 0, renderableCount = 0;
+    u32 firstHlod = 0, hlodCount = 0;
+    f32 hlodDistance = 0.0f;
+    u32 flags = 0;
+    i32 cx = 0, cz = 0; // toa do o (debug)
+};
+static_assert(sizeof(SceneCell) == 56);
 
 struct SceneHeader {
     AssetHeader header;
@@ -175,7 +192,10 @@ struct SceneHeader {
     u32 stringsOffset = 0;
     u32 stringsSize = 0;
     u32 triangleCount = 0; // LOD0, de thong ke
-    u32 pad = 0;
+    u32 cellCount = 0;     // 0 = khong chia cell (moi renderable chi tiet)
+    u32 cellsOffset = 0;
+    f32 cellSize = 0.0f;
+    u32 pad[2] = {};
 };
 
 // ---------------------------------------------------------------------------

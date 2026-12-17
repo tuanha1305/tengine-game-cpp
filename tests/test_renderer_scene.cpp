@@ -115,6 +115,50 @@ Vector<u8> makeSceneBlob(AssetId meshA, AssetId meshB, AssetId meshMissing, Asse
     return b;
 }
 
+
+// Scene co bang cell: 1 renderable global (mesh A) + cell 1 tai x=50: 1 chi tiet (mesh A) + 1 proxy HLOD (mesh B),
+// hlodDistance 20.
+Vector<u8> makeCellSceneBlob(AssetId meshA, AssetId meshB, AssetId matA) {
+    SceneHeader h;
+    h.header.type = static_cast<u16>(AssetType::Scene);
+    h.bounds = AABB(float3(-10, -1, -10), float3(60, 5, 10));
+    h.nodeCount = 1;
+    h.renderableCount = 3;
+    h.cellCount = 2;
+    h.cellSize = 64.0f;
+    h.nodesOffset = alignUp(static_cast<u32>(sizeof(SceneHeader)), 16u);
+    h.renderablesOffset = h.nodesOffset + h.nodeCount * static_cast<u32>(sizeof(SceneNode));
+    h.cellsOffset = h.renderablesOffset + h.renderableCount * static_cast<u32>(sizeof(SceneRenderable));
+    h.stringsOffset = h.cellsOffset + h.cellCount * static_cast<u32>(sizeof(SceneCell));
+    const char strings[] = "root";
+    h.stringsSize = sizeof(strings);
+    h.header.size = h.stringsOffset + h.stringsSize;
+    Vector<u8> b;
+    putHeader(b, &h, sizeof(h), h.header.size);
+    SceneNode node;
+    node.local = float3x4::identity();
+    std::memcpy(b.data() + h.nodesOffset, &node, sizeof(node));
+    SceneRenderable r[3];
+    r[0].node = 0; r[0].mesh = meshA; r[0].material = matA;
+    r[0].worldBounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
+    r[1].node = 0; r[1].mesh = meshA; r[1].material = matA;
+    r[1].worldBounds = AABB(float3(49, -1, -1), float3(51, 1, 1));
+    r[2].node = 0; r[2].mesh = meshB; r[2].material = matA; r[2].flags = SceneRenderableFlag_Hlod;
+    r[2].worldBounds = r[1].worldBounds;
+    std::memcpy(b.data() + h.renderablesOffset, r, sizeof(r));
+    SceneCell cells[2];
+    cells[0].bounds = h.bounds;
+    cells[0].firstRenderable = 0; cells[0].renderableCount = 1;
+    cells[0].flags = SceneCellFlag_Global;
+    cells[1].bounds = r[1].worldBounds;
+    cells[1].firstRenderable = 1; cells[1].renderableCount = 1;
+    cells[1].firstHlod = 2; cells[1].hlodCount = 1;
+    cells[1].hlodDistance = 20.0f;
+    std::memcpy(b.data() + h.cellsOffset, cells, sizeof(cells));
+    std::memcpy(b.data() + h.stringsOffset, strings, sizeof(strings));
+    return b;
+}
+
 struct Fixture {
     Vector<u8> pakBytes;
     Device* dev = nullptr;
@@ -134,6 +178,9 @@ struct Fixture {
                       makeSceneBlob(makeAssetId("meshes/a"), makeAssetId("meshes/b"), makeAssetId("meshes/missing"),
                                     makeAssetId("materials/a"), makeAssetId("materials/b"))
                           .span()));
+        REQUIRE(w.add("scenes/cells", AssetType::Scene,
+                      makeCellSceneBlob(makeAssetId("meshes/a"), makeAssetId("meshes/b"), makeAssetId("materials/a"))
+                          .span()));
         REQUIRE(w.build(pakBytes));
         DeviceDesc dd;
         dd.backend = Backend::Null;
@@ -149,7 +196,8 @@ struct Fixture {
         dev->destroyTexture(depth);
         destroyDevice(dev);
     }
-    void renderFrame(renderer::SceneRenderer& r) {
+    void renderFrame(renderer::SceneRenderer& r) { renderFrameAt(r, float3(0, 2, 12), float3(0, 0, 0)); }
+    void renderFrameAt(renderer::SceneRenderer& r, const float3& eye, const float3& at) {
         REQUIRE(dev->beginFrame());
         renderer::SceneRenderTarget rt;
         rt.color = dev->swapchainTexture();
@@ -157,9 +205,9 @@ struct Fixture {
         rt.width = rt.height = 64;
         rt.preRotation = float4x4::identity();
         renderer::SceneCamera cam;
-        cam.view = float4x4::lookAt(float3(0, 2, 12), float3(0, 0, 0), float3(0, 1, 0));
+        cam.view = float4x4::lookAt(eye, at, float3(0, 1, 0));
         cam.proj = float4x4::perspectiveReverseZInfinite(radians(60.0f), 1.0f, 0.1f);
-        cam.position = float3(0, 2, 12);
+        cam.position = eye;
         r.render(rt, cam, r.defaultLighting(), 0.0f);
         dev->endFrame();
     }
@@ -327,4 +375,69 @@ TEST_CASE("renderer: nap scene dong bo va async (null device)") {
         r2.shutdown();
         res.shutdown();
     }
+}
+
+TEST_CASE("renderer: cell/HLOD - xa ve proxy, gan nap chi tiet, ra xa tha (null device)") {
+    Fixture f;
+    ResourceSystem res;
+    ResourceConfig rc;
+    REQUIRE(res.init(rc));
+    REQUIRE(res.mountPakFromMemory(f.pakBytes.span()) == 0);
+    renderer::SceneRenderer r;
+    renderer::SceneRendererConfig cfg;
+    cfg.framesInFlight = 2;
+    auto settle = [&](const float3& eye, const float3& at) {
+        for (int i = 0; i < 8; ++i) {
+            f.renderFrameAt(r, eye, at);
+        }
+    };
+    SUBCASE("hlod bat") {
+        REQUIRE(r.init(f.dev, &res, cfg));
+        REQUIRE(r.loadScene(makeAssetId("scenes/cells")));
+        // chua co camera: chi global + proxy (mesh A, mesh B); chi tiet cell chua nap
+        CHECK(r.stats().renderables == 2);
+        CHECK(r.stats().meshes == 2);
+        // camera xa cell (d ~ 39 > 20): proxy ve, chi tiet khong nap
+        settle(float3(50, 2, 40), float3(50, 0, 0));
+        CHECK(r.stats().cells == 1);
+        CHECK(r.stats().cellsDetail == 0);
+        CHECK(r.stats().cellsVisible == 1);
+        CHECK(r.stats().hlodVisible == 1);
+        CHECK(r.stats().renderables == 2);
+        CHECK(r.stats().visible == 1); // chi proxy (global o x=0 ngoai frustum)
+        const u32 loadsFar = r.stats().loadTotal;
+        // vao gan (d ~ 7 < 20): nap chi tiet, proxy an
+        settle(float3(50, 2, 8), float3(50, 0, 0));
+        CHECK(r.stats().cellsDetail == 1);
+        CHECK(r.stats().cellsLoading == 0);
+        CHECK(r.stats().hlodVisible == 0);
+        CHECK(r.stats().renderables == 3);
+        CHECK(r.stats().visible == 1); // chi tiet thay proxy
+        CHECK(r.stats().loadTotal == loadsFar); // mesh A da co trong cache -> khong tai lai
+        CHECK(r.stats().meshes == 2);
+        // ra xa qua hysteresis (20 * 1.15 = 23 < d ~ 39): tha chi tiet, proxy ve lai; mesh A van con (global dung)
+        settle(float3(50, 2, 40), float3(50, 0, 0));
+        CHECK(r.stats().cellsDetail == 0);
+        CHECK(r.stats().hlodVisible == 1);
+        CHECK(r.stats().renderables == 2);
+        CHECK(r.stats().meshes == 2);
+        CHECK(r.stats().evictions == 0);
+        r.unloadScene();
+        CHECK(r.stats().renderables == 0);
+        f.renderFrame(r);
+        CHECK(r.stats().cells == 0);
+        r.shutdown();
+    }
+    SUBCASE("hlod tat: luon chi tiet, proxy khong ve") {
+        cfg.hlod = false;
+        REQUIRE(r.init(f.dev, &res, cfg));
+        REQUIRE(r.loadScene(makeAssetId("scenes/cells")));
+        CHECK(r.stats().renderables == 2); // global + chi tiet, proxy bo
+        settle(float3(50, 2, 40), float3(50, 0, 0));
+        CHECK(r.stats().cells == 0);
+        CHECK(r.stats().hlodVisible == 0);
+        CHECK(r.stats().visible == 1);
+        r.shutdown();
+    }
+    res.shutdown();
 }

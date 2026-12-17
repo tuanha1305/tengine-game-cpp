@@ -9,6 +9,7 @@ te_cooker --input <file.glb|thu muc> [--output cooked] [--name <pak>] [--platfor
           [--texture-format auto|rgba8|astc4x4|astc6x6|astc8x8] [--astc-quality fastest|fast|medium|thorough]
           [--overrides <file>] [--texture-dir <dir>]
           [--no-atlas] [--atlas-size N] [--merge N] [--merge-cell N]
+          [--cell N] [--hlod-dist N] [--hlod-ratio R] [--hlod-tex N] [--no-hlod]
 ```
 
 Mỗi file glTF → 1 asset `scenes/<stem>`; tất cả vào `<output>/<name>.pak`. `--tier low` ép `--max-texture 512`.
@@ -21,6 +22,7 @@ Mỗi file glTF → 1 asset `scenes/<stem>`; tất cả vào `<output>/<name>.pa
 | Import | `import_gltf.cpp` (cgltf) | Node DFS cha-trước-con, local matrix; primitive tam giác: pos/normal/uv0/color0/joints0/weights0, index; material: baseColor texture/factor, alphaMode, doubleSided; image nhúng hoặc uri. |
 | Texture | `cook_texture.cpp` (stb_image, astcenc) | Giải mã RGBA8, hash pixel (khử trùng lặp qua nhiều file), thống kê alpha (coverage = tỉ lệ pixel alpha ≥ 128), downscale box ≤ `--max-texture`, mip chain đến 1×1, mã hóa `--texture-format` (xem dưới) → `TextureHeader`. |
 | Atlas | `cook_atlas.cpp` | Gộp material cùng shader class (template, 2 mặt, ghi depth, cutoff) có texture pow2 ≤ `--max-texture` và UV trong [0,1] vào trang `--atlas-size` (2048²): buddy-pack pow2 (tile nằm ở bội số kích thước nên mip chain không trộn texel giữa tile), nhân `baseColor` vào pixel, remap UV (inset ½ texel). Material/texture cũ không còn primitive tham chiếu bị bỏ. Không atlas: splat, trời, skinned, UV tiling, texture không pow2. |
+| Cell/HLOD | `cook_hlod.cpp` | Chia renderable tĩnh theo ô `--cell` m (64) trên XZ theo tâm bounds (node quá lớn > 2,5 ô, skinned, splat, trời → cell Global luôn hiện). Mỗi ô dựng proxy HLOD: bake world-space mọi primitive tĩnh của ô, atlas riêng (`hlod_atlas`, trang `--hlod-tex`×4 = 1024², tile ≤ `--hlod-tex` 256, gộp luôn 2 mặt/cutoff, material UV tiling được **lặp sẵn** vào tile theo vùng UV rồi remap về [0,1]), gộp theo material còn lại, simplify meshopt về `--hlod-ratio` (0,25; fallback sloppy), 1 mesh `hlod/<cx>_<cz>/<mat>` + node gốc. Scene ghi bảng `SceneCell` (bounds, dải renderable chi tiết + dải proxy, `hlodDistance` = `--hlod-dist`, mặc định 2 ô). Runtime: cell xa hơn `hlodDistance` chỉ vẽ proxy và không nạp chi tiết. |
 | Merge | `cook_merge.cpp` | Mesh tĩnh (opaque/alpha_test/unlit, không skin, không splat/trời) mà mesh được ≤ `--merge N` node dùng: bake world transform (vị trí, normal matrix, đảo winding khi det < 0) và gộp theo (material, ô `--merge-cell` m) thành 1 primitive + 1 node gốc mới. Mesh dùng nhiều lần giữ nguyên để instancing (tiết kiệm bộ nhớ). |
 | Material | `cook_material.cpp` | Phân loại theo **tên** (bảng dưới) + alpha texture → template; opaque ép single-sided; `MaterialHeader` (template, baseColor, cutoff, texture id, cờ 2 mặt / không ghi depth / `AlphaTest` cho trời có alpha / `Splat` + 4 texture lớp + tiling). |
 | Override | `cook_overrides.cpp` | File `--overrides` (xem dưới): theo **tên node** gán texture/template/màu/lớp splat hoặc `skip`, cho dữ liệu GLB thiếu material (Unity Terrain, nước, skybox). Texture tìm trong `--texture-dir` (mặc định `<glb>/../textures/<stem>`). |
@@ -57,7 +59,24 @@ nên nạp thẳng. Mobile build không kéo astcenc vào binary.
 Atlas: 3 trang 2048² ← 56 material (đầy 69 %), texture 7,5 → 9,7 MB (chỗ trống trong trang). Atlas không giảm draw call
 (draw gộp theo mesh) nhưng giảm số material/bind group và là điều kiện để merge. Draw còn lại chủ yếu là mesh instanced
 (tre, cây, đèn… dùng 9+ lần). Ô nhỏ cull tốt hơn (ít tri) nhưng nhiều draw hơn; ô 128 m là điểm cân bằng cho zone ~470 m.
-Giới hạn hiện tại: bleed nhẹ ở mip xa tại mép tile; merge chưa tách theo LOD/HLOD (bước 10 docs/06).
+Giới hạn hiện tại: bleed nhẹ ở mip xa tại mép tile.
+
+## Cell + HLOD (`--cell`, `--hlod-dist`, `--hlod-ratio`, `--hlod-tex`)
+
+`008_SZ` cook mặc định (`--cell 64`, HLOD cách 128 m): 21 ô + Global (29 node), 38 proxy ← 1100 instance,
+769k → 203k tri, atlas HLOD 2 trang 1024² (14 material), pak 9,0 → 14,2 MB (proxy + atlas HLOD). Viewer
+(`--hlod-scale S` nhân `hlodDistance`; `--no-hlod` luôn chi tiết), RTX 3060 1280×720, frame 120:
+
+| Cấu hình | Draw toàn cảnh (orbit) | Tri orbit | Ô chi tiết orbit | Draw góc đi bộ | Tri đi bộ | Ô chi tiết đi bộ |
+|---|---|---|---|---|---|---|
+| `--no-hlod` | 99 | 716k | – | 64 | 253k | – |
+| `--hlod-scale 1` (128 m) | 96 | 415k | 7/21 | 64 | 249k | 18/21 |
+| `--hlod-scale 0.5` (64 m) | **53** | **232k** | 1/21 | **61** | 208k | 9/21 |
+
+Zone 474 m nhỏ so với 128 m nên orbit vẫn chạm 7 ô chi tiết; với zone lớn (hoặc `--hlod-dist 64`) phần xa chỉ còn
+1–2 draw/ô. Chi tiết ô ngoài tầm không nạp GPU (vb 9,6 MB khi đi bộ quanh thành vs 4,5 MB khi đứng xa) và được thả
+về LRU khi ra xa quá 1,15× ngưỡng. Proxy chấp nhận lỗi hình 5 % bounds và texture 256²; cây/tre mỏng bị dày lên ở xa.
+Chưa làm: PVS, HLOD nhiều cấp (ô 128/256 m), tách proxy theo chiều cao, cell streaming từ pak (hiện cả zone trong 1 pak).
 
 ## Phân loại material theo tên (pinyin base tham chiếu + tiếng Anh)
 
@@ -86,4 +105,4 @@ gốc, vị trí do script ngày-đêm của game đặt lúc chạy; chờ hệ
 ## Chưa làm (theo docs/06 §7)
 
 ETC2 (chỉ khi cần), pad non-pow2, primitive Unity mặc định,
-cắt cell 64 m + HLOD + PVS, skeleton/animation, pak theo zone + manifest phụ thuộc, incremental cache, chạy song song.
+PVS + HLOD nhiều cấp, skeleton/animation, pak theo zone + manifest phụ thuộc, incremental cache, chạy song song.

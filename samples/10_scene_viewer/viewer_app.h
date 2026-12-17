@@ -20,6 +20,8 @@ public:
     // Ngan sach cache GPU (MB, 0 = khong gioi han) va zone streaming: frame 60 them scene2, frame 120 go scene dau.
     void setGpuBudgetMb(te::u32 mb) { m_budgetMb = mb; }
     void setStreamScene(const char* scene2) { m_scene2 = scene2; }
+    // HLOD: scale khoang cach chuyen proxy (0 = tat HLOD, luon chi tiet).
+    void setHlodScale(te::f32 scale) { m_hlodScale = scale; }
     bool init(te::rhi::Device* dev, te::Span<const char* const> pakPaths, const char* sceneName);
     // Android: pak doc tu APK assets (PakFile copy bytes, buffer co the huy sau khi goi).
     bool initFromMemory(te::rhi::Device* dev, te::Span<const te::u8> pakBytes, const char* sceneName);
@@ -44,6 +46,7 @@ private:
     te::u32 m_framesSinceRequest = 0;
     te::Stopwatch m_loadSw;
     te::u32 m_budgetMb = 0;
+    te::f32 m_hlodScale = 1.0f;
     const char* m_scene2 = nullptr;
     te::renderer::SceneHandle m_scene1, m_scene2Handle;
     te::rhi::TextureHandle m_depth;

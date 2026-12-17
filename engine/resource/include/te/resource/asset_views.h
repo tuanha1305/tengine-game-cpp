@@ -109,8 +109,17 @@ struct SceneView {
         const u64 rendEnd =
             static_cast<u64>(h->renderablesOffset) + static_cast<u64>(h->renderableCount) * sizeof(SceneRenderable);
         const u64 strEnd = static_cast<u64>(h->stringsOffset) + h->stringsSize;
-        if (nodesEnd > b.size() || rendEnd > b.size() || strEnd > b.size() || h->stringsSize == 0) {
+        const u64 cellEnd = static_cast<u64>(h->cellsOffset) + static_cast<u64>(h->cellCount) * sizeof(SceneCell);
+        if (nodesEnd > b.size() || rendEnd > b.size() || strEnd > b.size() || h->stringsSize == 0 ||
+            cellEnd > b.size()) {
             return v;
+        }
+        for (u32 i = 0; i < h->cellCount; ++i) {
+            const SceneCell& c = reinterpret_cast<const SceneCell*>(b.data() + h->cellsOffset)[i];
+            if (static_cast<u64>(c.firstRenderable) + c.renderableCount > h->renderableCount ||
+                static_cast<u64>(c.firstHlod) + c.hlodCount > h->renderableCount) {
+                return v;
+            }
         }
         v.header = h;
         v.blob = b;
@@ -124,6 +133,10 @@ struct SceneView {
         return Span<const SceneRenderable>(
             reinterpret_cast<const SceneRenderable*>(blob.data() + header->renderablesOffset),
             header->renderableCount);
+    }
+    Span<const SceneCell> cells() const noexcept {
+        return Span<const SceneCell>(reinterpret_cast<const SceneCell*>(blob.data() + header->cellsOffset),
+                                     header->cellCount);
     }
     const char* nodeName(const SceneNode& n) const noexcept {
         return n.nameOffset < header->stringsSize
