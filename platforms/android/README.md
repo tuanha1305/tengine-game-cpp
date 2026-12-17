@@ -13,9 +13,9 @@ Yêu cầu (đã chạy thật): Android Studio 2026.2 với **AGP 9.5**, **Grad
 ```
 cd platforms/android
 gradle wrapper --gradle-version 9.6.0    # lần đầu (repo không commit gradle-wrapper.jar; Studio tự tạo)
-./gradlew :app:installDebug              # build native + APK, cài lên máy đang cắm
+./gradlew :app:installTriangleDebug      # sample 01 (flavor triangle); :app:installMeshDebug = sample 02
 adb logcat -s vk:V sample:V android:V    # log engine theo channel
-adb exec-out run-as com.tengine.sample.triangle cat files/te_screenshot.ppm > shot.ppm   # readback GPU frame 60
+adb exec-out run-as com.tengine.sample.triangle cat files/te_screenshot.ppm > shot.ppm   # readback GPU frame 60 (.mesh cho sample 02)
 ```
 
 Native build dùng `shaders/compiled/*.spv.h` đã commit (`-DTE_BUILD_SHADERS=OFF`), nên không cần glslang trên

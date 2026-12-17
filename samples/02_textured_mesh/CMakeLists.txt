@@ -1,0 +1,12 @@
+set(_srcs mesh_app.cpp mesh_app.h)
+set(_shaders ${CMAKE_SOURCE_DIR}/shaders/textured.vert ${CMAKE_SOURCE_DIR}/shaders/textured.frag)
+if(TE_HOST_DESKTOP)
+  te_add_executable(sample_02_textured_mesh SOURCES main.cpp ${_srcs} DEPS te::rhi te::platform FOLDER "samples")
+  te_add_spirv_shaders(sample_02_textured_mesh SHADERS ${_shaders})
+elseif(TE_PLATFORM_ANDROID AND TE_ANDROID_GAMEACTIVITY)
+  add_library(te_sample_02_textured_mesh SHARED main_android.cpp ${_srcs})
+  target_link_libraries(te_sample_02_textured_mesh PRIVATE te::compiler_flags te::platform_defs te::rhi te::platform)
+  te_add_spirv_shaders(te_sample_02_textured_mesh SHADERS ${_shaders})
+  target_link_options(te_sample_02_textured_mesh PRIVATE
+    -u Java_com_google_androidgamesdk_GameActivity_initializeNativeCode)
+endif()

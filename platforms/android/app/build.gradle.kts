@@ -11,7 +11,7 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = "com.tengine.sample.triangle"
+        applicationId = "com.tengine.sample"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -26,8 +26,25 @@ android {
                     "-DTE_BUILD_TOOLS=OFF",
                     "-DTE_BUILD_SHADERS=OFF" // dung shaders/compiled/*.spv.h da commit
                 )
-                targets += "te_sample_01_triangle"
+                targets += listOf("te_sample_01_triangle", "te_sample_02_textured_mesh")
             }
+        }
+    }
+
+    // Moi sample = 1 flavor (khac applicationId + lib_name). ./gradlew :app:installTriangleDebug / installMeshDebug
+    flavorDimensions += "sample"
+    productFlavors {
+        create("triangle") {
+            dimension = "sample"
+            applicationIdSuffix = ".triangle"
+            manifestPlaceholders["teLibName"] = "te_sample_01_triangle"
+            manifestPlaceholders["teAppName"] = "TEngine Triangle"
+        }
+        create("mesh") {
+            dimension = "sample"
+            applicationIdSuffix = ".mesh"
+            manifestPlaceholders["teLibName"] = "te_sample_02_textured_mesh"
+            manifestPlaceholders["teAppName"] = "TEngine Mesh"
         }
     }
 
