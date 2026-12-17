@@ -123,7 +123,7 @@ bool fdSize(int fd, u64& sizeOut) {
 } // namespace
 
 bool replaceFile(const char* from, const char* to) {
-    return from && to && ::rename(from, to) == 0;
+    return from && to && std::rename(from, to) == 0; // std:: (libc++ macOS khong co ::rename qua <cstdio>)
 }
 
 bool fileInfo(const char* path, u64& sizeOut, u64& mtimeOut) {
