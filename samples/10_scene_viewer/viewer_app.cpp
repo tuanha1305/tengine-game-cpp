@@ -97,9 +97,10 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
     }
     if (in.toggleWalk) {
         m_walk = !m_walk;
-        if (m_walk) { // dat mat nguoi tren mat dat thap nhat cua bounds (chua co raycast dia hinh)
-            m_target.y = m_renderer.sceneBounds().min.y + 6.0f;
-            m_pitch = 0.05f;
+        if (m_walk) { // tam mat ~ giua chieu cao canh (chua co raycast dia hinh; Q/E chinh do cao qua zoom)
+            const AABB& sb = m_renderer.sceneBounds();
+            m_target.y = sb.center().y + 2.0f;
+            m_pitch = 0.0f;
         }
     }
     if (m_autoRotate && !m_walk) {
@@ -107,7 +108,11 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
     }
     m_yaw += in.orbitDx;
     m_pitch = clamp(m_pitch + in.orbitDy, -1.4f, 1.4f);
-    m_distance = clamp(m_distance * (1.0f - in.zoom * 0.1f), m_near * 4.0f, 100000.0f);
+    if (m_walk) {
+        m_target.y += in.zoom * 0.5f; // di bo: Q/E/lan chuot = len/xuong
+    } else {
+        m_distance = clamp(m_distance * (1.0f - in.zoom * 0.1f), m_near * 4.0f, 100000.0f);
+    }
     const float3 forward = normalize(float3(-te::cos(m_pitch) * te::sin(m_yaw), 0.0f, -te::cos(m_pitch) * te::cos(m_yaw)));
     const float3 right = normalize(cross(forward, float3(0, 1, 0)));
     m_target += forward * (in.panForward * m_distance * 0.02f) + right * (in.panRight * m_distance * 0.02f);

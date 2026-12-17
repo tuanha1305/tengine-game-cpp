@@ -1,6 +1,8 @@
 #include "cook_scene.h"
 
+#include "cook_atlas.h"
 #include "cook_material.h"
+#include "cook_merge.h"
 #include "cook_mesh.h"
 #include "cook_texture.h"
 
@@ -39,35 +41,95 @@ struct StringTable {
 
 } // namespace
 
-bool SceneCooker::cook(const ImportedScene& scene, resource::PakWriter& pak, CookReport& rep) {
+bool SceneCooker::cook(ImportedScene& scene, resource::PakWriter& pak, CookReport& rep) {
     using namespace resource;
     Stopwatch sw;
 
-    // --- texture: giai ma, dedupe theo hash pixel, downscale, mip ---
-    // Anh du lieu (control map splat): ma hoa linear, khong alpha weight; con lai la mau sRGB.
-    std::vector<u8> isDataImage(scene.images.size(), 0);
-    for (const ImportedMaterial& m : scene.materials) {
-        if (m.splat && m.baseColorImage >= 0 && static_cast<usize>(m.baseColorImage) < isDataImage.size()) {
-            isDataImage[static_cast<usize>(m.baseColorImage)] = 1;
-        }
-    }
-    std::vector<TexInfo> texInfo(scene.images.size());
+    // --- 1. giai ma anh (giu RGBA8 de atlas), downscale theo tier ---
+    std::vector<DecodedImage> images(scene.images.size());
     for (usize i = 0; i < scene.images.size(); ++i) {
-        DecodedImage img;
-        if (!decodeImage(scene.images[i], img)) {
+        if (!decodeImage(scene.images[i], images[i])) {
+            images[i].width = images[i].height = 0;
             continue;
         }
         ++rep.tex.decoded;
+        const u32 w0 = images[i].width, h0 = images[i].height;
+        downscaleToFit(images[i], m_opt.maxTexture);
+        if (images[i].width != w0 || images[i].height != h0) {
+            ++rep.tex.downscaled;
+        }
+    }
+    auto imageOf = [&](i32 idx) -> const DecodedImage* {
+        return idx >= 0 && static_cast<usize>(idx) < images.size() && images[static_cast<usize>(idx)].width ? &images[static_cast<usize>(idx)]
+                                                                                                            : nullptr;
+    };
+    // --- 2. phan loai material (ten + alpha texture) ---
+    std::vector<MaterialClass> matClass;
+    for (const ImportedMaterial& m : scene.materials) {
+        const DecodedImage* d = imageOf(m.baseColorImage);
+        matClass.push_back(classifyMaterial(m, d ? d->hasAlpha : false, d ? d->alphaCoverage : 1.0f));
+    }
+    // --- 3. atlas: gop material cung shader class, remap UV (them anh/material moi vao scene) ---
+    if (m_opt.atlas) {
+        AtlasOptions ao;
+        ao.pageSize = m_opt.atlasSize;
+        ao.maxTile = m_opt.maxTexture;
+        AtlasStats as;
+        buildAtlases(scene, images, matClass, ao, as);
+        rep.mesh.atlasPages += as.pages;
+        rep.mesh.atlasMaterialsIn += as.materialsIn;
+        if (as.pages) {
+            TE_LOG_INFO("cooker", "  atlas: %u trang %ux%u <- %u material (%u tile), day %.0f%%, %u primitive remap UV",
+                        as.pages, ao.pageSize, ao.pageSize, as.materialsIn, as.tiles,
+                        as.pagePixels ? 100.0 * static_cast<f64>(as.tilePixels) / static_cast<f64>(as.pagePixels) : 0.0,
+                        as.primitivesRemapped);
+        }
+    }
+    // --- 4. gop mesh tinh cung material theo o ---
+    if (m_opt.mergeMaxInstances > 0) {
+        MergeOptions mo;
+        mo.maxInstances = m_opt.mergeMaxInstances;
+        mo.cellSize = m_opt.mergeCell;
+        MergeStats ms;
+        mergeStaticMeshes(scene, matClass, mo, ms);
+        rep.mesh.mergedGroups += ms.groups;
+        rep.mesh.mergedInstances += ms.instancesMerged;
+        if (ms.groups) {
+            TE_LOG_INFO("cooker", "  merge: %u nhom (material x o %.0f) <- %u primitive / %u instance, %llu dinh, %u node rong",
+                        ms.groups, static_cast<f64>(mo.cellSize), ms.primitivesMerged, ms.instancesMerged,
+                        static_cast<unsigned long long>(ms.verticesMerged), ms.nodesEmptied);
+        }
+    }
+    // --- 5. material/anh dang dung (sau atlas/merge, material cu co the khong con prim nao tham chieu) ---
+    std::vector<u8> matUsed(scene.materials.size(), 0), imgUsed(scene.images.size(), 0), isDataImage(scene.images.size(), 0);
+    for (const ImportedMesh& m : scene.meshes) {
+        for (const ImportedPrimitive& p : m.primitives) {
+            if (p.material >= 0 && static_cast<usize>(p.material) < matUsed.size()) matUsed[static_cast<usize>(p.material)] = 1;
+        }
+    }
+    for (usize i = 0; i < scene.materials.size(); ++i) {
+        if (!matUsed[i]) continue;
+        const ImportedMaterial& m = scene.materials[i];
+        if (imageOf(m.baseColorImage)) {
+            imgUsed[static_cast<usize>(m.baseColorImage)] = 1;
+            if (m.splat) isDataImage[static_cast<usize>(m.baseColorImage)] = 1; // control map: linear, khong alpha weight
+        }
+        for (i32 li : m.splatLayers) {
+            if (imageOf(li)) imgUsed[static_cast<usize>(li)] = 1;
+        }
+    }
+    // --- 6. texture: dedupe theo hash pixel, mip + ma hoa ---
+    std::vector<TexInfo> texInfo(scene.images.size());
+    for (usize i = 0; i < scene.images.size(); ++i) {
+        const DecodedImage& img = images[i];
+        if (!imgUsed[i] || img.width == 0) {
+            continue;
+        }
         texInfo[i].hasAlpha = img.hasAlpha;
         texInfo[i].coverage = img.alphaCoverage;
         if (AssetId* existing = m_textureByHash.find(img.pixelHash)) {
             texInfo[i].id = *existing;
             continue;
-        }
-        const u32 w0 = img.width, h0 = img.height;
-        downscaleToFit(img, m_opt.maxTexture);
-        if (img.width != w0 || img.height != h0) {
-            ++rep.tex.downscaled;
         }
         if (!isPow2(img.width) || !isPow2(img.height)) {
             ++rep.tex.nonPow2;
@@ -90,21 +152,25 @@ bool SceneCooker::cook(const ImportedScene& scene, resource::PakWriter& pak, Coo
         m_textureByHash.insert(img.pixelHash, id);
         texInfo[i].id = id;
         if (m_opt.verbose) {
-            TE_LOG_INFO("cooker", "  tex %-32s %ux%u -> %ux%u alpha=%d cov=%.2f", scene.images[i].name.c_str(), w0,
-                        h0, img.width, img.height, img.hasAlpha ? 1 : 0, static_cast<double>(img.alphaCoverage));
+            TE_LOG_INFO("cooker", "  tex %-32s %ux%u alpha=%d cov=%.2f", scene.images[i].name.c_str(), img.width,
+                        img.height, img.hasAlpha ? 1 : 0, static_cast<double>(img.alphaCoverage));
         }
     }
+    images.clear();
+    images.shrink_to_fit();
 
-    // --- material ---
+    // --- 7. material (chi material dang dung) ---
     std::vector<AssetId> matIds(scene.materials.size(), kInvalidAssetId);
-    std::vector<MaterialClass> matClass(scene.materials.size());
     for (usize i = 0; i < scene.materials.size(); ++i) {
+        if (!matUsed[i]) {
+            continue;
+        }
         const ImportedMaterial& m = scene.materials[i];
-        const TexInfo* ti = m.baseColorImage >= 0 && static_cast<usize>(m.baseColorImage) < texInfo.size()
+        const TexInfo* ti = m.baseColorImage >= 0 && static_cast<usize>(m.baseColorImage) < texInfo.size() &&
+                                    texInfo[static_cast<usize>(m.baseColorImage)].id != kInvalidAssetId
                                 ? &texInfo[static_cast<usize>(m.baseColorImage)]
                                 : nullptr;
-        const MaterialClass cls = classifyMaterial(m, ti ? ti->hasAlpha : false, ti ? ti->coverage : 1.0f);
-        matClass[i] = cls;
+        const MaterialClass& cls = matClass[i];
         Vector<u8> blob;
         AssetId layers[4] = {kInvalidAssetId, kInvalidAssetId, kInvalidAssetId, kInvalidAssetId};
         for (u32 k = 0; k < 4; ++k) {

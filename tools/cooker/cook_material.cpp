@@ -41,6 +41,8 @@ MaterialClass classifyMaterial(const ImportedMaterial& m, bool textureHasAlpha, 
         } else {
             c.tmpl = MaterialTemplate::Opaque;
         }
+        if (m.forceDoubleSided >= 0) c.doubleSided = m.forceDoubleSided != 0;
+        if (m.forceDepthWrite >= 0) c.depthWrite = m.forceDepthWrite != 0;
         return c;
     }
     // Bang tien to/tu khoa tieng Trung pinyin cua base tham chieu (docs/06 §5) + ten tieng Anh thong dung.

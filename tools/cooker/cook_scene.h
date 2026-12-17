@@ -19,7 +19,8 @@ struct CookReport {
 class SceneCooker {
 public:
     SceneCooker(const Options& opt, TextureEncoder& texEncoder) : m_opt(opt), m_texEncoder(texEncoder) {}
-    bool cook(const ImportedScene& scene, resource::PakWriter& pak, CookReport& report);
+    // scene bi sua tai cho (atlas/merge them anh, material, mesh, node).
+    bool cook(ImportedScene& scene, resource::PakWriter& pak, CookReport& report);
 
 private:
     const Options& m_opt;

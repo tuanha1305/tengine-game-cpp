@@ -21,6 +21,7 @@ int main(int argc, char** argv) {
     const char* pakPath = "cooked/008_SZ.pak";
     const char* sceneName = "008_SZ";
     bool vsync = true;
+    bool startWalk = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
             screenshotPath = argv[++i];
@@ -32,6 +33,8 @@ int main(int argc, char** argv) {
             maxFrames = static_cast<u64>(std::strtoull(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--no-vsync") == 0) {
             vsync = false;
+        } else if (std::strcmp(argv[i], "--walk") == 0) {
+            startWalk = true;
         } else {
             maxFrames = static_cast<u64>(std::strtoull(argv[i], nullptr, 10));
         }
@@ -80,7 +83,8 @@ int main(int argc, char** argv) {
         if (key(platform::KeyCode::Q)) vi.zoom -= 0.3f;
         if (key(platform::KeyCode::E)) vi.zoom += 0.3f;
         vi.toggleAutoRotate = pressed(platform::KeyCode::Space);
-        vi.toggleWalk = pressed(platform::KeyCode::F1);
+        vi.toggleWalk = pressed(platform::KeyCode::F1) || startWalk;
+        startWalk = false;
         app.render(window.pixelWidth(), window.pixelHeight(), dt, static_cast<f32>(clock.elapsed), vi);
         if (screenshotPath && clock.frameIndex == 60) {
             app.saveScreenshotPpm(screenshotPath);

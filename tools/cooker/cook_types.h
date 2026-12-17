@@ -22,6 +22,10 @@ struct Options {
     std::string textureFormat = "auto"; // auto (android/ios: astc6x6, desktop: rgba8) | rgba8 | astc4x4 | astc6x6 | astc8x8
     std::string astcQuality = "medium"; // fastest | fast | medium | thorough
     u32 threads = 0;                   // 0 = so core
+    bool atlas = true;           // gop material cung shader class vao atlas
+    u32 atlasSize = 2048;        // canh trang atlas
+    u32 mergeMaxInstances = 4;   // gop mesh tinh dung <= N lan (0 = tat)
+    f32 mergeCell = 128.0f;      // canh o gop (don vi the gioi; 0 = ca zone)
     std::string overrides;  // file override theo ten node
     std::string textureDir; // thu muc texture cho override (rong = <glb>/../textures/<stem>)
 };
@@ -41,6 +45,8 @@ struct ImportedMaterial {
     f32 alphaCutoff = 0.5f;
     bool doubleSided = false;
     std::string forceTemplate; // tu override: opaque|alpha_test|alpha_blend|additive|unlit (rong = tu phan loai)
+    i32 forceDoubleSided = -1; // -1 = theo template; 0/1 ep (atlas)
+    i32 forceDepthWrite = -1;  // -1 = theo template; 0/1 ep (atlas)
     i32 splatLayers[4] = {-1, -1, -1, -1}; // terrain splat: baseColorImage = control map, layer image index
     float4 splatTiling{1, 1, 1, 1};
     bool splat = false;
@@ -93,6 +99,8 @@ struct TextureStats {
 };
 struct MeshStats {
     u32 primitives = 0, unique = 0, withLods = 0, generatedNormals = 0;
+    u32 mergedGroups = 0, mergedInstances = 0;
+    u32 atlasPages = 0, atlasMaterialsIn = 0;
     u64 trianglesLod0 = 0, verticesLod0 = 0, vertexBytes = 0, indexBytes = 0;
 };
 

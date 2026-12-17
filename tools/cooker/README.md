@@ -8,6 +8,7 @@ te_cooker --input <file.glb|thu muc> [--output cooked] [--name <pak>] [--platfor
           [--max-texture N] [--no-lod] [--zstd N] [--verbose] [--threads N]
           [--texture-format auto|rgba8|astc4x4|astc6x6|astc8x8] [--astc-quality fastest|fast|medium|thorough]
           [--overrides <file>] [--texture-dir <dir>]
+          [--no-atlas] [--atlas-size N] [--merge N] [--merge-cell N]
 ```
 
 Mỗi file glTF → 1 asset `scenes/<stem>`; tất cả vào `<output>/<name>.pak`. `--tier low` ép `--max-texture 512`.
@@ -19,6 +20,8 @@ Mỗi file glTF → 1 asset `scenes/<stem>`; tất cả vào `<output>/<name>.pa
 |---|---|---|
 | Import | `import_gltf.cpp` (cgltf) | Node DFS cha-trước-con, local matrix; primitive tam giác: pos/normal/uv0/color0/joints0/weights0, index; material: baseColor texture/factor, alphaMode, doubleSided; image nhúng hoặc uri. |
 | Texture | `cook_texture.cpp` (stb_image, astcenc) | Giải mã RGBA8, hash pixel (khử trùng lặp qua nhiều file), thống kê alpha (coverage = tỉ lệ pixel alpha ≥ 128), downscale box ≤ `--max-texture`, mip chain đến 1×1, mã hóa `--texture-format` (xem dưới) → `TextureHeader`. |
+| Atlas | `cook_atlas.cpp` | Gộp material cùng shader class (template, 2 mặt, ghi depth, cutoff) có texture pow2 ≤ `--max-texture` và UV trong [0,1] vào trang `--atlas-size` (2048²): buddy-pack pow2 (tile nằm ở bội số kích thước nên mip chain không trộn texel giữa tile), nhân `baseColor` vào pixel, remap UV (inset ½ texel). Material/texture cũ không còn primitive tham chiếu bị bỏ. Không atlas: splat, trời, skinned, UV tiling, texture không pow2. |
+| Merge | `cook_merge.cpp` | Mesh tĩnh (opaque/alpha_test/unlit, không skin, không splat/trời) mà mesh được ≤ `--merge N` node dùng: bake world transform (vị trí, normal matrix, đảo winding khi det < 0) và gộp theo (material, ô `--merge-cell` m) thành 1 primitive + 1 node gốc mới. Mesh dùng nhiều lần giữ nguyên để instancing (tiết kiệm bộ nhớ). |
 | Material | `cook_material.cpp` | Phân loại theo **tên** (bảng dưới) + alpha texture → template; opaque ép single-sided; `MaterialHeader` (template, baseColor, cutoff, texture id, cờ 2 mặt / không ghi depth / `AlphaTest` cho trời có alpha / `Splat` + 4 texture lớp + tiling). |
 | Override | `cook_overrides.cpp` | File `--overrides` (xem dưới): theo **tên node** gán texture/template/màu/lớp splat hoặc `skip`, cho dữ liệu GLB thiếu material (Unity Terrain, nước, skybox). Texture tìm trong `--texture-dir` (mặc định `<glb>/../textures/<stem>`). |
 | Mesh | `cook_mesh.cpp` (meshoptimizer) | Sinh normal nếu thiếu, remap đỉnh trùng, optimize vertex cache → overdraw → fetch, LOD simplify 50/25/10 % (lock border; chỉ mesh ≥ 2k tri, skinned ≥ 3k), quantize: pos `i16x4` snorm theo AABB (dequant = offset/scale trong header), normal oct `i16x2`, uv `f16x2`, color `u8x4`, joints `u8x4` + weights `u8x4` (tổng 255) → `MeshHeader`; index u16 (u32 nếu > 65535 đỉnh). Khử trùng mesh theo hash blob. |
@@ -37,6 +40,24 @@ và iOS A8+ trong tầm ngắm đều có ASTC LDR; chỉ thêm khi gặp thiế
 Runtime desktop (`TE_ASTC_DECODE=ON` mặc định trên desktop): GPU PC không có ASTC (NVIDIA/AMD/Intel Vulkan) → `SceneRenderer`
 giải nén bằng astcenc sang RGBA8 khi nạp (dev dùng chung 1 pak với mobile; VRAM ×9). GLES desktop NVIDIA tự giả lập ASTC
 nên nạp thẳng. Mobile build không kéo astcenc vào binary.
+
+## Gộp material + mesh (`--merge`, `--atlas-size`)
+
+`008_SZ` (ASTC 6×6, đo trên RTX 3060, 1280×720):
+
+| Cấu hình | Material | Texture | Draw toàn cảnh (orbit) | Draw góc đi bộ | Tri góc đi bộ | VB |
+|---|---|---|---|---|---|---|
+| không atlas, không merge | 78 | 74 | 185 | 86 | 199k | 4,2 MB |
+| atlas, `--merge 0` | 25 | 22 | 185 | 86 | 199k | 4,2 MB |
+| atlas, `--merge 4 --merge-cell 64` | 25 | 22 | 125 | 70 | 212k | 6,2 MB |
+| **atlas, `--merge 4 --merge-cell 128` (mặc định)** | 25 | 22 | **99** | **64** | 253k | 6,2 MB |
+| atlas, `--merge 4 --merge-cell 0` | 25 | 22 | 79 | 59 | 355k | 6,2 MB |
+| atlas, `--merge 8 --merge-cell 128` | 25 | 22 | 85 | 56 | 320k | 8,8 MB |
+
+Atlas: 3 trang 2048² ← 56 material (đầy 69 %), texture 7,5 → 9,7 MB (chỗ trống trong trang). Atlas không giảm draw call
+(draw gộp theo mesh) nhưng giảm số material/bind group và là điều kiện để merge. Draw còn lại chủ yếu là mesh instanced
+(tre, cây, đèn… dùng 9+ lần). Ô nhỏ cull tốt hơn (ít tri) nhưng nhiều draw hơn; ô 128 m là điểm cân bằng cho zone ~470 m.
+Giới hạn hiện tại: bleed nhẹ ở mip xa tại mép tile; merge chưa tách theo LOD/HLOD (bước 10 docs/06).
 
 ## Phân loại material theo tên (pinyin base tham chiếu + tiếng Anh)
 
@@ -64,5 +85,5 @@ gốc, vị trí do script ngày-đêm của game đặt lúc chạy; chờ hệ
 
 ## Chưa làm (theo docs/06 §7)
 
-ETC2 (chỉ khi cần), pad non-pow2, gộp material + atlas theo zone, primitive Unity mặc định,
+ETC2 (chỉ khi cần), pad non-pow2, primitive Unity mặc định,
 cắt cell 64 m + HLOD + PVS, skeleton/animation, pak theo zone + manifest phụ thuộc, incremental cache, chạy song song.

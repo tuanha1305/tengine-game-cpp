@@ -31,6 +31,7 @@ void usage() {
               "                 [--max-texture N] [--no-lod] [--zstd N] [--verbose] [--threads N]\n"
               "                 [--texture-format auto|rgba8|astc4x4|astc6x6|astc8x8] [--astc-quality fastest|fast|medium|thorough]\n"
               "                 [--overrides <file>] [--texture-dir <dir>]  (gan texture/material theo ten node)\n"
+              "                 [--no-atlas] [--atlas-size N] [--merge N] [--merge-cell N]  (gop material/mesh tinh)\n"
               "Moi file .glb/.gltf trong input -> 1 scene asset; tat ca vao 1 pak <output>/<name>.pak\n"
               "(mac dinh name = ten file hoac ten thu muc).");
 }
@@ -81,6 +82,17 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName) {
         } else if (!std::strcmp(a, "--threads")) {
             if (!next(v)) return false;
             o.threads = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
+        } else if (!std::strcmp(a, "--no-atlas")) {
+            o.atlas = false;
+        } else if (!std::strcmp(a, "--atlas-size")) {
+            if (!next(v)) return false;
+            o.atlasSize = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
+        } else if (!std::strcmp(a, "--merge")) {
+            if (!next(v)) return false;
+            o.mergeMaxInstances = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
+        } else if (!std::strcmp(a, "--merge-cell")) {
+            if (!next(v)) return false;
+            o.mergeCell = static_cast<f32>(std::atof(v.c_str()));
         } else if (!std::strcmp(a, "--overrides")) {
             if (!next(o.overrides)) return false;
         } else if (!std::strcmp(a, "--texture-dir")) {
@@ -231,10 +243,11 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(rep.mesh.trianglesLod0),
                 static_cast<unsigned long long>(rep.mesh.verticesLod0),
                 static_cast<double>(rep.mesh.vertexBytes) / 1e6, static_cast<double>(rep.mesh.indexBytes) / 1e6);
-    TE_LOG_INFO("cooker", "material: %u (opaque %u, alpha_test %u, alpha_blend %u, additive %u, unlit %u); scene: %u "
-                "node, %u renderable",
+    TE_LOG_INFO("cooker", "material: %u (opaque %u, alpha_test %u, alpha_blend %u, additive %u, unlit %u); atlas %u trang "
+                "(%u material); merge %u nhom (%u instance); scene: %u node, %u renderable",
                 rep.materials, rep.materialsByTemplate[0], rep.materialsByTemplate[1], rep.materialsByTemplate[2],
-                rep.materialsByTemplate[3], rep.materialsByTemplate[4], rep.nodes, rep.renderables);
+                rep.materialsByTemplate[3], rep.materialsByTemplate[4], rep.mesh.atlasPages, rep.mesh.atlasMaterialsIn,
+                rep.mesh.mergedGroups, rep.mesh.mergedInstances, rep.nodes, rep.renderables);
     TE_LOG_INFO("cooker", "xong: %.1f s", total.elapsedMs() / 1000.0);
     return 0;
 }
