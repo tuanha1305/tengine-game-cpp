@@ -1,6 +1,7 @@
 #pragma once
 // Umbrella header cho module core.
 #include <te/core/assert.h>
+#include <te/core/containers/hash_map.h>
 #include <te/core/containers/slot_map.h>
 #include <te/core/containers/span.h>
 #include <te/core/containers/vector.h>

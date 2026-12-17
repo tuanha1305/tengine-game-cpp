@@ -1,0 +1,132 @@
+#include <doctest/doctest.h>
+#include <te/resource/asset_views.h>
+#include <te/resource/pak.h>
+#include <te/resource/resource.h>
+#include <te/resource/vertex_packing.h>
+
+#include <cmath>
+#include <cstring>
+
+using namespace te;
+using namespace te::resource;
+
+namespace {
+Vector<u8> makeMaterialBlob(const char* name, MaterialTemplate t) {
+    MaterialHeader m;
+    m.header.type = static_cast<u16>(AssetType::Material);
+    m.header.size = sizeof(MaterialHeader);
+    m.templateId = static_cast<u8>(t);
+    std::strncpy(m.name, name, sizeof(m.name) - 1);
+    Vector<u8> b;
+    b.resize(sizeof(m));
+    std::memcpy(b.data(), &m, sizeof(m));
+    return b;
+}
+} // namespace
+
+TEST_CASE("resource: AssetId chuan hoa") {
+    CHECK(makeAssetId("Scenes/008_SZ") == makeAssetId("scenes\\008_sz"));
+    CHECK(makeAssetId("a") != makeAssetId("b"));
+    CHECK(makeAssetId("") != kInvalidAssetId);
+}
+
+TEST_CASE("resource: pak writer -> reader (zstd + none)") {
+    PakWriter w;
+    w.setSourceClass(SourceClass::Reference);
+    const Vector<u8> matA = makeMaterialBlob("mat_a", MaterialTemplate::Opaque);
+    const Vector<u8> matB = makeMaterialBlob("mat_b", MaterialTemplate::AlphaTest);
+    Vector<u8> big;
+    big.resize(100000);
+    for (usize i = 0; i < big.size(); ++i) {
+        big[i] = static_cast<u8>((i / 7) & 0xFF); // nen tot
+    }
+    const u8 tiny[4] = {1, 2, 3, 4};
+    REQUIRE(w.add("materials/a", AssetType::Material, matA.span()));
+    REQUIRE(w.add("materials/b", AssetType::Material, matB.span()));
+    REQUIRE(w.add("blob/big", AssetType::Unknown, big.span()));
+    REQUIRE(w.add("blob/tiny", AssetType::Unknown, Span<const u8>(tiny, 4)));
+    CHECK(!w.add("Materials/A", AssetType::Material, matA.span())); // trung id (case-insensitive)
+    CHECK(w.count() == 4);
+
+    Vector<u8> bytes;
+    REQUIRE(w.build(bytes));
+    CHECK(bytes.size() < 100000); // big duoc nen
+
+    PakFile pak;
+    CHECK(!pak.openFromMemory(bytes.span(), false)); // Reference bi tu choi
+    REQUIRE(pak.openFromMemory(bytes.span(), true));
+    CHECK(pak.header().entryCount == 4);
+    const PakEntry* eBig = pak.find(makeAssetId("blob/big"));
+    REQUIRE(eBig);
+    CHECK(eBig->compression == static_cast<u8>(PakCompression::Zstd));
+    CHECK(eBig->rawSize == 100000);
+    CHECK(std::strcmp(pak.entryPath(*eBig), "blob/big") == 0);
+    Vector<u8> out;
+    REQUIRE(pak.read(*eBig, out));
+    CHECK(out.size() == big.size());
+    CHECK(std::memcmp(out.data(), big.data(), big.size()) == 0);
+    const PakEntry* eTiny = pak.find(makeAssetId("blob/tiny"));
+    REQUIRE(eTiny);
+    CHECK(eTiny->compression == static_cast<u8>(PakCompression::None));
+    REQUIRE(pak.read(*eTiny, out));
+    CHECK(out.size() == 4);
+    CHECK(out[3] == 4);
+    CHECK(pak.find(12345) == nullptr);
+
+    // ResourceSystem: mount + override boi pak sau
+    ResourceSystem rs;
+    ResourceConfig cfg;
+    cfg.allowReferenceAssets = true;
+    REQUIRE(rs.init(cfg));
+    REQUIRE(rs.mountPakFromMemory(bytes.span()) == 0);
+    CHECK(rs.stats().assetsRegistered == 4);
+    AssetInfo info;
+    REQUIRE(rs.findAsset(makeAssetId("materials/b"), info));
+    CHECK(info.type == AssetType::Material);
+    REQUIRE(rs.loadBlob("materials/b", out, AssetType::Material));
+    const MaterialView mv = MaterialView::parse(out.span());
+    REQUIRE(mv.valid());
+    CHECK(mv.header->templateId == static_cast<u8>(MaterialTemplate::AlphaTest));
+    CHECK(std::strcmp(mv.header->name, "mat_b") == 0);
+    CHECK(!rs.loadBlob("materials/b", out, AssetType::Texture)); // sai loai
+
+    PakWriter w2;
+    w2.setSourceClass(SourceClass::Production);
+    const Vector<u8> matB2 = makeMaterialBlob("mat_b_patch", MaterialTemplate::Unlit);
+    REQUIRE(w2.add("materials/b", AssetType::Material, matB2.span()));
+    Vector<u8> bytes2;
+    REQUIRE(w2.build(bytes2));
+    REQUIRE(rs.mountPakFromMemory(bytes2.span()) == 1);
+    CHECK(rs.stats().assetsRegistered == 4); // van 4 id, b bi ghi de
+    REQUIRE(rs.loadBlob("materials/b", out, AssetType::Material));
+    CHECK(std::strcmp(MaterialView::parse(out.span()).header->name, "mat_b_patch") == 0);
+    rs.shutdown();
+}
+
+TEST_CASE("resource: vertex packing roundtrip") {
+    // half
+    const f32 vals[] = {0.0f, 1.0f, -1.0f, 0.5f, 0.333f, 100.25f, 1e-5f, -3.75f};
+    for (f32 v : vals) {
+        const f32 r = unpackHalf(packHalf(v));
+        CHECK(std::fabs(r - v) <= std::fabs(v) * 1e-3f + 1e-6f);
+    }
+    // snorm
+    CHECK(packSnorm16(1.0f) == 32767);
+    CHECK(packSnorm16(-1.0f) == -32767);
+    CHECK(std::fabs(unpackSnorm16(packSnorm16(0.25f)) - 0.25f) < 1e-4f);
+    // oct normal: moi huong, sai so goc < 0.1 do
+    const f32 maxErrRad = 0.1f * 3.14159265f / 180.0f;
+    for (int i = -4; i <= 4; ++i) {
+        for (int j = -4; j <= 4; ++j) {
+            for (int k = -4; k <= 4; ++k) {
+                if (i == 0 && j == 0 && k == 0) continue;
+                const float3 n = normalize(float3(static_cast<f32>(i), static_cast<f32>(j), static_cast<f32>(k)));
+                i16 ox, oy;
+                packOctNormal(n, ox, oy);
+                const float3 d = unpackOctNormal(ox, oy);
+                const f32 c = dot(n, d);
+                CHECK(std::acos(c > 1.0f ? 1.0f : c) < maxErrRad);
+            }
+        }
+    }
+}

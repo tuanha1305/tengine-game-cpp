@@ -1,0 +1,116 @@
+#include "cook_material.h"
+
+#include <cctype>
+#include <cstring>
+
+namespace te::cook {
+
+namespace {
+
+std::string lower(const std::string& s) {
+    std::string o = s;
+    for (char& c : o) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return o;
+}
+
+bool has(const std::string& s, const char* needle) { return s.find(needle) != std::string::npos; }
+
+} // namespace
+
+MaterialClass classifyMaterial(const ImportedMaterial& m, bool textureHasAlpha, f32 alphaCoverage) {
+    using resource::MaterialTemplate;
+    MaterialClass c;
+    const std::string n = lower(m.name);
+    // Bang tien to/tu khoa tieng Trung pinyin cua base tham chieu (docs/06 §5) + ten tieng Anh thong dung.
+    if (has(n, "lizi") || has(n, "liuguang") || has(n, "daoguang") || has(n, "glow") || has(n, "additive") ||
+        has(n, "huo_") || n.rfind("huo", 0) == 0 || has(n, "fire") || has(n, "lightning") || has(n, "shandian")) {
+        c.tmpl = MaterialTemplate::Additive;
+        c.doubleSided = true;
+        c.depthWrite = false;
+        c.reason = "fx:additive";
+        return c;
+    }
+    if (has(n, "star") || has(n, "milky") || has(n, "galaxy") || has(n, "xingkong")) {
+        c.tmpl = MaterialTemplate::Additive; // billboard sao: nen den = trong suot
+        c.doubleSided = true;
+        c.depthWrite = false;
+        c.reason = "sky:additive";
+        return c;
+    }
+    if (n.rfind("sun", 0) == 0 || n.rfind("moon", 0) == 0 || has(n, "taiyang") || has(n, "yueliang")) {
+        c.tmpl = MaterialTemplate::AlphaBlend;
+        c.doubleSided = true;
+        c.depthWrite = false;
+        c.reason = "sky:billboard";
+        return c;
+    }
+    if (has(n, "sky") || has(n, "tiankong") || has(n, "skybox")) {
+        c.tmpl = MaterialTemplate::Unlit;
+        c.doubleSided = false;
+        c.reason = "sky";
+        return c;
+    }
+    if (has(n, "smoke") || has(n, "yanwu") || has(n, "wu_") || has(n, "fog") || has(n, "shui") ||
+        has(n, "water") || has(n, "boli") || has(n, "glass") || has(n, "touming") || has(n, "cloud") ||
+        has(n, "yun") || m.alphaMode == AlphaMode::Blend) {
+        c.tmpl = MaterialTemplate::AlphaBlend;
+        c.doubleSided = true;
+        c.depthWrite = false;
+        c.reason = m.alphaMode == AlphaMode::Blend ? "gltf:BLEND" : "name:blend";
+        return c;
+    }
+    // Mat dat/duong/nui: kenh alpha cua texture la mask (specular/lightmap) chu khong phai trong suot -> opaque.
+    const bool groundLike = has(n, "dimian") || has(n, "dizhuan") || has(n, "ground") || has(n, "floor") ||
+                            has(n, "terrain") || has(n, "road") || has(n, "daolu") || has(n, "shan_") ||
+                            has(n, "mountain") || has(n, "qiang") || has(n, "wall") || has(n, "pingtai") ||
+                            has(n, "taizi") || has(n, "shiban") || has(n, "stone") || has(n, "rock") || has(n, "wa_");
+    if (groundLike && m.alphaMode == AlphaMode::Opaque) {
+        c.tmpl = MaterialTemplate::Opaque;
+        c.doubleSided = false;
+        c.reason = "name:ground";
+        return c;
+    }
+    const bool leafLike = has(n, "shu") || has(n, "ye") || has(n, "cao") || has(n, "hua") || has(n, "guanmu") ||
+                          has(n, "zhibei") || has(n, "leaf") || has(n, "grass") || has(n, "tree") || has(n, "flower") ||
+                          has(n, "zhu") || has(n, "teng") || has(n, "lan") || has(n, "wang") || has(n, "net") ||
+                          has(n, "qi_") || has(n, "qizhi") || has(n, "flag") || has(n, "deng") || has(n, "lantern");
+    // Texture co alpha: cat (alpha test) neu coverage dang ke; gan nhu toan bo trong suot -> blend.
+    if (m.alphaMode == AlphaMode::Mask || (textureHasAlpha && alphaCoverage < 0.995f)) {
+        if (alphaCoverage < 0.25f && !leafLike) {
+            c.tmpl = MaterialTemplate::AlphaBlend;
+            c.doubleSided = true;
+            c.depthWrite = false;
+            c.reason = "alpha:low-coverage";
+            return c;
+        }
+        c.tmpl = MaterialTemplate::AlphaTest;
+        c.doubleSided = true; // la/luoi/co: hai mat
+        c.reason = m.alphaMode == AlphaMode::Mask ? "gltf:MASK" : "alpha:texture";
+        return c;
+    }
+    c.tmpl = MaterialTemplate::Opaque;
+    c.doubleSided = false; // ep single-sided (docs/06 §6.7)
+    c.reason = "opaque";
+    return c;
+}
+
+void buildMaterialBlob(const ImportedMaterial& m, const MaterialClass& cls, resource::AssetId baseColorTexture,
+                       Vector<u8>& outBlob) {
+    using namespace resource;
+    MaterialHeader h;
+    h.header.type = static_cast<u16>(AssetType::Material);
+    h.header.size = sizeof(MaterialHeader);
+    h.header.flags = (cls.doubleSided ? MaterialFlag_DoubleSided : 0u) | (cls.depthWrite ? 0u : MaterialFlag_NoDepthWrite);
+    h.baseColorTexture = baseColorTexture;
+    h.baseColor = m.baseColor;
+    h.alphaCutoff = m.alphaMode == AlphaMode::Mask ? m.alphaCutoff : 0.5f;
+    h.templateId = static_cast<u8>(cls.tmpl);
+    std::strncpy(h.name, m.name.c_str(), sizeof(h.name) - 1);
+    outBlob.clear();
+    outBlob.resize(sizeof(h));
+    std::memcpy(outBlob.data(), &h, sizeof(h));
+}
+
+} // namespace te::cook

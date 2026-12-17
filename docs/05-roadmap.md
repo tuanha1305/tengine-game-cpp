@@ -36,13 +36,16 @@ Nhận xét: trên driver desktop 10k draw với dynamic offset chỉ tốn ~0.3
 
 ## 2. Phase 1 — Asset & renderer lõi (tuần 9–20)
 
-- [ ] `cooker` incremental: glTF import (**base tham chiếu GLB làm bộ test**, xem [06](06-tai-nguyen-tham-chieu.md) §8), khử trùng lặp texture/mesh theo hash, meshoptimizer (quantize, LOD), astcenc/ETC2 + pad non-pow2, KTX2, gộp material + atlas theo zone, phân loại material theo tên, source class `Reference` chặn khỏi Release, pak theo zone + manifest; `resource/` async loader + VFS + refcount + budget.
-- [ ] `renderer/`: RenderGraph, RenderWorld, frustum culling SIMD, sort key, instancing, material template + permutation manifest, clustered forward CPU, NPR + PBR-lite shader, sky, fog, tonemap+LUT subpass.
+Lát 1 (2026-12-17, desktop): **cook `008_SZ` → pak → `SceneRenderer` vẽ**. Kết quả trên RTX 3060: 1 303 renderable, cull CPU 0,25 ms, record 0,1 ms, toàn cảnh nhìn thấy = 193 draw call (instancing theo mesh+material+LOD), 729k tri; pak 24,7 MB (texture còn RGBA8 → mục tiêu ASTC ~5 MB). Chạy được cả Vulkan và GLES3 (`TE_BACKEND=gles3`).
+
+- [~] `cooker` (`tools/cooker`, xem README ở đó): [x] glTF import (cgltf; **base tham chiếu GLB làm bộ test**, xem [06](06-tai-nguyen-tham-chieu.md) §8), [x] khử trùng lặp texture theo hash pixel + mesh theo hash blob, [x] meshoptimizer (remap, vertex cache/overdraw/fetch, quantize pos i16/normal oct/uv f16 = 16 B/đỉnh, LOD 4 cấp simplify cho mesh ≥ 2k tri), [x] mip chain + downscale theo `--max-texture`/tier, [x] phân loại material theo tên + alpha texture → template (opaque/alpha_test/alpha_blend/additive/unlit), ép single-sided, [x] source class `Reference` (chặn `--release`; runtime từ chối mount khi `TE_ALLOW_REFERENCE_ASSETS=OFF`), [x] pak zstd + table + string table (`te/resource/asset_format.h`). [ ] astcenc/ETC2 + pad non-pow2, [ ] gộp material + atlas theo zone, [ ] primitive Unity mặc định, [ ] cell split/HLOD, [ ] incremental cache + song song, [ ] manifest/phụ thuộc, [ ] skeleton/skin (joints/weights đã giữ trong vertex).
+- [~] `resource/`: [x] `PakFile`/`PakWriter`, `ResourceSystem::mountPak` (pak sau ghi đè pak trước), registry `HashMap<AssetId>`, `loadBlob` đồng bộ, view `TextureView/MeshView/MaterialView/SceneView`. [ ] async loader theo job, refcount + budget/LRU, mmap, hot-reload.
+- [~] `renderer/`: [x] `SceneRenderer`: nạp scene → GPU (upload staging ngoài pass), frustum cull CPU, chọn LOD theo kích thước màn hình, sort key 64-bit (class | material | mesh | lod; blend xa→gần), gộp instance (instance buffer per-frame, 96 B/instance: world×dequant + normal matrix), 1 pass forward opaque → alpha test → unlit → blend, shader `scene.vert/frag` (half-lambert + hemisphere ambient, alpha test qua material UBO, xuất sRGB). [ ] RenderGraph, RenderWorld tách ECS, culling SIMD/job, material template manifest, clustered forward, NPR/PBR-lite đầy đủ, sky/fog, tonemap+LUT subpass.
 - [ ] `world/`: EnTT, transform hierarchy, prefab blob, camera, input mapping.
 - [ ] Terrain CDLOD + splat, nước đơn giản.
 - [ ] Debug overlay stats, debug views, RenderDoc/AGI markers.
 - [ ] `world/` Zone → Cell: load zone, cắt cell 64 m, bounds, PVS đơn giản.
-- [ ] Sample `10_scene_viewer`: load zone `008_SZ` (340k đỉnh, 75 material trước cook) → sau cook ≤ 30 material, ≤ 60 draw call tĩnh, 30 FPS máy Low; stress `047_QHL` (173k tri tĩnh).
+- [~] Sample `10_scene_viewer`: [x] desktop load zone `008_SZ` (340k đỉnh, 75 material trước cook; sau cook: 183 mesh duy nhất, 76 material, 193 draw call toàn cảnh). [ ] Android (đóng pak vào APK assets), [ ] ≤ 30 material / ≤ 60 draw call tĩnh (cần atlas + merge), [ ] 30 FPS máy Low; stress `047_QHL` (173k tri tĩnh). Ghi chú base: mesh đất `SZ`/`FXWater01` trong GLB không có material (Unity Terrain không export) nên nền trắng; `SkyCube` scale 50000 và billboard `MilkyWay/Sun/Moon` được cooker gắn cờ `Sky` để không phá bounds.
 
 ## 3. Phase 2 — Nhân vật, thế giới, UI, script (tuần 21–34)
 

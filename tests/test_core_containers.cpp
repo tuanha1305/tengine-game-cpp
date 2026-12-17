@@ -98,3 +98,58 @@ TEST_CASE("SlotMap: insert/get/erase/stale handle") {
     sm.clear();
     CHECK(Tracked::alive == 0);
 }
+
+#include <te/core/containers/hash_map.h>
+
+TEST_CASE("HashMap<u64,int>: insert/find/erase/rehash") {
+    HashMap<u64, int> m;
+    CHECK(m.empty());
+    for (u64 i = 0; i < 1000; ++i) {
+        m.insert(i * 7919u, static_cast<int>(i));
+    }
+    CHECK(m.size() == 1000);
+    for (u64 i = 0; i < 1000; ++i) {
+        const int* v = m.find(i * 7919u);
+        REQUIRE(v);
+        CHECK(*v == static_cast<int>(i));
+    }
+    CHECK(m.find(1) == nullptr);
+    m.insert(0, 42); // ghi de
+    CHECK(*m.find(0) == 42);
+    CHECK(!m.tryInsert(0, 1));
+    CHECK(m.size() == 1000);
+    for (u64 i = 0; i < 500; ++i) {
+        CHECK(m.erase(i * 7919u));
+    }
+    CHECK(!m.erase(3));
+    CHECK(m.size() == 500);
+    CHECK(m.find(0) == nullptr);
+    CHECK(*m.find(999u * 7919u) == 999);
+    // chen lai sau khi xoa (tombstone duoc tai su dung / rehash)
+    for (u64 i = 0; i < 500; ++i) {
+        m.insert(i * 7919u, -1);
+    }
+    CHECK(m.size() == 1000);
+    int sum = 0;
+    m.forEach([&](const u64&, int& v) { sum += v < 0 ? 1 : 0; });
+    CHECK(sum == 500);
+    m.getOrCreate(123456789u) = 5;
+    CHECK(*m.find(123456789u) == 5);
+    m.clear();
+    CHECK(m.empty());
+    CHECK(m.find(123456789u) == nullptr);
+}
+
+TEST_CASE("HashMap<u64,Tracked>: destructors") {
+    const int before = Tracked::alive;
+    {
+        HashMap<u64, Tracked> m;
+        for (u64 i = 0; i < 100; ++i) {
+            m.insert(i, Tracked(static_cast<int>(i)));
+        }
+        CHECK(Tracked::alive == before + 100);
+        m.erase(5);
+        CHECK(Tracked::alive == before + 99);
+    }
+    CHECK(Tracked::alive == before);
+}

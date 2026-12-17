@@ -1,0 +1,91 @@
+#pragma once
+// Kieu trung gian cua cooker (sau import, truoc serialize). Tool offline: dung std::string/std::vector cho tien.
+#include <te/core/core.h>
+#include <te/resource/asset_format.h>
+
+#include <string>
+#include <vector>
+
+namespace te::cook {
+
+struct Options {
+    std::string input;
+    std::string output = "cooked";
+    std::string platform = "android";
+    std::string tier = "all";
+    resource::SourceClass sourceClass = resource::SourceClass::Production;
+    bool release = false;
+    u32 maxTexture = 1024; // canh dai nhat sau cook
+    bool lods = true;
+    int zstdLevel = 9;
+    bool verbose = false;
+};
+
+struct ImportedImage {
+    std::string name;
+    std::vector<u8> encoded; // PNG/JPG bytes (nhung hoac doc tu uri)
+};
+
+enum class AlphaMode : u8 { Opaque, Mask, Blend };
+
+struct ImportedMaterial {
+    std::string name;
+    i32 baseColorImage = -1; // index vao images
+    float4 baseColor{1, 1, 1, 1};
+    AlphaMode alphaMode = AlphaMode::Opaque;
+    f32 alphaCutoff = 0.5f;
+    bool doubleSided = false;
+};
+
+struct ImportedPrimitive {
+    std::vector<float3> positions;
+    std::vector<float3> normals;  // rong = thieu
+    std::vector<float2> uv0;      // rong = thieu
+    std::vector<float4> colors;   // rong = thieu
+    std::vector<u8> joints;       // 4/dinh, rong = khong skin
+    std::vector<f32> weights;     // 4/dinh
+    std::vector<u32> indices;
+    i32 material = -1;
+    std::string debugName;
+};
+
+struct ImportedMesh {
+    std::string name;
+    std::vector<ImportedPrimitive> primitives;
+};
+
+struct ImportedNode {
+    std::string name;
+    float3x4 local;
+    i32 parent = -1; // index node (cha truoc con)
+    i32 mesh = -1;
+};
+
+struct ImportedScene {
+    std::string name; // stem file
+    std::vector<ImportedImage> images;
+    std::vector<ImportedMaterial> materials;
+    std::vector<ImportedMesh> meshes;
+    std::vector<ImportedNode> nodes;
+    u32 skinnedPrimitives = 0;
+};
+
+// Ket qua cook 1 asset: blob + duong dan logic.
+struct CookedAsset {
+    std::string path;
+    resource::AssetType type = resource::AssetType::Unknown;
+    Vector<u8> blob;
+};
+
+struct TextureStats {
+    u32 decoded = 0, unique = 0, downscaled = 0, nonPow2 = 0, withAlpha = 0;
+    u64 pixelBytes = 0; // RGBA8 + mip, truoc nen pak
+};
+struct MeshStats {
+    u32 primitives = 0, unique = 0, withLods = 0, generatedNormals = 0;
+    u64 trianglesLod0 = 0, verticesLod0 = 0, vertexBytes = 0, indexBytes = 0;
+};
+
+std::string hex16(u64 v);
+
+} // namespace te::cook

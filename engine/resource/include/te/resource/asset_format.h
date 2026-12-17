@@ -1,0 +1,209 @@
+#pragma once
+// Dinh dang asset runtime cua TEngine (docs/02 §4.5, docs/06 §7). POD, little-endian, doc bang memcpy/cast.
+// Moi asset bat dau bang AssetHeader. Moi offset tinh tu dau blob asset. Phien ban tang khi layout doi.
+#include <te/core/math/aabb.h>
+#include <te/core/types.h>
+
+namespace te::resource {
+
+// AssetId = fnv1a64 cua duong dan logic (chu thuong, '/' lam dau phan cach, khong phan mo rong):
+// vd "scenes/008_SZ", "textures/<hash16>", "meshes/008_SZ/<name>".
+using AssetId = u64;
+inline constexpr AssetId kInvalidAssetId = 0;
+
+constexpr u32 fourcc(char a, char b, char c, char d) noexcept {
+    return static_cast<u32>(static_cast<u8>(a)) | (static_cast<u32>(static_cast<u8>(b)) << 8) |
+           (static_cast<u32>(static_cast<u8>(c)) << 16) | (static_cast<u32>(static_cast<u8>(d)) << 24);
+}
+
+enum class AssetType : u16 { Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Count };
+TE_API const char* assetTypeName(AssetType t);
+
+// Nguon goc asset (docs/06 §0). Reference khong bao gio duoc vao build Release: cooker chan khi --release,
+// runtime Release tu choi mount pak co sourceClass == Reference.
+enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
+
+inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
+inline constexpr u16 kAssetVersion = 1;
+
+struct AssetHeader {
+    u32 magic = kAssetMagic;
+    u16 version = kAssetVersion;
+    u16 type = 0;  // AssetType
+    u32 size = 0;  // tong byte blob (ke ca header)
+    u32 flags = 0; // theo loai
+};
+static_assert(sizeof(AssetHeader) == 16);
+
+// ---------------------------------------------------------------------------
+// Texture: 2D, mip chain lien tiep theo thu tu mip 0..n-1, moi mip bat dau tai mipOffset[i] (tu dau blob).
+// format = te::rhi::Format (u8). Kich thuoc mip i = max(1, w >> i) x max(1, h >> i).
+// ---------------------------------------------------------------------------
+inline constexpr u32 kTextureMaxMips = 16;
+enum TextureFlags : u32 { TextureFlag_Srgb = 1u << 0, TextureFlag_HasAlpha = 1u << 1, TextureFlag_NonPow2 = 1u << 2 };
+
+struct TextureHeader {
+    AssetHeader header;
+    u16 width = 0, height = 0;
+    u8 mipCount = 0;
+    u8 format = 0; // rhi::Format
+    u16 pad = 0;
+    u32 dataSize = 0; // tong byte mip
+    u32 mipOffset[kTextureMaxMips] = {};
+    u32 mipSize[kTextureMaxMips] = {};
+};
+static_assert(sizeof(TextureHeader) == 16 + 8 + 4 + 128);
+
+// ---------------------------------------------------------------------------
+// Mesh: 1 primitive = 1 material slot. Vertex interleaved, stride theo flags:
+//   pos     RGBA16_SNORM  8 B  (xyz snorm trong [-1,1] -> world = posOffset + snorm * posScale; w = 0)
+//   normal  RG16_SNORM    4 B  (oct-encoded)
+//   uv0     RG16_FLOAT    4 B  (f16)
+//   color   RGBA8_UNORM   4 B  (MeshFlag_HasColor)
+//   joints  RGBA8_UINT    4 B  (MeshFlag_HasSkin)
+//   weights RGBA8_UNORM   4 B  (MeshFlag_HasSkin)
+// Index u16 (hoac u32 neu MeshFlag_Index32). LOD i dung index [lod[i].indexOffset, +indexCount) tren cung
+// vertex buffer. screenSize = ti le chieu cao bounding sphere / chieu cao man hinh toi thieu de dung LOD nay.
+// ---------------------------------------------------------------------------
+inline constexpr u32 kMeshMaxLods = 4;
+enum MeshFlags : u32 {
+    MeshFlag_HasNormal = 1u << 0,
+    MeshFlag_HasUv0 = 1u << 1,
+    MeshFlag_HasColor = 1u << 2,
+    MeshFlag_HasSkin = 1u << 3,
+    MeshFlag_Index32 = 1u << 4,
+};
+inline constexpr u32 kMeshBaseStride = 16; // pos + normal + uv0 (luon co, dien 0 neu nguon thieu)
+
+struct MeshLod {
+    u32 indexOffset = 0; // tinh bang so index (khong phai byte)
+    u32 indexCount = 0;
+    f32 screenSize = 0.0f;
+    f32 error = 0.0f; // sai so simplify (don vi mesh) de debug
+};
+
+struct MeshHeader {
+    AssetHeader header; // flags = MeshFlags
+    float3 posOffset;
+    f32 pad0 = 0;
+    float3 posScale;
+    f32 pad1 = 0;
+    AABB bounds; // local, chua dequant (= posOffset ± posScale)
+    u32 vertexCount = 0;
+    u32 indexCount = 0; // tong moi LOD
+    u16 vertexStride = 0;
+    u8 lodCount = 0;
+    u8 pad2 = 0;
+    u32 vertexDataOffset = 0;
+    u32 indexDataOffset = 0;
+    MeshLod lods[kMeshMaxLods];
+};
+
+constexpr u32 meshVertexStride(u32 flags) noexcept {
+    u32 s = kMeshBaseStride;
+    if (flags & MeshFlag_HasColor) s += 4;
+    if (flags & MeshFlag_HasSkin) s += 8;
+    return s;
+}
+
+// ---------------------------------------------------------------------------
+// Material: template (lop shader) + tham so + texture. Phan loai theo ten o cooker (docs/06 §6.5).
+// ---------------------------------------------------------------------------
+enum class MaterialTemplate : u8 {
+    Opaque = 0,    // lit, single-sided
+    AlphaTest = 1, // lit, discard < cutoff (la, luoi, hang rao)
+    AlphaBlend = 2, // unlit/lit, src-alpha blend, ve sau opaque, sort xa->gan
+    Additive = 3,  // fx: one + one, khong ghi depth
+    Unlit = 4,     // sky, emissive
+    Count
+};
+TE_API const char* materialTemplateName(MaterialTemplate t);
+
+enum MaterialFlags : u32 { MaterialFlag_DoubleSided = 1u << 0, MaterialFlag_NoDepthWrite = 1u << 1 };
+
+struct MaterialHeader {
+    AssetHeader header; // flags = MaterialFlags
+    AssetId baseColorTexture = kInvalidAssetId;
+    float4 baseColor{1, 1, 1, 1};
+    f32 alphaCutoff = 0.5f;
+    u8 templateId = 0; // MaterialTemplate
+    u8 pad[3] = {};
+    char name[64] = {}; // debug (NUL-terminated, cat ngan)
+};
+
+// ---------------------------------------------------------------------------
+// Scene (zone): node phan cap + renderable. Node sap xep cha truoc con (parent < index) de tinh world 1 luot.
+// ---------------------------------------------------------------------------
+inline constexpr u32 kSceneNoParent = 0xFFFFFFFFu;
+
+struct SceneNode {
+    float3x4 local;          // transform cuc bo theo cha (hang)
+    u32 parent = kSceneNoParent;
+    u32 nameOffset = 0;      // vao string table (NUL-terminated)
+    u32 pad[2] = {};
+};
+static_assert(sizeof(SceneNode) == 64);
+
+enum SceneRenderableFlags : u32 {
+    SceneRenderableFlag_Sky = 1u << 0, // sky/billboard troi hoac object khong lo: khong tinh vao bounds canh
+};
+
+struct SceneRenderable {
+    u32 node = 0;
+    u32 flags = 0; // SceneRenderableFlags
+    AssetId mesh = kInvalidAssetId;
+    AssetId material = kInvalidAssetId;
+    AABB worldBounds; // da nhan world transform (tinh o cooker)
+};
+
+struct SceneHeader {
+    AssetHeader header;
+    AABB bounds; // toan canh (world), khong tinh renderable co SceneRenderableFlag_Sky
+    u32 nodeCount = 0;
+    u32 renderableCount = 0;
+    u32 nodesOffset = 0;
+    u32 renderablesOffset = 0;
+    u32 stringsOffset = 0;
+    u32 stringsSize = 0;
+    u32 triangleCount = 0; // LOD0, de thong ke
+    u32 pad = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Pak: container nhieu asset, moi entry nen zstd rieng (hoac khong nen). Table + string table o cuoi file.
+// ---------------------------------------------------------------------------
+inline constexpr u32 kPakMagic = fourcc('T', 'P', 'A', 'K');
+inline constexpr u16 kPakVersion = 1;
+enum class PakCompression : u8 { None = 0, Zstd = 1 };
+
+struct PakHeader {
+    u32 magic = kPakMagic;
+    u16 version = kPakVersion;
+    u8 sourceClass = 0; // SourceClass
+    u8 pad = 0;
+    u32 entryCount = 0;
+    u32 stringsSize = 0;
+    u64 tableOffset = 0;   // mang PakEntry[entryCount]
+    u64 stringsOffset = 0; // string table (duong dan logic, debug)
+    u64 contentHash = 0;   // hash toan bo table (de so sanh phien ban)
+};
+static_assert(sizeof(PakHeader) == 40);
+
+struct PakEntry {
+    AssetId id = kInvalidAssetId;
+    u64 offset = 0; // byte tu dau file
+    u32 compressedSize = 0;
+    u32 rawSize = 0;
+    u16 type = 0; // AssetType
+    u8 compression = 0; // PakCompression
+    u8 pad = 0;
+    u32 pathOffset = 0; // vao string table
+    u64 contentHash = 0; // fnv1a64 du lieu raw
+};
+static_assert(sizeof(PakEntry) == 40);
+
+// Hash duong dan logic -> AssetId. Chuan hoa: chu thuong, '\\' -> '/'.
+TE_API AssetId makeAssetId(const char* logicalPath);
+TE_API AssetId makeAssetId(const char* logicalPath, usize len);
+
+} // namespace te::resource

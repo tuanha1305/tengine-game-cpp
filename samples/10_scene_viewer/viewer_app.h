@@ -1,0 +1,37 @@
+#pragma once
+// Sample 10: xem scene da cook (pak) bang SceneRenderer. Camera orbit quanh tam canh, tu xoay; phim/chuot dieu khien.
+#include <te/core/core.h>
+#include <te/renderer/scene_renderer.h>
+#include <te/resource/resource.h>
+#include <te/rhi/rhi.h>
+
+struct ViewerInput {
+    te::f32 orbitDx = 0, orbitDy = 0; // radian
+    te::f32 zoom = 0;                 // >0 lai gan
+    te::f32 panForward = 0, panRight = 0; // don vi the gioi
+    bool toggleAutoRotate = false;
+};
+
+class ViewerApp {
+public:
+    bool init(te::rhi::Device* dev, const char* pakPath, const char* sceneName);
+    void shutdown();
+    // Host da goi beginFrame() truoc va endFrame() sau.
+    void render(te::u32 width, te::u32 height, te::f32 dt, te::f32 timeSec, const ViewerInput& in);
+    bool saveScreenshotPpm(const char* path);
+    const te::renderer::SceneRenderStats& stats() const { return m_renderer.stats(); }
+    void logStats() const;
+
+private:
+    void ensureDepth(te::u32 w, te::u32 h);
+
+    te::rhi::Device* m_dev = nullptr;
+    te::resource::ResourceSystem m_res;
+    te::renderer::SceneRenderer m_renderer;
+    te::rhi::TextureHandle m_depth;
+    te::u32 m_depthW = 0, m_depthH = 0;
+    // camera orbit
+    te::float3 m_target;
+    te::f32 m_yaw = 0.6f, m_pitch = 0.45f, m_distance = 50.0f, m_near = 0.5f;
+    bool m_autoRotate = true;
+};

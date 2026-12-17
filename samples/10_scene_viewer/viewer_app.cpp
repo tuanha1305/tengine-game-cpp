@@ -1,0 +1,147 @@
+#include "viewer_app.h"
+
+#include <te/platform/platform.h>
+
+#include <cstdio>
+#include <cstring>
+
+using namespace te;
+using namespace te::rhi;
+
+bool ViewerApp::init(Device* dev, const char* pakPath, const char* sceneName) {
+    m_dev = dev;
+    resource::ResourceConfig rc;
+    rc.allowReferenceAssets = true; // sample dev; build ship tat qua TE_ALLOW_REFERENCE_ASSETS=OFF
+    if (!m_res.init(rc)) {
+        return false;
+    }
+    if (m_res.mountPak(pakPath) < 0) {
+        return false;
+    }
+    renderer::SceneRendererConfig cfg;
+    cfg.framesInFlight = 3;
+    cfg.maxInstancesPerFrame = 16384;
+    if (!m_renderer.init(dev, &m_res, cfg)) {
+        return false;
+    }
+    char path[256];
+    std::snprintf(path, sizeof(path), "scenes/%s", sceneName);
+    if (!m_renderer.loadScene(resource::makeAssetId(path))) {
+        TE_LOG_ERROR("sample", "Khong nap duoc scene '%s'", path);
+        return false;
+    }
+    const AABB& b = m_renderer.sceneBounds();
+    m_target = b.center();
+    const f32 radius = length(b.extents());
+    m_distance = radius * 0.9f;
+    m_near = max(0.1f, radius * 0.002f);
+    TE_LOG_INFO("sample", "scene bounds (%.1f %.1f %.1f)-(%.1f %.1f %.1f), radius %.1f",
+                static_cast<double>(b.min.x), static_cast<double>(b.min.y), static_cast<double>(b.min.z),
+                static_cast<double>(b.max.x), static_cast<double>(b.max.y), static_cast<double>(b.max.z),
+                static_cast<double>(radius));
+    return true;
+}
+
+void ViewerApp::shutdown() {
+    if (!m_dev) {
+        return;
+    }
+    m_dev->waitIdle();
+    m_renderer.shutdown();
+    if (m_depth.isValid()) {
+        m_dev->destroyTexture(m_depth);
+    }
+    m_res.shutdown();
+    m_dev = nullptr;
+}
+
+void ViewerApp::ensureDepth(u32 w, u32 h) {
+    if (m_depth.isValid() && m_depthW == w && m_depthH == h) {
+        return;
+    }
+    if (m_depth.isValid()) {
+        m_dev->destroyTexture(m_depth);
+    }
+    TextureDesc dd;
+    dd.format = Format::D32_FLOAT;
+    dd.width = w;
+    dd.height = h;
+    dd.usage = TextureUsage::DepthStencil | TextureUsage::Transient;
+    dd.debugName = "depth";
+    m_depth = m_dev->createTexture(dd);
+    m_depthW = w;
+    m_depthH = h;
+}
+
+void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerInput& in) {
+    u32 sw = 0, sh = 0;
+    m_dev->swapchainSize(sw, sh);
+    ensureDepth(sw ? sw : width, sh ? sh : height);
+
+    if (in.toggleAutoRotate) {
+        m_autoRotate = !m_autoRotate;
+    }
+    if (m_autoRotate) {
+        m_yaw += dt * 0.15f;
+    }
+    m_yaw += in.orbitDx;
+    m_pitch = clamp(m_pitch + in.orbitDy, -1.4f, 1.4f);
+    m_distance = clamp(m_distance * (1.0f - in.zoom * 0.1f), m_near * 4.0f, 100000.0f);
+    const float3 forward = normalize(float3(-te::cos(m_pitch) * te::sin(m_yaw), 0.0f, -te::cos(m_pitch) * te::cos(m_yaw)));
+    const float3 right = normalize(cross(forward, float3(0, 1, 0)));
+    m_target += forward * (in.panForward * m_distance * 0.02f) + right * (in.panRight * m_distance * 0.02f);
+
+    const float3 eye = m_target + float3(te::cos(m_pitch) * te::sin(m_yaw), te::sin(m_pitch),
+                                         te::cos(m_pitch) * te::cos(m_yaw)) * m_distance;
+    renderer::SceneCamera cam;
+    cam.view = float4x4::lookAt(eye, m_target, float3(0, 1, 0));
+    const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height ? height : 1u);
+    const f32 fovY = radians(55.0f);
+    cam.proj = float4x4::perspectiveReverseZInfinite(fovY, aspect, m_near);
+    cam.position = eye;
+    cam.tanHalfFovY = te::tan(fovY * 0.5f);
+
+    renderer::SceneRenderTarget rt;
+    rt.color = m_dev->swapchainTexture();
+    rt.depth = m_depth;
+    rt.width = width;
+    rt.height = height;
+    rt.preRotation = surfaceRotationMatrix(m_dev->surfaceTransform());
+    m_renderer.render(rt, cam, m_renderer.defaultLighting(), timeSec);
+}
+
+void ViewerApp::logStats() const {
+    const renderer::SceneRenderStats& s = m_renderer.stats();
+    const DeviceStats& d = m_dev->stats();
+    TE_LOG_INFO("sample",
+                "visible %u/%u | draw %u | instance %u | tri %llu | lod %u/%u/%u/%u | cull %.2f ms record %.2f ms | "
+                "GPU vb %.1f ib %.1f tex %.1f MB | pipelines %u | dev buf %.1f tex %.1f MB",
+                s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
+                s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
+                static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
+                static_cast<double>(s.gpuTextureBytes) / 1e6, s.pipelines, static_cast<double>(d.bufferBytes) / 1e6,
+                static_cast<double>(d.textureBytes) / 1e6);
+}
+
+bool ViewerApp::saveScreenshotPpm(const char* path) {
+    Vector<u8> rgba(systemAllocator(), MemTag::Game);
+    u32 w = 0, h = 0;
+    if (!m_dev->readbackSwapchain(rgba, w, h)) {
+        TE_LOG_ERROR("sample", "readbackSwapchain that bai");
+        return false;
+    }
+    char header[64];
+    const int hl = std::snprintf(header, sizeof(header), "P6\n%u %u\n255\n", w, h);
+    Vector<u8> file(systemAllocator(), MemTag::Game);
+    file.resize(static_cast<usize>(hl) + static_cast<usize>(w) * h * 3);
+    std::memcpy(file.data(), header, static_cast<usize>(hl));
+    u8* dst = file.data() + hl;
+    for (usize i = 0; i < static_cast<usize>(w) * h; ++i) {
+        dst[i * 3 + 0] = rgba[i * 4 + 0];
+        dst[i * 3 + 1] = rgba[i * 4 + 1];
+        dst[i * 3 + 2] = rgba[i * 4 + 2];
+    }
+    const bool ok = platform::writeFile(path, Span<const u8>(file.data(), file.size()));
+    TE_LOG_INFO("sample", "screenshot %ux%u -> %s (%s)", w, h, path, ok ? "ok" : "LOI");
+    return ok;
+}

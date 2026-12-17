@@ -7,6 +7,7 @@ add_executable(te_tests
   test_core_misc.cpp
   test_rhi_null.cpp
   test_rhi_golden.cpp
+  test_resource_pak.cpp
   test_runtime_engine.cpp
 )
 te_add_spirv_shaders(te_tests SHADERS ${CMAKE_SOURCE_DIR}/shaders/test_solid.vert ${CMAKE_SOURCE_DIR}/shaders/test_solid.frag)

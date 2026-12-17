@@ -15,6 +15,7 @@ option(TE_ENABLE_ASSERTS  "Enable TE_ASSERT in all configs"            ON)
 option(TE_ENABLE_PROFILER "Enable Tracy profiler hooks"                OFF)
 option(TE_ENABLE_HOTRELOAD "Enable asset/shader hot-reload (desktop)"  ON)
 option(TE_WARNINGS_AS_ERRORS "Treat warnings as errors"                ON)
+option(TE_ALLOW_REFERENCE_ASSETS "Cho phep runtime mount pak asset Reference (docs/06 §0). Build Store/ship: OFF" ON)
 option(TE_ANDROID_GAMEACTIVITY "Android: host GameActivity (prefab, chi khi build qua Gradle)" OFF)
 option(TE_ANDROID_SWAPPY "Android: frame pacing Swappy trong backend Vulkan (prefab games-frame-pacing)" OFF)
 
@@ -69,6 +70,11 @@ include(TeShaders)
 # ---------------------------------------------------------------------------
 # Engine modules (phu thuoc chi di xuong; xem docs/02-kien-truc-engine.md §2)
 # ---------------------------------------------------------------------------
+if(TE_BUILD_SHADERS AND TE_HOST_DESKTOP)
+  # te_spv2msl/te_spv2glsl: can cho te_add_spirv_shaders cua module engine (renderer) va sample.
+  add_subdirectory(tools/shaderc)
+endif()
+
 add_subdirectory(engine/core)
 add_subdirectory(engine/platform)
 add_subdirectory(engine/rhi)
@@ -87,9 +93,6 @@ add_subdirectory(framework)
 
 if(TE_BUILD_TOOLS AND TE_HOST_DESKTOP)
   add_subdirectory(tools)
-endif()
-if(TE_BUILD_SHADERS AND TE_HOST_DESKTOP)
-  add_subdirectory(tools/shaderc) # te_spv2msl: can cho te_add_spirv_shaders (khong phu thuoc TE_BUILD_TOOLS)
 endif()
 if(TE_BUILD_SAMPLES)
   add_subdirectory(samples)

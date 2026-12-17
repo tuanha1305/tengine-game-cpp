@@ -46,13 +46,25 @@ Vulkan lưu `te_pipeline_cache.bin` cạnh file chạy.
 Android: `ANDROID_NDK_HOME=... cmake --preset android-arm64` (chỉ thư viện). APK sample: xem [platforms/android](platforms/android/README.md).
 iOS (trên macOS): `cmake --preset ios-arm64`.
 
+### Cook asset & xem cảnh (Phase 1)
+
+```bash
+# glTF/GLB -> pak (texture mip, mesh quantize + LOD, material theo tên, zstd). Asset tham chiếu: --source-class reference
+build/windows-gcc-debug/tools/cooker/te_cooker --input <file.glb|thu muc> --output cooked --source-class reference
+build/windows-gcc-debug/samples/10_scene_viewer/sample_10_scene_viewer --pak cooked/<ten>.pak --scene <ten>
+```
+
+Định dạng asset runtime: `engine/resource/include/te/resource/asset_format.h`; pipeline cooker: [tools/cooker](tools/cooker/README.md).
+`cooked/` và `*.pak` nằm trong `.gitignore`; pak có `sourceClass = Reference` bị runtime từ chối khi build với
+`-DTE_ALLOW_REFERENCE_ASSETS=OFF` (build ship) và cooker từ chối `--release`.
+
 ## Cấu trúc
 
 ```
 engine/   core platform rhi resource renderer world animation physics vfx audio ui script net runtime
 framework/  MMO client stack (IGame)        tools/   cooker shaderc reflect unity_extract
-samples/    00_headless 01_triangle 02_textured_mesh 03_rhi_stress common/   tests/   doctest (+ golden GPU)
-shaders/    GLSL (Phase 0) + compiled/ (.spv.h + .msl.h)   platforms/ android ios desktop
+samples/    00_headless 01_triangle 02_textured_mesh 03_rhi_stress 10_scene_viewer common/   tests/   doctest (+ golden GPU)
+shaders/    GLSL (Phase 0) + compiled/ (.spv.h + .msl.h + .glsl.h)   platforms/ android ios desktop
 ```
 
 Quy tắc phụ thuộc giữa module: chỉ đi xuống (xem `docs/02-kien-truc-engine.md` §2); `te_add_module()` trong

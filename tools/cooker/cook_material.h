@@ -1,0 +1,21 @@
+#pragma once
+#include "cook_types.h"
+
+namespace te::cook {
+
+struct MaterialClass {
+    resource::MaterialTemplate tmpl = resource::MaterialTemplate::Opaque;
+    bool doubleSided = false;
+    bool depthWrite = true;
+    const char* reason = "";
+};
+
+// Phan loai theo quy uoc ten (docs/06 §5, §6.5) + thong tin alpha cua texture.
+// textureHasAlpha/alphaCoverage: tu DecodedImage (coverage = ti le pixel alpha >= 128), -1 neu khong co texture.
+MaterialClass classifyMaterial(const ImportedMaterial& m, bool textureHasAlpha, f32 alphaCoverage);
+
+// Serialize MaterialHeader.
+void buildMaterialBlob(const ImportedMaterial& m, const MaterialClass& cls, resource::AssetId baseColorTexture,
+                       Vector<u8>& outBlob);
+
+} // namespace te::cook

@@ -1,58 +1,74 @@
-// te_cooker: asset pipeline offline (docs/02 §4.14, docs/06 §7). Skeleton CLI.
-#include <te/core/core.h>
-#include <te/platform/platform.h>
+// te_cooker: asset pipeline offline (docs/02 §4.14, docs/06 §7).
+// Phase 1 lat 1: glTF -> texture (RGBA8 + mip, dedupe) / mesh (meshoptimizer, quantize, LOD) / material (phan loai
+// theo ten) / scene -> pak zstd. Chua: ASTC/ETC2, atlas/merge material, cell split, incremental cache.
+#include "cook_scene.h"
+#include "import_gltf.h"
 
+#include <te/platform/platform.h>
+#include <te/resource/pak.h>
+
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+using namespace te;
+using namespace te::cook;
 
 namespace {
 
-enum class SourceClass : te::u8 { Production, Licensed, Reference };
-
-struct CookOptions {
-    const char* input = nullptr;
-    const char* output = "cooked";
-    const char* platform = "android";
-    const char* tier = "all";
-    SourceClass sourceClass = SourceClass::Production;
-    bool release = false;
-};
-
 void usage() {
-    std::puts("te_cooker - TEngine asset cooker (skeleton)\n"
-              "Usage: te_cooker --input <dir|file> [--output <dir>] [--platform android|ios|desktop]\n"
-              "                 [--tier low|mid|high|all] [--source-class production|licensed|reference]\n"
-              "                 [--release]\n"
-              "Steps (Phase 1): import glTF -> dedupe -> quantize/LOD -> ASTC/ETC2 -> atlas -> pak.");
+    std::puts("te_cooker - TEngine asset cooker\n"
+              "Usage: te_cooker --input <file.glb|dir> [--output <dir>] [--name <pak>] [--platform android|ios|desktop]\n"
+              "                 [--tier low|mid|high|all] [--source-class production|licensed|reference] [--release]\n"
+              "                 [--max-texture N] [--no-lod] [--zstd N] [--verbose]\n"
+              "Moi file .glb/.gltf trong input -> 1 scene asset; tat ca vao 1 pak <output>/<name>.pak\n"
+              "(mac dinh name = ten file hoac ten thu muc).");
 }
 
-bool parse(int argc, char** argv, CookOptions& o) {
+bool parse(int argc, char** argv, Options& o, std::string& pakName) {
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
-        auto next = [&](const char*& dst) {
+        auto next = [&](std::string& dst) {
             if (i + 1 >= argc) {
                 return false;
             }
             dst = argv[++i];
             return true;
         };
+        std::string v;
         if (!std::strcmp(a, "--input")) {
             if (!next(o.input)) return false;
         } else if (!std::strcmp(a, "--output")) {
             if (!next(o.output)) return false;
+        } else if (!std::strcmp(a, "--name")) {
+            if (!next(pakName)) return false;
         } else if (!std::strcmp(a, "--platform")) {
             if (!next(o.platform)) return false;
         } else if (!std::strcmp(a, "--tier")) {
             if (!next(o.tier)) return false;
         } else if (!std::strcmp(a, "--source-class")) {
-            const char* v = nullptr;
             if (!next(v)) return false;
-            if (!std::strcmp(v, "production")) o.sourceClass = SourceClass::Production;
-            else if (!std::strcmp(v, "licensed")) o.sourceClass = SourceClass::Licensed;
-            else if (!std::strcmp(v, "reference")) o.sourceClass = SourceClass::Reference;
+            if (v == "production") o.sourceClass = resource::SourceClass::Production;
+            else if (v == "licensed") o.sourceClass = resource::SourceClass::Licensed;
+            else if (v == "reference") o.sourceClass = resource::SourceClass::Reference;
             else return false;
         } else if (!std::strcmp(a, "--release")) {
             o.release = true;
+        } else if (!std::strcmp(a, "--max-texture")) {
+            if (!next(v)) return false;
+            o.maxTexture = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
+        } else if (!std::strcmp(a, "--no-lod")) {
+            o.lods = false;
+        } else if (!std::strcmp(a, "--zstd")) {
+            if (!next(v)) return false;
+            o.zstdLevel = std::atoi(v.c_str());
+        } else if (!std::strcmp(a, "--verbose")) {
+            o.verbose = true;
         } else if (!std::strcmp(a, "--help") || !std::strcmp(a, "-h")) {
             return false;
         } else {
@@ -60,28 +76,115 @@ bool parse(int argc, char** argv, CookOptions& o) {
             return false;
         }
     }
-    return o.input != nullptr;
+    if (o.tier == "low" && o.maxTexture > 512) {
+        o.maxTexture = 512;
+    }
+    return !o.input.empty();
+}
+
+bool isGltf(const std::filesystem::path& p) {
+    std::string e = p.extension().string();
+    for (char& c : e) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return e == ".glb" || e == ".gltf";
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    CookOptions opt;
-    if (!parse(argc, argv, opt)) {
+    setLogLevel(LogLevel::Info);
+    Options opt;
+    std::string pakName;
+    if (!parse(argc, argv, opt, pakName)) {
         usage();
         return 2;
     }
     // Ranh gioi phap ly (docs/06 §0): asset Reference khong bao gio vao build Release.
-    if (opt.release && opt.sourceClass == SourceClass::Reference) {
+    if (opt.release && opt.sourceClass == resource::SourceClass::Reference) {
         TE_LOG_ERROR("cooker", "Tu choi: --source-class reference khong duoc cook voi --release");
         return 3;
     }
-    if (!te::platform::fileExists(opt.input)) {
-        // Thu muc cung tra ve false voi fopen tren vai he dieu hanh; Phase 1 dung filesystem that.
-        TE_LOG_WARN("cooker", "Khong mo duoc input '%s' (thu muc?) - pipeline Phase 1 se duyet thu muc", opt.input);
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path in = fs::path(opt.input);
+    std::vector<fs::path> files;
+    if (fs::is_directory(in, ec)) {
+        for (const fs::directory_entry& e : fs::directory_iterator(in, ec)) {
+            if (e.is_regular_file() && isGltf(e.path())) {
+                files.push_back(e.path());
+            }
+        }
+        std::sort(files.begin(), files.end());
+        if (pakName.empty()) {
+            pakName = in.filename().string();
+        }
+    } else if (fs::is_regular_file(in, ec)) {
+        files.push_back(in);
+        if (pakName.empty()) {
+            pakName = in.stem().string();
+        }
+    } else {
+        TE_LOG_ERROR("cooker", "Khong mo duoc input '%s'", opt.input.c_str());
+        return 1;
     }
-    TE_LOG_INFO("cooker", "input=%s output=%s platform=%s tier=%s sourceClass=%d release=%d", opt.input, opt.output,
-                opt.platform, opt.tier, static_cast<int>(opt.sourceClass), opt.release);
-    TE_LOG_INFO("cooker", "Chua implement pipeline (Phase 1). Xem docs/06 §7 cho danh sach buoc.");
+    if (files.empty()) {
+        TE_LOG_ERROR("cooker", "Khong co file .glb/.gltf trong '%s'", opt.input.c_str());
+        return 1;
+    }
+    fs::create_directories(opt.output, ec);
+    TE_LOG_INFO("cooker", "%zu file, output=%s/%s.pak platform=%s tier=%s maxTex=%u lod=%d sourceClass=%d zstd=%d",
+                files.size(), opt.output.c_str(), pakName.c_str(), opt.platform.c_str(), opt.tier.c_str(),
+                opt.maxTexture, opt.lods ? 1 : 0, static_cast<int>(opt.sourceClass), opt.zstdLevel);
+
+    Stopwatch total;
+    resource::PakWriter pak;
+    pak.setSourceClass(opt.sourceClass);
+    pak.setCompression(resource::PakCompression::Zstd, opt.zstdLevel);
+    SceneCooker cooker(opt);
+    CookReport rep;
+    for (const fs::path& f : files) {
+        const std::string fstr = f.string();
+        Stopwatch sw;
+        ImportedScene scene;
+        if (!importGltf(fstr.c_str(), scene)) {
+            return 1;
+        }
+        TE_LOG_INFO("cooker", "import '%s': %zu node, %zu mesh, %zu material, %zu image, %u skinned prim (%.0f ms)",
+                    fstr.c_str(), scene.nodes.size(), scene.meshes.size(), scene.materials.size(),
+                    scene.images.size(), scene.skinnedPrimitives, sw.elapsedMs());
+        if (scene.skinnedPrimitives) {
+            TE_LOG_WARN("cooker", "  skin: joints/weights duoc giu, skeleton/inverse bind chua cook (Phase 2)");
+        }
+        if (!cooker.cook(scene, pak, rep)) {
+            return 1;
+        }
+    }
+    const std::string outPath = opt.output + "/" + pakName + ".pak";
+    Stopwatch swPak;
+    if (!pak.writeFile(outPath.c_str())) {
+        return 1;
+    }
+    Vector<u8> written;
+    platform::readFile(outPath.c_str(), written);
+    rep.pakBytes = written.size();
+    rep.rawBytes = pak.rawBytes();
+    TE_LOG_INFO("cooker", "pak '%s': %u asset, raw %.1f MB -> %.1f MB (zstd %d, %.0f ms)", outPath.c_str(),
+                pak.count(), static_cast<double>(rep.rawBytes) / 1e6, static_cast<double>(rep.pakBytes) / 1e6,
+                opt.zstdLevel, swPak.elapsedMs());
+    TE_LOG_INFO("cooker", "texture: %u decode, %u unique, %u downscale, %u non-pow2, %u alpha, %.1f MB RGBA8+mip",
+                rep.tex.decoded, rep.tex.unique, rep.tex.downscaled, rep.tex.nonPow2, rep.tex.withAlpha,
+                static_cast<double>(rep.tex.pixelBytes) / 1e6);
+    TE_LOG_INFO("cooker", "mesh: %u primitive, %u unique, %u co LOD, %u sinh normal, %llu tri / %llu dinh (LOD0), "
+                "vb %.1f MB ib %.1f MB",
+                rep.mesh.primitives, rep.mesh.unique, rep.mesh.withLods, rep.mesh.generatedNormals,
+                static_cast<unsigned long long>(rep.mesh.trianglesLod0),
+                static_cast<unsigned long long>(rep.mesh.verticesLod0),
+                static_cast<double>(rep.mesh.vertexBytes) / 1e6, static_cast<double>(rep.mesh.indexBytes) / 1e6);
+    TE_LOG_INFO("cooker", "material: %u (opaque %u, alpha_test %u, alpha_blend %u, additive %u, unlit %u); scene: %u "
+                "node, %u renderable",
+                rep.materials, rep.materialsByTemplate[0], rep.materialsByTemplate[1], rep.materialsByTemplate[2],
+                rep.materialsByTemplate[3], rep.materialsByTemplate[4], rep.nodes, rep.renderables);
+    TE_LOG_INFO("cooker", "xong: %.1f s", total.elapsedMs() / 1000.0);
     return 0;
 }

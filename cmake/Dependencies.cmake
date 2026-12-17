@@ -79,6 +79,55 @@ if(TE_BUILD_SHADERS AND TE_HOST_DESKTOP)
 endif()
 
 # ---------------------------------------------------------------------------
+# Runtime: zstd (giai nen pak). Static, khong program/test, khong legacy.
+# ---------------------------------------------------------------------------
+CPMAddPackage(
+  NAME zstd
+  GITHUB_REPOSITORY facebook/zstd
+  GIT_TAG v1.5.6
+  SOURCE_SUBDIR build/cmake
+  SYSTEM YES
+  OPTIONS
+    "ZSTD_BUILD_PROGRAMS OFF" "ZSTD_BUILD_SHARED OFF" "ZSTD_BUILD_STATIC ON" "ZSTD_BUILD_TESTS OFF"
+    "ZSTD_LEGACY_SUPPORT OFF" "ZSTD_MULTITHREAD_SUPPORT OFF" "ZSTD_BUILD_CONTRIB OFF"
+    "CMAKE_POLICY_VERSION_MINIMUM 3.10")
+if(TARGET libzstd_static)
+  # Header nam o lib/ cua source; target static khong export include dir khi dung ngoai install.
+  target_include_directories(libzstd_static SYSTEM INTERFACE "$<BUILD_INTERFACE:${zstd_SOURCE_DIR}/lib>")
+  set_target_properties(libzstd_static PROPERTIES FOLDER "third_party")
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool offline (cooker): cgltf (header-only), stb_image (header-only), meshoptimizer.
+# ---------------------------------------------------------------------------
+if(TE_BUILD_TOOLS AND TE_HOST_DESKTOP)
+  CPMAddPackage(
+    NAME cgltf
+    GITHUB_REPOSITORY jkuhlmann/cgltf
+    GIT_TAG v1.14
+    DOWNLOAD_ONLY YES)
+  CPMAddPackage(
+    NAME stb
+    GITHUB_REPOSITORY nothings/stb
+    GIT_TAG 5c205738c191bcb0abc65c4febfa9bd25ff35234
+    DOWNLOAD_ONLY YES)
+  CPMAddPackage(
+    NAME meshoptimizer
+    GITHUB_REPOSITORY zeux/meshoptimizer
+    GIT_TAG v0.22
+    SYSTEM YES
+    OPTIONS "MESHOPT_BUILD_DEMO OFF" "MESHOPT_BUILD_GLTFPACK OFF" "MESHOPT_BUILD_SHARED_LIBS OFF"
+            "MESHOPT_INSTALL OFF")
+  add_library(te_cgltf INTERFACE)
+  target_include_directories(te_cgltf SYSTEM INTERFACE "${cgltf_SOURCE_DIR}")
+  add_library(te_stb INTERFACE)
+  target_include_directories(te_stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
+  if(TARGET meshoptimizer)
+    set_target_properties(meshoptimizer PROPERTIES FOLDER "third_party")
+  endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # Test & profiler
 # ---------------------------------------------------------------------------
 if(TE_BUILD_TESTS AND TE_HOST_DESKTOP)

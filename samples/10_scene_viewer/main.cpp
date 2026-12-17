@@ -1,0 +1,111 @@
+// Sample 10 (host desktop): xem scene da cook. te_cooker --input <glb> --output cooked --source-class reference
+// roi: sample_10_scene_viewer --pak cooked/008_SZ.pak --scene 008_SZ
+// Phim: chuot trai keo = xoay, lan chuot = zoom, W/S = tien/lui, A/D = trai/phai, Space = bat/tat tu xoay.
+#include "sample_util.h"
+#include "viewer_app.h"
+
+#include <te/platform/platform.h>
+#include <te/platform/window.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+using namespace te;
+using namespace te::rhi;
+
+int main(int argc, char** argv) {
+    setLogLevel(LogLevel::Info);
+    u64 maxFrames = 0;
+    const char* screenshotPath = nullptr;
+    const char* pakPath = "cooked/008_SZ.pak";
+    const char* sceneName = "008_SZ";
+    bool vsync = true;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
+            screenshotPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--pak") == 0 && i + 1 < argc) {
+            pakPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) {
+            sceneName = argv[++i];
+        } else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
+            maxFrames = static_cast<u64>(std::strtoull(argv[++i], nullptr, 10));
+        } else if (std::strcmp(argv[i], "--no-vsync") == 0) {
+            vsync = false;
+        } else {
+            maxFrames = static_cast<u64>(std::strtoull(argv[i], nullptr, 10));
+        }
+    }
+
+    sample::DesktopHost host;
+    if (!host.init("TEngine - 10_scene_viewer", vsync, true)) {
+        return 1;
+    }
+    platform::Window& window = host.window;
+    Device* dev = host.dev;
+
+    ViewerApp app;
+    if (!app.init(dev, pakPath, sceneName)) {
+        host.shutdown();
+        return 1;
+    }
+
+    FrameClock clock;
+    clock.start();
+    Stopwatch titleSw;
+    u32 framesSinceTitle = 0;
+    f64 lastT = 0.0;
+    while (window.pollEvents()) {
+        clock.tick();
+        const f32 dt = static_cast<f32>(clock.elapsed - lastT);
+        lastT = clock.elapsed;
+        if (window.input().resized) {
+            dev->resize(window.pixelWidth(), window.pixelHeight());
+        }
+        if (window.input().minimized || !dev->beginFrame()) {
+            platform::sleepMs(10);
+            continue;
+        }
+        const platform::InputState& in = window.input();
+        ViewerInput vi;
+        if (in.mouseDown[0]) {
+            vi.orbitDx = -in.mouseDx * 0.005f;
+            vi.orbitDy = in.mouseDy * 0.005f;
+        }
+        vi.zoom = in.wheel;
+        auto key = [&](platform::KeyCode k) { return in.keyDown[static_cast<usize>(k)]; };
+        auto pressed = [&](platform::KeyCode k) { return in.keyPressed[static_cast<usize>(k)]; };
+        vi.panForward = (key(platform::KeyCode::W) ? 1.0f : 0.0f) - (key(platform::KeyCode::S) ? 1.0f : 0.0f);
+        vi.panRight = (key(platform::KeyCode::D) ? 1.0f : 0.0f) - (key(platform::KeyCode::A) ? 1.0f : 0.0f);
+        if (key(platform::KeyCode::Q)) vi.zoom -= 0.3f;
+        if (key(platform::KeyCode::E)) vi.zoom += 0.3f;
+        vi.toggleAutoRotate = pressed(platform::KeyCode::Space);
+        app.render(window.pixelWidth(), window.pixelHeight(), dt, static_cast<f32>(clock.elapsed), vi);
+        if (screenshotPath && clock.frameIndex == 60) {
+            app.saveScreenshotPpm(screenshotPath);
+        }
+        dev->endFrame();
+
+        ++framesSinceTitle;
+        if (titleSw.elapsedMs() > 500.0) {
+            const renderer::SceneRenderStats& s = app.stats();
+            char title[200];
+            std::snprintf(title, sizeof(title), "TEngine 10_scene_viewer | %.1f fps | %u/%u visible | %u draw | %llu tri | %s",
+                          static_cast<double>(framesSinceTitle) / (titleSw.elapsedMs() / 1000.0), s.visible,
+                          s.renderables, s.drawCalls, static_cast<unsigned long long>(s.triangles), dev->caps().gpuName);
+            window.setTitle(title);
+            titleSw.reset();
+            framesSinceTitle = 0;
+        }
+        if (clock.frameIndex % 120 == 0) {
+            app.logStats();
+        }
+        if (maxFrames && clock.frameIndex >= maxFrames) {
+            break;
+        }
+    }
+    app.shutdown();
+    host.shutdown();
+    TE_LOG_INFO("sample", "done: %llu frame", static_cast<unsigned long long>(clock.frameIndex));
+    return 0;
+}
