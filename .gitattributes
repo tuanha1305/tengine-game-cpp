@@ -1,0 +1,23 @@
+# Chuẩn hoá LF cho mọi file text (repo build trên Windows/macOS/Linux CI)
+* text=auto eol=lf
+
+# Script Windows cần CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary
+*.png binary
+*.jpg binary
+*.ktx2 binary
+*.pak binary
+*.ttf binary
+*.otf binary
+*.ogg binary
+*.wav binary
+*.glb binary
+*.fbx binary
+*.spv binary
+*.metallib binary
+*.jar binary
+*.keystore binary
