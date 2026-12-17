@@ -121,7 +121,7 @@ Phụ thuộc tính từ blob đã cook (scene → mesh/material, material → t
 
 Mọi file cooker ghi (`.pak`, `.manifest`) đi qua `platform::writeFileAtomic`: ghi `<file>.tmp` rồi đổi tên vào chỗ
 (Win32: xóa + đổi tên, handle đang map vẫn đọc bản cũ; pak mở với share write/delete), nên có thể cook lại ngay khi viewer
-đang chạy. Viewer `--hot-reload` (`ResourceConfig::hotReload`): `ResourceSystem::update()` poll size/mtime pak + manifest
+đang chạy. Viewer `--hot-reload` (`ResourceConfig::hotReload`): `ResourceSystem::update()` poll size + mtime + `contentHash` header của pak + manifest
 mỗi 0,5 s, đổi và ổn định qua 2 lần poll (không còn job đọc) → mở lại pak cùng slot, so `contentHash` từng entry →
 nhật ký asset đổi/thêm/bỏ; `SceneRenderer` bỏ mục cache cũ (material dùng texture đổi cũng bỏ), đánh dấu load đang bay là
 cũ (bỏ kết quả, yêu cầu lại) và nạp lại scene dùng chúng tại chỗ (giữ `SceneHandle`). Chỉ build `TE_ENABLE_HOTRELOAD`.

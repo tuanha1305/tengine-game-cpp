@@ -157,14 +157,21 @@ private:
         u32 pak;
         u32 entry;
     };
+    // Dau van file de poll hot-reload: size + mtime + contentHash trong header (mtime NTFS co the tho ~15 ms, 2 lan ghi
+    // lien tiep cung kich thuoc se trung -> hash header quyet dinh).
+    struct FileStamp {
+        u64 size = 0, mtime = 0, hash = 0;
+        bool operator==(const FileStamp&) const noexcept = default;
+    };
+    static bool readStamp(const char* path, bool manifest, FileStamp& out);
     struct PakMeta {
         u32 serial = 0;      // thu tu mount (registry: serial lon thang)
         u32 inFlight = 0;    // slot async dang doc tu pak nay
         i32 manifestPak = -1; // index trong manifest (-1: mount tay)
         bool pendingUnmount = false;
         bool fromPath = false; // mo tu duong dan (pak.path()) -> hot-reload theo doi duoc
-        u64 size = 0, mtime = 0;         // luc mount/reload
-        u64 seenSize = 0, seenMtime = 0; // lan poll truoc (doi phai on dinh 2 lan)
+        FileStamp stamp; // luc mount/reload
+        FileStamp seen;  // lan poll truoc (doi phai on dinh 2 lan)
         bool pendingReload = false;
     };
     struct LoadSlot {
@@ -210,7 +217,7 @@ private:
     PakOpener m_pakOpener = nullptr;
     void* m_pakOpenerUser = nullptr;
     char m_manifestPath[512] = {};
-    u64 m_manifestSize = 0, m_manifestMtime = 0, m_manifestSeenSize = 0, m_manifestSeenMtime = 0;
+    FileStamp m_manifestStamp, m_manifestSeen;
     // hot-reload
     f32 m_hotTimer = 0.0f;
     Vector<AssetId> m_changeLog;

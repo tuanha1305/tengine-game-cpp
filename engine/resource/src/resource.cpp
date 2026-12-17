@@ -172,9 +172,8 @@ bool ResourceSystem::reloadPak(u32 index) {
     old = std::move(fresh);
     m_stats.pakResidentBytes += old.residentBytes();
     m_stats.pakMappedBytes += old.mappedBytes();
-    platform::fileInfo(path, meta.size, meta.mtime);
-    meta.seenSize = meta.size;
-    meta.seenMtime = meta.mtime;
+    readStamp(path, false, meta.stamp);
+    meta.seen = meta.stamp;
     meta.pendingReload = false;
     ++m_stats.hotReloads;
     rebuildRegistry();
@@ -225,23 +224,45 @@ bool ResourceSystem::reloadManifestFile() {
     for (usize i = 0; i < assets.size(); ++i) {
         m_manifestAssets.insert(assets[i].id, static_cast<u32>(i));
     }
-    platform::fileInfo(m_manifestPath, m_manifestSize, m_manifestMtime);
-    m_manifestSeenSize = m_manifestSize;
-    m_manifestSeenMtime = m_manifestMtime;
+    readStamp(m_manifestPath, true, m_manifestStamp);
+    m_manifestSeen = m_manifestStamp;
     TE_LOG_INFO("resource", "hot-reload manifest '%s': %u pak, %u asset", m_manifestPath, m_manifest.header->pakCount,
                 m_manifest.header->assetCount);
     return true;
 }
 
+bool ResourceSystem::readStamp(const char* path, bool manifest, FileStamp& out) {
+    out = FileStamp{};
+    if (!platform::fileInfo(path, out.size, out.mtime)) {
+        return false;
+    }
+    platform::FileHandle fh;
+    u64 fsize = 0;
+    if (!platform::openFileRead(path, fh, fsize)) {
+        return true; // dang ghi do? size/mtime van dung de so
+    }
+    if (manifest) {
+        ManifestHeader h;
+        if (fsize >= sizeof(h) && platform::readFileAt(fh, 0, &h, sizeof(h)) && h.magic == kManifestMagic) {
+            out.hash = h.contentHash;
+        }
+    } else {
+        PakHeader h;
+        if (fsize >= sizeof(h) && platform::readFileAt(fh, 0, &h, sizeof(h)) && h.magic == kPakMagic) {
+            out.hash = h.contentHash;
+        }
+    }
+    platform::closeFile(fh);
+    return true;
+}
+
 void ResourceSystem::pollHotReload() {
-    u64 size = 0, mtime = 0;
-    if (m_manifestPath[0] && platform::fileInfo(m_manifestPath, size, mtime) &&
-        (size != m_manifestSize || mtime != m_manifestMtime)) {
-        if (size == m_manifestSeenSize && mtime == m_manifestSeenMtime) {
+    FileStamp st;
+    if (m_manifestPath[0] && readStamp(m_manifestPath, true, st) && !(st == m_manifestStamp)) {
+        if (st == m_manifestSeen) {
             reloadManifestFile(); // on dinh 2 lan poll
         } else {
-            m_manifestSeenSize = size;
-            m_manifestSeenMtime = mtime;
+            m_manifestSeen = st;
         }
     }
     for (u32 i = 0; i < m_paks.size(); ++i) {
@@ -253,14 +274,13 @@ void ResourceSystem::pollHotReload() {
             reloadPak(i); // cho het job doc
             continue;
         }
-        if (!platform::fileInfo(m_paks[i].path(), size, mtime) || (size == meta.size && mtime == meta.mtime)) {
+        if (!readStamp(m_paks[i].path(), false, st) || st == meta.stamp) {
             continue;
         }
-        if (size == meta.seenSize && mtime == meta.seenMtime) {
+        if (st == meta.seen) {
             reloadPak(i); // doi va on dinh qua 2 lan poll (cooker ghi xong)
         } else {
-            meta.seenSize = size;
-            meta.seenMtime = mtime;
+            meta.seen = st;
         }
     }
 }
@@ -284,9 +304,8 @@ i32 ResourceSystem::addPak(PakFile&& pak, i32 manifestPak, bool fromPath) {
     meta.serial = ++m_mountSerial;
     meta.manifestPak = manifestPak;
     if (fromPath) {
-        meta.fromPath = platform::fileInfo(m_paks[idx].path(), meta.size, meta.mtime);
-        meta.seenSize = meta.size;
-        meta.seenMtime = meta.mtime;
+        meta.fromPath = readStamp(m_paks[idx].path(), false, meta.stamp);
+        meta.seen = meta.stamp;
     }
     ++m_stats.pakMounts;
     registerPak(idx);
@@ -422,9 +441,8 @@ bool ResourceSystem::loadManifest(const char* path) {
         return false;
     }
     std::strncpy(m_manifestPath, path, sizeof(m_manifestPath) - 1);
-    platform::fileInfo(m_manifestPath, m_manifestSize, m_manifestMtime);
-    m_manifestSeenSize = m_manifestSize;
-    m_manifestSeenMtime = m_manifestMtime;
+    readStamp(m_manifestPath, true, m_manifestStamp);
+    m_manifestSeen = m_manifestStamp;
     return true;
 }
 
