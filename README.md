@@ -2,6 +2,8 @@
 
 Engine 3D C++20/CMake cho MMORPG tiên hiệp trên Android/iOS, nhắm máy yếu (3–4 GB RAM).
 
+Base nội dung tham chiếu: `D:\tengine-unity\TEngine\resource3d` (không commit, chỉ dùng nội bộ để benchmark và đặt ngân sách; xem tài liệu 06).
+
 ## Tài liệu thiết kế
 
 | # | Tài liệu | Nội dung |
@@ -11,6 +13,7 @@ Engine 3D C++20/CMake cho MMORPG tiên hiệp trên Android/iOS, nhắm máy y�
 | 03 | [Pipeline rendering mobile](docs/03-rendering-mobile.md) | Tile-based GPU, 1-pass forward + subpass, NPR, shadow/LOD/crowd/terrain theo tier, giới hạn GLES3 |
 | 04 | [Ngân sách bộ nhớ & hiệu năng](docs/04-ngan-sach-bo-nho-hieu-nang.md) | Test matrix, budget RAM/frame/nội dung/dung lượng/pin/mạng và cơ chế thực thi |
 | 05 | [Roadmap](docs/05-roadmap.md) | 5 phase theo vertical slice, đội ngũ, mốc quyết định |
+| 06 | [Tài nguyên tham chiếu](docs/06-tai-nguyen-tham-chieu.md) | Khảo sát base Tân Thiên Long 3D (13 GB, 12k GLB, 214 cảnh): thống kê, ranh giới sử dụng, 14 bước tối ưu cooker, bộ test |
 
 ## Stack tóm tắt
 

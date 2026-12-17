@@ -1,7 +1,7 @@
 # 01. Khảo sát công nghệ & quyết định stack
 
 > Mục tiêu: engine 3D cho MMORPG tiên hiệp trên Android/iOS, **nhẹ**, chạy được trên máy yếu (3–4 GB RAM, GPU Mali-G5x / Adreno 6xx, iPhone A11+). Codebase C++20 + CMake.
-> Tài liệu này ghi lại kết quả khảo sát (12/2026) và **lý do** của từng lựa chọn. Kiến trúc chi tiết xem [02-kien-truc-engine.md](02-kien-truc-engine.md).
+> Tài liệu này ghi lại kết quả khảo sát (12/2026) và **lý do** của từng lựa chọn. Kiến trúc chi tiết xem [02-kien-truc-engine.md](02-kien-truc-engine.md). Base nội dung tham chiếu (Tân Thiên Long 3D) khảo sát ở [06-tai-nguyen-tham-chieu.md](06-tai-nguyen-tham-chieu.md).
 
 ---
 
@@ -144,9 +144,9 @@ Lý do: trên GPU tile-based (toàn bộ mobile), việc khai báo đúng `DONT_
 
 | Hạng mục | Quyết định |
 |---|---|
-| Interchange | **glTF 2.0** (cgltf) + FBX qua tool offline → **định dạng binary riêng** (`.mesh`, `.tex`, `.anim`, `.mat`, `.scene`) load bằng memcpy/mmap. |
+| Interchange | **glTF 2.0** (cgltf) + FBX qua tool offline → **định dạng binary riêng** (`.mesh`, `.tex`, `.anim`, `.mat`, `.scene`) load bằng memcpy/mmap. Base tham chiếu đã ở dạng GLB (PNG nhúng, float32, không extension) → import trực tiếp bằng cgltf, không cần FBX SDK ở giai đoạn đầu. |
 | Mesh | **meshoptimizer**: vertex cache/overdraw/fetch, quantization (pos 16-bit, normal oct 8/16-bit, UV half), simplification sinh LOD tự động, mesh compression khi tải CDN. |
-| Texture | **KTX2** container; **ASTC** (6×6 albedo, 4×4 normal/UI, 8×8 lightmap/phụ); **ETC2** cho tier Low-GLES; mip streaming. |
+| Texture | **KTX2** container; **ASTC** (6×6 albedo, 4×4 normal/UI, 8×8 lightmap/phụ); **ETC2** cho tier Low-GLES. Game tham chiếu ship ETC2_RGBA8 53% / ETC_RGB4 45%, texture chủ yếu ≤ 512² → xác nhận hướng này; mip streaming lùi sang Phase 4. |
 | Nén gói | **zstd** (level cao offline, dictionary theo loại asset) cho CDN; **LZ4** cho đọc runtime nếu cần giải nén nhanh. |
 | Patch | zstd `--patch-from` cho diff nhị phân theo file. |
 | Container | Pak file riêng, index hash → offset; nhiều pak nhỏ theo vùng/world cell. |

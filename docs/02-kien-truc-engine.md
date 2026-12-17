@@ -1,6 +1,7 @@
 # 02. Kiến trúc engine
 
 > Tên tạm: **Tien Engine** (đổi sau). Phạm vi: *engine client* cho MMORPG 3D mobile + bộ tool offline. Server không nằm trong tài liệu này, nhưng vài module (math, navmesh, net protocol, ECS) được thiết kế để dùng lại phía server.
+> Các quyết định có đánh dấu **[REF]** được điều chỉnh theo khảo sát base nội dung tham chiếu ở [06-tai-nguyen-tham-chieu.md](06-tai-nguyen-tham-chieu.md).
 
 ---
 
@@ -187,21 +188,23 @@ Xem chi tiết kỹ thuật ở [03-rendering-mobile.md](03-rendering-mobile.md)
 - **Refcount + LRU + budget:** mỗi loại asset có ngân sách byte; khi vượt, evict theo LRU trong số asset refcount = 0; nếu vẫn vượt → yêu cầu streaming system hạ mip/LOD.
 - **Streaming texture mip**: texture lưu theo mip chain tách rời (mip nhỏ trong pak chính, mip lớn streaming). Quyết định mip mong muốn từ screen-space feedback đơn giản (khoảng cách + kích thước UV) tính khi culling.
 - **Hot-reload** trên desktop (file watcher) cho mọi asset, kể cả shader & Luau; trên device qua lệnh network từ editor.
+- **Source class [REF]:** mỗi asset mang `SourceClass {Production, Licensed, Reference}`; pak chứa asset `Reference` bị cooker chặn khỏi build Release/Store (CI fail). Dùng để tách base tham chiếu khỏi nội dung phát hành.
 - **Patch/CDN**: manifest versioned; tải diff; verify hash; atomic swap; resumable. Chạy nền trong khi chơi (background download với giới hạn băng thông).
 
 ### 4.6 `world/` (Scene, ECS, streaming)
 
 - **EnTT registry** là nguồn sự thật của gameplay. Component cốt lõi: `LocalTransform`, `WorldTransform` (cache), `Parent/Children`, `Bounds`, `MeshRenderer`, `SkinnedMesh`, `Light`, `Camera`, `Collider`, `NavAgent`, `AudioSource`, `ParticleEmitter`, `Script` (Luau ref), `NetReplicated`.
-- **Transform system** cập nhật world matrix theo thứ tự depth (mảng đã sort, dirty flag), chạy song song theo subtree gốc.
+- **Transform system** cập nhật world matrix theo thứ tự depth (mảng đã sort, dirty flag), chạy song song theo subtree gốc. Hỗ trợ đầy đủ **non-uniform scale** (normal matrix inverse-transpose) vì 73% object cảnh tham chiếu có scale ≠ 1 **[REF]**.
 - **Spatial index:** loose grid 2 tầng (cell world 64 m × 64 m → sub-cell 8 m) cho query gần (AOI, target selection, audio); BVH tĩnh cho collision static.
-- **World streaming:** thế giới chia **cell 64 m** (cấu hình). Mỗi cell = 1 pak nhỏ gồm: mesh tĩnh instanced, terrain patch, lightmap, navmesh tile, collision, spawn data. Load theo vòng tròn ưu tiên quanh camera + hướng di chuyển; **ngân sách cell đã load theo tier** (Low: 3×3, High: 5×5). Unload khi ra khỏi vòng + hysteresis. Dùng HLOD cell xa (1 mesh gộp/cell, 1 atlas).
+- **World = Zone → Cell [REF]:** thế giới gồm nhiều **Zone** (cảnh rời, ~200 m × 200 m trong base tham chiếu, 214 zone). Chuyển zone = loading screen (tải 1 pak/zone: mesh, texture, lightmap, navmesh, collision, spawn, audio bank). Trong zone chia **cell 64 m** (3×3 → 4×4 cell/zone) dùng cho culling, PVS, HLOD và ưu tiên load; **ngân sách cell đã load theo tier** (Low: 3×3, High: 5×5). Open world liền mạch vẫn hỗ trợ bằng zone lớn nhiều cell với streaming cell theo vòng tròn + hysteresis, nhưng không phải mặc định.
 - **Prefab**: cook offline thành blob entity+component; instantiate = memcpy + fixup handle.
 - **Level of simulation**: NPC/người chơi xa giảm tần số anim, tắt collision, tắt VFX.
 
 ### 4.7 `animation/`
 
 - ozz-animation: skeleton + animation nén, sampling job, blending (1D/2D blend tree, additive, layer mask), IK đơn giản (two-bone cho chân/tay), root motion đọc từ server hoặc local.
-- Kết quả bone → `float3x4[]` vào ring buffer GPU. Skinning GPU (4 bone/vertex, tier Low 2 bone).
+- Kết quả bone → `float3x4[]` vào ring buffer GPU. Skinning GPU (4 bone/vertex, tier Low 2 bone). **Cap 160 xương/skeleton [REF]** (boss tham chiếu 148 xương; 160 × 48 B = 7,5 KB vừa UBO 16 KB của GLES3); bone LOD gộp xương tóc/vải về cha ở LOD2.
+- **Nhân vật modular [REF]:** 1 skeleton thân + N part (body, hair, face, weapon, accessory), mỗi part 1 mesh + 1 material, part có thể có xương phụ. `CharacterAssembler` ghép part theo trang bị, gộp material vào texture array/atlas theo tier để instanced crowd vẫn 1 draw call/LOD.
 - **Anim LOD**: 0–15 m full rate, 15–40 m 15 Hz, > 40 m 5 Hz hoặc pose tĩnh; nhân vật ngoài frustum chỉ update root.
 - Đám đông (MMO thành phố 100+ người): **instanced skinning** — bone matrices của tất cả nhân vật cùng mesh LOD trong 1 buffer, 1 draw call/LOD/material; trang bị (equipment) ghép qua atlas texture array theo tier.
 - Animation events (footstep, hit frame) qua bảng thời gian cook sẵn.
@@ -260,7 +263,8 @@ miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance at
 
 | Tool | Mục đích |
 |---|---|
-| `cooker` | Pipeline asset headless, incremental (hash input → cache), song song, sinh pak + manifest theo platform/tier; CI chạy được. Các bước: import (glTF/FBX/PNG/OGG), mesh optimize/LOD (meshoptimizer), texture (ASTC/ETC2 encoder: astcenc, etc2comp), lightmap bake (xem 03), navmesh (Recast), shader (Slang → SPIR-V → SPIRV-Cross), Luau compile, atlas pack, world cell split, HLOD gộp, PVS. |
+| `cooker` | Pipeline asset headless, incremental (hash input → cache), song song, sinh pak + manifest theo platform/tier; CI chạy được. Các bước: import (glTF/FBX/PNG/OGG), **khử trùng lặp texture/mesh theo hash [REF]**, mesh optimize/quantize/LOD (meshoptimizer), texture (ASTC/ETC2 encoder: astcenc, etc2comp; pad non-pow2), **gộp material + atlas theo zone [REF]**, **phân loại material theo quy ước tên → template [REF]**, ép single-sided trừ lớp lá/vải/fx, sinh primitive thủ tục, lightmap bake (xem 03), navmesh (Recast), shader (Slang → SPIR-V → SPIRV-Cross), Luau compile, zone/cell split, HLOD gộp, PVS, pak theo zone. Chi tiết 14 bước tối ưu ở tài liệu 06 §7. |
+| `unity_extract` | **[REF]** Tool Python (UnityPy) đọc UnityFS gốc → AnimationClip → glTF animation / ozz raw, retarget về skeleton GLB. Chỉ dùng cho base tham chiếu; không nằm trong pipeline production. |
 | `editor` | Ứng dụng desktop chạy **cùng runtime engine** + ImGui: đặt object vào world cell, chỉnh material, preview VFX, UI layout, play-in-editor kết nối server dev, device remote (gửi lệnh/hot-reload sang điện thoại). Không cần "to" như Unity; ưu tiên pipeline data-driven. |
 | `shaderc` | Wrapper Slang + SPIRV-Cross + sinh reflection & permutation report. |
 | `profiler tools` | Tracy server, script phân tích size report pak/APK, memory report theo tag. |

@@ -70,19 +70,26 @@ Frame pacing dùng Swappy (Android) / `CADisplayLink preferredFrameRateRange` (i
 
 ## 4. Ngân sách nội dung (cho artist / TA)
 
-| Hạng mục | Low | High |
-|---|---|---|
-| Draw call | ≤ 300 | ≤ 900 |
-| Tam giác/frame | ≤ 300k | ≤ 1.2M |
-| Nhân vật chính LOD0 | 12k tri, 2 material, texture 1024 ASTC 6×6 | 30k tri, 3 material, 2048 |
-| NPC/monster LOD0 | 6k | 15k |
-| Bone/skeleton | ≤ 60 (nhân vật chính 80) | ≤ 90 |
-| Texture/material | ≤ 4 sampler | ≤ 6 |
-| Particle trên màn | ≤ 800, fill ≤ 2× màn hình | ≤ 3.000, ≤ 4× |
-| Đèn động trong tầm nhìn | ≤ 2 | ≤ 32 |
-| Cell 64 m: mesh tĩnh | ≤ 150 instance, ≤ 80k tri sau instancing | ≤ 400, ≤ 300k |
-| Shadow caster | ≤ 10 nhân vật | ≤ 50 object |
-| UI texture atlas | 2 × 2048² ASTC 4×4 | 3 × 2048² |
+Cột **Tham chiếu TTL3D** là số đo thực tế từ base tham chiếu ([06](06-tai-nguyen-tham-chieu.md)), dùng để kiểm tra ngân sách có thực tế với kiểu nội dung tiên hiệp MMO hay không.
+
+| Hạng mục | Low | High | Tham chiếu TTL3D (đo) |
+|---|---|---|---|
+| Draw call | ≤ 300 | ≤ 900 | cảnh gộp 188 primitive / 75 material trước tối ưu → cần gộp |
+| Tam giác/frame | ≤ 300k | ≤ 1.2M | tĩnh/cảnh median 9,8k, max 173k + nhân vật |
+| Nhân vật chính LOD0 (thân + tóc + mặt + phụ kiện) | 10k tri, ≤ 4 part/material, texture 512–1024 ASTC 6×6 | 25k tri, ≤ 6 part, 1024–2048 | part median 2,9k, tóc tới 12k → full ≈ 6–12k |
+| NPC/monster LOD0 | 4k | 12k | median 1,5k, p90 4,3k |
+| Boss LOD0 | 15k | 30k | max 27k |
+| Pet / thú cưỡi LOD0 | 5k | 15k | median 2,5k, p90 7–8k, max 18k |
+| Bone/skeleton | ≤ 80 thân (+ tóc/vải ≤ 24) | ≤ 120 | median 27–39, p90 50–66, boss 148 (cap cứng engine 160) |
+| Texture/material | ≤ 4 sampler | ≤ 6 | 1 (baseColor) |
+| Texture/cảnh (ASTC6×6 + mip) | ≤ 24 MB | ≤ 64 MB | median 1,4 MB, max 15 MB |
+| Material/cảnh sau cook | ≤ 30 | ≤ 60 | 35 median, 205 max trước gộp |
+| Particle trên màn | ≤ 800, fill ≤ 2× màn hình | ≤ 3.000, ≤ 4× | — |
+| Đèn động trong tầm nhìn | ≤ 2 | ≤ 32 | — |
+| Zone (cảnh) | ≤ 4×4 cell, ≤ 2.000 placement, ≤ 250k tri tĩnh | ≤ 6×6 cell, ≤ 6.000, ≤ 800k | ~200 m², p90 1.890 placement, max 5.471 |
+| Cell 64 m: mesh tĩnh | ≤ 150 instance, ≤ 80k tri sau instancing | ≤ 400, ≤ 300k | — |
+| Shadow caster | ≤ 10 nhân vật | ≤ 50 object | — |
+| UI texture atlas | 2 × 2048² ASTC 4×4 | 3 × 2048² | 392 non-pow2 icon cần atlas |
 
 ---
 
@@ -92,7 +99,7 @@ Frame pacing dùng Swappy (Android) / `CADisplayLink preferredFrameRateRange` (i
 |---|---|
 | Download ban đầu (Play AAB base + install-time PAD / iOS IPA) | ≤ 180 MB: code + UI + tutorial zone + nhân vật khởi đầu |
 | Tải nền trước khi vào thành chính | ≤ 400 MB (CDN zstd, resume) |
-| Toàn bộ nội dung launch | ≤ 1.8 GB cài đặt (ASTC riêng Android, không ship cả ETC2 trừ khi device cần → tải ETC2 pak theo device) |
+| Toàn bộ nội dung launch | ≤ 1.8 GB cài đặt (ASTC riêng Android, không ship cả ETC2 trừ khi device cần → tải ETC2 pak theo device). Ước lượng base tham chiếu 213 cảnh + nhân vật sau cook ≈ 1,2–1,6 GB (từ 13 GB nguồn) |
 | Patch tuần | ≤ 50 MB (diff zstd theo file) |
 | Code native .so/.dylib (arm64, strip, LTO) | ≤ 35 MB (mục tiêu 25 MB) |
 | Thời gian khởi động tới màn login (máy Low, lần 2) | ≤ 8 s; cold start lần đầu (pipeline warm-up) ≤ 15 s |

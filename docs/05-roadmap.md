@@ -19,16 +19,18 @@ Mục tiêu: tam giác → mesh xoay có texture trên **Windows (Vulkan), Andro
 
 ## 2. Phase 1 — Asset & renderer lõi (tuần 9–20)
 
-- [ ] `cooker` incremental: glTF import, meshoptimizer (quantize, LOD), astcenc/ETC2, KTX2, pak + manifest; `resource/` async loader + VFS + refcount + budget.
+- [ ] `cooker` incremental: glTF import (**base tham chiếu GLB làm bộ test**, xem [06](06-tai-nguyen-tham-chieu.md) §8), khử trùng lặp texture/mesh theo hash, meshoptimizer (quantize, LOD), astcenc/ETC2 + pad non-pow2, KTX2, gộp material + atlas theo zone, phân loại material theo tên, source class `Reference` chặn khỏi Release, pak theo zone + manifest; `resource/` async loader + VFS + refcount + budget.
 - [ ] `renderer/`: RenderGraph, RenderWorld, frustum culling SIMD, sort key, instancing, material template + permutation manifest, clustered forward CPU, NPR + PBR-lite shader, sky, fog, tonemap+LUT subpass.
 - [ ] `world/`: EnTT, transform hierarchy, prefab blob, camera, input mapping.
 - [ ] Terrain CDLOD + splat, nước đơn giản.
 - [ ] Debug overlay stats, debug views, RenderDoc/AGI markers.
-- [ ] Sample `10_scene_viewer`: load cảnh 1 cell tiên hiệp 100k tri, 150 draw call, 30 FPS máy Low.
+- [ ] `world/` Zone → Cell: load zone, cắt cell 64 m, bounds, PVS đơn giản.
+- [ ] Sample `10_scene_viewer`: load zone `008_SZ` (340k đỉnh, 75 material trước cook) → sau cook ≤ 30 material, ≤ 60 draw call tĩnh, 30 FPS máy Low; stress `047_QHL` (173k tri tĩnh).
 
 ## 3. Phase 2 — Nhân vật, thế giới, UI, script (tuần 21–34)
 
-- [ ] `animation/` ozz: blend tree, layer, anim LOD, GPU skinning, instanced crowd 100 nhân vật.
+- [ ] Tool `unity_extract` (UnityPy): trích AnimationClip từ UnityFS tham chiếu → retarget → ozz; bộ clip chuẩn (đứng/chạy/tấn công 1–3/trúng đòn/chết/nghỉ).
+- [ ] `animation/` ozz: blend tree, layer, anim LOD, GPU skinning, cap 160 xương, bone LOD; `CharacterAssembler` nhân vật modular (thân/tóc/mặt/vũ khí); instanced crowd 100 × `npc_10yingwei`; stress `boss_dongkulong` (27k tri, 148 xương).
 - [ ] Shadow (blob / CSM theo tier), lightmap baker + probe SH trong cooker.
 - [ ] World cell streaming + HLOD + PVS cook, ngân sách cell theo tier; soak test memory.
 - [ ] Collision core + Recast/Detour + capsule controller; click-to-move.
@@ -76,6 +78,7 @@ Nếu team nhỏ hơn: cắt Metal backend ở Phase 0 (iOS đi sau 1 phase), d�
 | Thời điểm | Câu hỏi | Dữ liệu cần |
 |---|---|---|
 | Cuối Phase 0 | Giữ RHI tự viết hay bgfx? | ms/draw call, thời gian đã tốn, số bug driver gặp |
-| Cuối Phase 1 | NPR hay PBR làm chuẩn art? | GPU ms per shading model trên máy Low, feedback art |
+| Cuối Phase 1 | NPR hay PBR làm chuẩn art? | GPU ms per shading model trên máy Low, feedback art (base tham chiếu chỉ có baseColor + lightmap → nghiêng NPR/lambert) |
+| Đầu Phase 2 | Trích animation từ UnityFS có đủ chất lượng để test không, hay làm clip test bằng Mixamo/tự dựng? | Tỷ lệ clip retarget thành công trên 50 clip mẫu |
 | Giữa Phase 2 | Có cần `armeabi-v7a`? ETC2 pak riêng? | Play Console device reach dự kiến thị trường mục tiêu |
 | Cuối Phase 3 | Ship 30 FPS hay cho phép 60 FPS tier Mid? | Nhiệt/pin đo thực tế 1 giờ |
