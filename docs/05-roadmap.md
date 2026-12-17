@@ -8,7 +8,7 @@
 
 Mục tiêu: tam giác → mesh xoay có texture trên **Windows (Vulkan), Android (Vulkan + GLES3), iOS (Metal)** từ cùng codebase; CI xanh.
 
-- [x] Repo, CMake presets, CPM, clang-format/tidy, GitHub Actions 5 platform build.
+- [x] Repo, CMake presets, CPM, clang-format/tidy, GitHub Actions 5 platform build (`ci.yml`: Windows + Linux + Android mỗi push; `ci-apple.yml`: macOS + iOS theo path/chạy tay/lịch tuần vì runner Apple tính ×10 phút).
 - [x] `core/`: allocators + tag, containers, math (test doctest), handle/SlotMap, job system, log, CVar. (Tracy hook: chưa.)
 - [x] `platform/`: desktop SDL3 host (`Window`: event, input, Vulkan surface). [ ] Android GameActivity + Swappy + lifecycle surface recreate; iOS UIKit + CAMetalLayer.
 - [x] `rhi/`: interface + `null` backend + **Vulkan** backend (volk + VMA; swapchain + recreate, render pass/framebuffer cache, pipeline, bind group + dynamic offset, 2–3 frame in flight, xoá trễ theo fence, validation layer, chạy headless không surface). [ ] upload ring async, pipeline cache file, Android pre-rotation (hiện dùng IDENTITY preTransform, compositor xoay).

@@ -1,0 +1,70 @@
+name: CI Apple
+
+# macOS + iOS: runner Apple tinh x10 phut Actions nen khong chay moi push.
+#  - push: chi khi doi code anh huong Apple (Metal, iOS, CMake, shader, RHI interface, test)
+#  - workflow_dispatch: `gh workflow run ci-apple.yml` (co iOS)
+#  - schedule: thu 2 hang tuan 02:00 UTC (co iOS)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'engine/rhi/**'
+      - 'engine/platform/**'
+      - 'engine/core/**'
+      - 'platforms/ios/**'
+      - 'shaders/**'
+      - 'tests/**'
+      - 'samples/common/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - '.github/workflows/ci-apple.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '0 2 * * 1'
+
+concurrency:
+  group: ci-apple-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS Clang (Metal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lukka/get-cmake@latest
+      - name: Cache CPM
+        uses: actions/cache@v4
+        with:
+          path: .cpm_cache
+          key: cpm-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/CPM.cmake') }}
+      - name: GPU info
+        run: system_profiler SPDisplaysDataType | head -20 || true
+      - name: Configure
+        run: cmake --preset macos-debug
+      - name: Build
+        run: cmake --build --preset macos-debug
+      - name: Test (golden Metal headless)
+        run: ctest --preset macos-debug
+      - name: Golden test chi tiet
+        if: always()
+        run: ./build/macos-debug/tests/te_tests -tc="rhi golden*" -s || true
+
+  ios:
+    name: iOS arm64
+    # push chi build macOS (cung code Metal); iOS khi chay tay / lich
+    if: github.event_name != 'push'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lukka/get-cmake@latest
+      - name: Cache CPM
+        uses: actions/cache@v4
+        with:
+          path: .cpm_cache
+          key: cpm-ios-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/CPM.cmake') }}
+      - name: Configure
+        run: cmake --preset ios-arm64
+      - name: Build
+        run: cmake --build --preset ios-arm64 -- CODE_SIGNING_ALLOWED=NO

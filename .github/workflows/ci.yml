@@ -1,9 +1,13 @@
 name: CI
 
+# Windows + Linux + Android moi push (re). macOS/iOS tinh x10 phut Actions -> tach sang ci-apple.yml
+# (chay khi doi code Apple, chay tay `gh workflow run ci-apple.yml`, hoac lich tuan).
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', '**/*.md']
   pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -19,7 +23,6 @@ jobs:
         include:
           - { name: "Windows MSVC",  os: windows-latest, preset: windows-msvc,      build: windows-msvc-debug, test: windows-msvc-debug }
           - { name: "Linux Clang",   os: ubuntu-latest,  preset: linux-clang-debug, build: linux-clang-debug,  test: linux-clang-debug }
-          - { name: "macOS Clang",   os: macos-latest,   preset: macos-debug,       build: macos-debug,        test: macos-debug }
     steps:
       - uses: actions/checkout@v4
       - uses: lukka/get-cmake@latest
@@ -65,18 +68,3 @@ jobs:
       - name: Build
         run: cmake --build --preset android-arm64
 
-  ios:
-    name: iOS arm64
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: lukka/get-cmake@latest
-      - name: Cache CPM
-        uses: actions/cache@v4
-        with:
-          path: .cpm_cache
-          key: cpm-ios-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/CPM.cmake') }}
-      - name: Configure
-        run: cmake --preset ios-arm64
-      - name: Build
-        run: cmake --build --preset ios-arm64 -- CODE_SIGNING_ALLOWED=NO
