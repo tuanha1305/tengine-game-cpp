@@ -180,6 +180,15 @@ struct VertexBinding {
     bool perInstance = false;
 };
 
+// Layout lenh drawIndexedIndirect trong buffer (khop VkDrawIndexedIndirectCommand / Metal MTLDrawIndexedPrimitivesIndirectArguments).
+struct DrawIndexedIndirectArgs {
+    u32 indexCount = 0;
+    u32 instanceCount = 1;
+    u32 firstIndex = 0;
+    i32 vertexOffset = 0;
+    u32 firstInstance = 0;
+};
+
 struct BindGroupLayoutEntry {
     u32 binding = 0;
     BindingType type = BindingType::UniformBuffer;
@@ -268,7 +277,8 @@ struct DeviceCaps {
     bool compute = false;
     bool subpassInput = false;      // Vulkan subpass / Metal tile / GLES framebuffer fetch
     bool memorylessAttachment = false;
-    bool indirectDraw = false;
+    bool indirectDraw = false;          // multi-draw indirect (1 lenh nhieu draw); khong co thi backend lap tung draw
+    bool indirectFirstInstance = false; // firstInstance != 0 trong lenh indirect (Vulkan drawIndirectFirstInstance)
     bool astc = false, etc2 = false, bc = false;
     bool textureArray = true;
     u32 maxTextureSize = 4096;

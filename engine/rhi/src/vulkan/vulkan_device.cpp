@@ -337,6 +337,7 @@ bool VulkanDevice::pickPhysicalDevice() {
     m_caps.compute = true;
     m_caps.subpassInput = true;
     m_caps.indirectDraw = feats.multiDrawIndirect == VK_TRUE;
+    m_caps.indirectFirstInstance = feats.drawIndirectFirstInstance == VK_TRUE;
     m_caps.astc = feats.textureCompressionASTC_LDR == VK_TRUE;
     m_caps.etc2 = feats.textureCompressionETC2 == VK_TRUE;
     m_caps.bc = feats.textureCompressionBC == VK_TRUE;
@@ -374,6 +375,7 @@ bool VulkanDevice::createLogicalDevice() {
     feats.textureCompressionETC2 = avail.textureCompressionETC2;
     feats.textureCompressionBC = avail.textureCompressionBC;
     feats.multiDrawIndirect = avail.multiDrawIndirect;
+    feats.drawIndirectFirstInstance = avail.drawIndirectFirstInstance;
     feats.samplerAnisotropy = avail.samplerAnisotropy;
     feats.independentBlend = avail.independentBlend;
 

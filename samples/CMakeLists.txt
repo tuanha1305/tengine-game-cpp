@@ -1,3 +1,4 @@
 add_subdirectory(00_headless)
 add_subdirectory(01_triangle)
 add_subdirectory(02_textured_mesh)
+add_subdirectory(03_rhi_stress)

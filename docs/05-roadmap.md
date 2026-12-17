@@ -14,7 +14,18 @@ Mục tiêu: tam giác → mesh xoay có texture trên **Windows (Vulkan), Andro
 - [x] `rhi/`: interface + `null` backend + **Vulkan** backend (volk + VMA; swapchain + recreate, render pass/framebuffer cache, pipeline, bind group + dynamic offset, 2–3 frame in flight, xoá trễ theo fence, validation layer). [ ] upload ring async, pipeline cache file, Android pre-rotation (hiện dùng IDENTITY preTransform, compositor xoay). [ ] Metal backend. [ ] GLES3 backend tối thiểu (clear + draw + texture).
 - [x] Shader tạm Phase 0: GLSL → SPIR-V bằng glslang (`te_add_spirv_shaders`, header commit vào `shaders/compiled/`). [ ] `shaderc`: Slang → SPIR-V → SPIRV-Cross (MSL/ESSL) + reflection JSON.
 - [x] Sample `01_triangle` chạy Windows (GCC + MSVC, RTX 3060) và Android (APK GameActivity, MuMu Player; máy thật: issue #1). RHI có `readbackSwapchain` để chụp ảnh/golden test.
-- [x] Sample `02_textured_mesh` (index buffer, texture + sampler qua staging, depth reverse-Z transient, 4 bind set, dynamic UBO) chạy Windows + Android (MuMu). [ ] `03_rhi_stress` (10k draw) chạy cả 4 platform; đo baseline CPU/GPU ms.
+- [x] Sample `02_textured_mesh` (index buffer, texture + sampler qua staging, depth reverse-Z transient, 4 bind set, dynamic UBO) chạy Windows + Android (MuMu).
+- [x] Sample `03_rhi_stress` (10k cube, 3 mode: dynamic UBO 1 draw/object, instanced, indirect) chạy Windows + Android (MuMu). Baseline CPU bên dưới. [ ] Chạy trên máy Low thật (issue #1), đo GPU ms (cần timestamp query trong RHI), macOS/iOS khi có Metal.
+
+Baseline `03_rhi_stress` 10 000 object, vsync tắt, trung bình sau 30 frame warmup (`update` = ghi 10k transform CPU, `record` = ghi command list → submit):
+
+| Máy | Build | dynamic (10k draw) | instanced (1 draw) | indirect (10k lệnh) |
+|---|---|---|---|---|
+| RTX 3060, Win11, GCC 16 | Release | frame 0.79 ms, update 0.40, record 0.33 | frame 0.49 ms, record 0.01 | frame 0.49 ms, record 0.01 |
+| RTX 3060, Win11, MSVC 14.51 | Debug | frame 8.96 ms, update 7.28, record 1.41 | frame 7.05 ms | frame 7.30 ms |
+| MuMu Player (x86_64, NVIDIA passthrough, 1920×1080) | Debug NDK | frame 8.2 ms, update 4.3, record 1.25 | frame 5.2 ms, record 0.15 | frame 5.2 ms, record 0.15 |
+
+Nhận xét: trên driver desktop 10k draw với dynamic offset chỉ tốn ~0.3 ms CPU, chi phí lớn nhất là update transform (sẽ đưa vào job system + SIMD). Số MuMu **không** đại diện cho mobile (CPU x86 dịch ARM, GPU desktop); con số quyết định RHI-vs-bgfx phải đo trên máy Low thật.
 
 **Deliverable:** số liệu draw call/ms trên 1 máy Low thật; quyết định cuối cùng giữ RHI tự viết hay chuyển bgfx (điểm quyết định có chủ đích, trước khi đầu tư renderer).
 

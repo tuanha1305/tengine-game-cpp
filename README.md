@@ -32,6 +32,7 @@ ctest --preset windows-gcc-debug
 ./build/windows-gcc-debug/samples/00_headless/sample_00_headless 300
 ./build/windows-gcc-debug/samples/01_triangle/sample_01_triangle          # Vulkan + SDL3, tam giác xoay
 ./build/windows-gcc-debug/samples/02_textured_mesh/sample_02_textured_mesh # cube texture + depth; thêm `90 --screenshot out.ppm` để chụp GPU readback
+./build/windows-gcc-release/samples/03_rhi_stress/sample_03_rhi_stress     # benchmark 10k draw: --objects N --mode dynamic|instanced|indirect|all --vsync
 ```
 
 Lần configure đầu kéo SDL3, Vulkan-Headers, volk, VMA, glslang qua git (vài phút). Không cần Vulkan SDK:
@@ -47,7 +48,7 @@ iOS (trên macOS): `cmake --preset ios-arm64`.
 ```
 engine/   core platform rhi resource renderer world animation physics vfx audio ui script net runtime
 framework/  MMO client stack (IGame)        tools/   cooker shaderc reflect unity_extract
-samples/    00_headless 01_triangle 02_textured_mesh   tests/   doctest
+samples/    00_headless 01_triangle 02_textured_mesh 03_rhi_stress   tests/   doctest
 shaders/    GLSL (Phase 0) + compiled/      platforms/ android ios desktop
 ```
 

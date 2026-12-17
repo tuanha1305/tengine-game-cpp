@@ -26,12 +26,12 @@ android {
                     "-DTE_BUILD_TOOLS=OFF",
                     "-DTE_BUILD_SHADERS=OFF" // dung shaders/compiled/*.spv.h da commit
                 )
-                targets += listOf("te_sample_01_triangle", "te_sample_02_textured_mesh")
+                targets += listOf("te_sample_01_triangle", "te_sample_02_textured_mesh", "te_sample_03_rhi_stress")
             }
         }
     }
 
-    // Moi sample = 1 flavor (khac applicationId + lib_name). ./gradlew :app:installTriangleDebug / installMeshDebug
+    // Moi sample = 1 flavor (khac applicationId + lib_name). ./gradlew :app:installTriangleDebug / installMeshDebug / installStressDebug
     flavorDimensions += "sample"
     productFlavors {
         create("triangle") {
@@ -45,6 +45,12 @@ android {
             applicationIdSuffix = ".mesh"
             manifestPlaceholders["teLibName"] = "te_sample_02_textured_mesh"
             manifestPlaceholders["teAppName"] = "TEngine Mesh"
+        }
+        create("stress") {
+            dimension = "sample"
+            applicationIdSuffix = ".stress"
+            manifestPlaceholders["teLibName"] = "te_sample_03_rhi_stress"
+            manifestPlaceholders["teAppName"] = "TEngine Stress"
         }
     }
 
