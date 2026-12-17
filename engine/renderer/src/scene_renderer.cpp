@@ -1,6 +1,7 @@
 #include <te/renderer/scene_renderer.h>
 
 #include <te/resource/asset_views.h>
+#include <te/resource/texture_decode.h>
 
 #include "compiled/scene_frag.glsl.h"
 #include "compiled/scene_frag.msl.h"
@@ -229,11 +230,53 @@ u32 SceneRenderer::getOrLoadTexture(AssetId id) {
         return ~0u;
     }
     const TextureHeader& h = *tv.header;
+    Format fmt = static_cast<Format>(h.format);
+    // Nguon upload: blob goc (mip lien tiep tu mipOffset[0]) hoac RGBA8 giai nen phan mem khi GPU khong co ASTC.
+    const u8* srcData = blob.data() + h.mipOffset[0];
+    u32 srcMipOffset[kTextureMaxMips];
+    u32 srcBytes = h.mipOffset[h.mipCount - 1] + h.mipSize[h.mipCount - 1] - h.mipOffset[0];
+    for (u32 m = 0; m < h.mipCount; ++m) {
+        srcMipOffset[m] = h.mipOffset[m] - h.mipOffset[0];
+    }
+    Vector<u8> decoded(systemAllocator(), MemTag::Renderer);
+    if (isCompressedFormat(fmt) && !deviceSupportsFormat(m_dev->caps(), fmt)) {
+        const bool astc = fmt >= Format::ASTC_4x4_UNORM && fmt <= Format::ASTC_8x8_SRGB;
+        if (!astc || !resource::hasAstcDecoder()) {
+            TE_LOG_WARN("renderer", "texture %016llx format %u: GPU khong ho tro, khong co decoder -> bo",
+                        static_cast<unsigned long long>(id), static_cast<unsigned>(fmt));
+            return ~0u;
+        }
+        u32 bw, bh, bb;
+        formatBlockInfo(fmt, bw, bh, bb);
+        const bool srgb = isSrgbFormat(fmt);
+        u32 total = 0;
+        for (u32 m = 0; m < h.mipCount; ++m) {
+            const u32 w = h.width >> m ? h.width >> m : 1u, hh = h.height >> m ? h.height >> m : 1u;
+            srcMipOffset[m] = total;
+            total = alignUp(total + w * hh * 4u, 16u);
+        }
+        decoded.resize(total);
+        for (u32 m = 0; m < h.mipCount; ++m) {
+            const u32 w = h.width >> m ? h.width >> m : 1u, hh = h.height >> m ? h.height >> m : 1u;
+            const Span<const u8> mip = tv.mip(m);
+            if (!resource::decodeAstcMip(bw, bh, srgb, mip.data(), mip.size(), w, hh, decoded.data() + srcMipOffset[m])) {
+                TE_LOG_WARN("renderer", "texture %016llx: giai nen ASTC mip %u loi", static_cast<unsigned long long>(id), m);
+                return ~0u;
+            }
+        }
+        if (m_stats.texturesDecoded == 0) {
+            TE_LOG_INFO("renderer", "GPU khong ho tro ASTC -> giai nen phan mem sang RGBA8 (desktop dev; VRAM x%u)", bw * bh * 4 / 16);
+        }
+        ++m_stats.texturesDecoded;
+        fmt = srgb ? Format::RGBA8_SRGB : Format::RGBA8_UNORM;
+        srcData = decoded.data();
+        srcBytes = total;
+    }
     TextureDesc td;
     td.width = h.width;
     td.height = h.height;
     td.mipLevels = h.mipCount;
-    td.format = static_cast<Format>(h.format);
+    td.format = fmt;
     td.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
     td.debugName = "scene_tex";
     GpuTexture gt;
@@ -244,26 +287,24 @@ u32 SceneRenderer::getOrLoadTexture(AssetId id) {
     if (!gt.tex.isValid()) {
         return ~0u;
     }
-    // staging: copy toan bo vung mip (tu mipOffset[0] den het) de giu offset tuong doi
-    const u32 base = h.mipOffset[0];
-    const u32 end = h.mipOffset[h.mipCount - 1] + h.mipSize[h.mipCount - 1];
+    // staging: copy toan bo vung mip (lien tiep) de giu offset tuong doi
     BufferDesc bd;
-    bd.size = end - base;
+    bd.size = srcBytes;
     bd.usage = BufferUsage::TransferSrc;
     bd.memory = MemoryUsage::CpuToGpu;
     bd.debugName = "scene_tex_staging";
     PendingUpload up;
-    up.staging = m_dev->createBuffer(bd, Span<const u8>(blob.data() + base, end - base));
+    up.staging = m_dev->createBuffer(bd, Span<const u8>(srcData, srcBytes));
     up.texture = gt.tex;
     up.mipCount = h.mipCount;
     for (u32 m = 0; m < h.mipCount; ++m) {
-        up.mipOffset[m] = h.mipOffset[m] - base;
+        up.mipOffset[m] = srcMipOffset[m];
     }
     m_uploads.pushBack(up);
     m_textures.pushBack(gt);
     const u32 idx = static_cast<u32>(m_textures.size() - 1);
     m_textureIndex.insert(id, idx);
-    m_stats.gpuTextureBytes += end - base;
+    m_stats.gpuTextureBytes += srcBytes;
     return idx;
 }
 

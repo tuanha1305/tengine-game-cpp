@@ -43,6 +43,7 @@ struct SceneRenderStats {
     f64 cullMs = 0, recordMs = 0;
     u32 lodHistogram[resource::kMeshMaxLods] = {};
     u32 meshes = 0, textures = 0, materials = 0, pipelines = 0;
+    u32 texturesDecoded = 0; // ASTC giai nen phan mem (GPU desktop khong ASTC)
     u64 gpuVertexBytes = 0, gpuIndexBytes = 0, gpuTextureBytes = 0;
 };
 

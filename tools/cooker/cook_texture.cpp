@@ -2,9 +2,11 @@
 
 #include <te/rhi/rhi.h>
 
+#include <astcenc.h>
 #include <stb_image.h>
 
 #include <cstring>
+#include <thread>
 
 namespace te::cook {
 
@@ -70,7 +72,121 @@ void downscaleToFit(DecodedImage& img, u32 maxSize) {
     }
 }
 
-u32 buildTextureBlob(const DecodedImage& img, bool srgb, Vector<u8>& outBlob) {
+const char* texEncodingName(TexEncoding e) {
+    switch (e) {
+    case TexEncoding::Rgba8: return "rgba8";
+    case TexEncoding::Astc4x4: return "astc4x4";
+    case TexEncoding::Astc6x6: return "astc6x6";
+    case TexEncoding::Astc8x8: return "astc8x8";
+    }
+    return "?";
+}
+
+bool parseTexEncoding(const std::string& s, TexEncoding& out) {
+    if (s == "rgba8") out = TexEncoding::Rgba8;
+    else if (s == "astc4x4") out = TexEncoding::Astc4x4;
+    else if (s == "astc6x6") out = TexEncoding::Astc6x6;
+    else if (s == "astc8x8") out = TexEncoding::Astc8x8;
+    else return false;
+    return true;
+}
+
+namespace {
+
+u32 blockDim(TexEncoding e) {
+    switch (e) {
+    case TexEncoding::Astc4x4: return 4;
+    case TexEncoding::Astc6x6: return 6;
+    case TexEncoding::Astc8x8: return 8;
+    case TexEncoding::Rgba8: break;
+    }
+    return 1;
+}
+
+rhi::Format gpuFormat(TexEncoding e, bool srgb) {
+    switch (e) {
+    case TexEncoding::Astc4x4: return srgb ? rhi::Format::ASTC_4x4_SRGB : rhi::Format::ASTC_4x4_UNORM;
+    case TexEncoding::Astc6x6: return srgb ? rhi::Format::ASTC_6x6_SRGB : rhi::Format::ASTC_6x6_UNORM;
+    case TexEncoding::Astc8x8: return srgb ? rhi::Format::ASTC_8x8_SRGB : rhi::Format::ASTC_8x8_UNORM;
+    case TexEncoding::Rgba8: break;
+    }
+    return srgb ? rhi::Format::RGBA8_SRGB : rhi::Format::RGBA8_UNORM;
+}
+
+} // namespace
+
+TextureEncoder::TextureEncoder(TexEncoding enc, f32 astcQuality, u32 threads)
+    : m_enc(enc), m_quality(astcQuality), m_threads(threads == 0 ? 1u : threads) {
+    if (m_enc == TexEncoding::Rgba8) {
+        return;
+    }
+    const u32 b = blockDim(m_enc);
+    for (u32 i = 0; i < 2; ++i) {
+        astcenc_config cfg{};
+        // [1] albedo sRGB: sai so tinh trong khong gian sRGB; alpha weight -> uu tien RGB noi alpha cao (bien la/luoi).
+        // [0] du lieu linear (control map splat, sau nay normal/mask): KHONG alpha weight, vi kenh A la du lieu
+        //     (alpha weight lam RGB sup ve 0 o block alpha ~ 0 -> trong so lop sai).
+        astcenc_error err = astcenc_config_init(i ? ASTCENC_PRF_LDR_SRGB : ASTCENC_PRF_LDR, b, b, 1, m_quality,
+                                                i ? ASTCENC_FLG_USE_ALPHA_WEIGHT : 0u, &cfg);
+        if (err == ASTCENC_SUCCESS) {
+            err = astcenc_context_alloc(&cfg, m_threads, &m_ctx[i]);
+        }
+        if (err != ASTCENC_SUCCESS) {
+            TE_LOG_ERROR("cooker", "astcenc %ux%u: %s", b, b, astcenc_get_error_string(err));
+            m_ctx[i] = nullptr;
+        }
+    }
+}
+
+TextureEncoder::~TextureEncoder() {
+    for (astcenc_context* c : m_ctx) {
+        if (c) {
+            astcenc_context_free(c);
+        }
+    }
+}
+
+bool TextureEncoder::encodeAstcMip(bool srgb, const u8* rgba, u32 w, u32 h, u8* out, usize outSize) {
+    astcenc_context* ctx = m_ctx[srgb ? 1 : 0];
+    if (!ctx) {
+        return false;
+    }
+    void* slices[1] = {const_cast<u8*>(rgba)};
+    astcenc_image img{};
+    img.dim_x = w;
+    img.dim_y = h;
+    img.dim_z = 1;
+    img.data_type = ASTCENC_TYPE_U8;
+    img.data = slices;
+    const astcenc_swizzle swz{ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A};
+    // Mip nho: 1 thread (tranh chi phi tao thread lon hon viec nen).
+    const u32 n = (static_cast<u64>(w) * h >= 64 * 64) ? m_threads : 1u;
+    astcenc_error errs[64] = {};
+    const u32 count = n > 64 ? 64 : n;
+    if (count == 1) {
+        errs[0] = astcenc_compress_image(ctx, &img, &swz, out, outSize, 0);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(count - 1);
+        for (u32 t = 1; t < count; ++t) {
+            workers.emplace_back([&, t] { errs[t] = astcenc_compress_image(ctx, &img, &swz, out, outSize, t); });
+        }
+        errs[0] = astcenc_compress_image(ctx, &img, &swz, out, outSize, 0);
+        for (std::thread& th : workers) {
+            th.join();
+        }
+    }
+    astcenc_compress_reset(ctx);
+    for (u32 t = 0; t < count; ++t) {
+        if (errs[t] != ASTCENC_SUCCESS) {
+            TE_LOG_ERROR("cooker", "astcenc nen %ux%u: %s", w, h, astcenc_get_error_string(errs[t]));
+            return false;
+        }
+    }
+    return true;
+}
+
+u32 TextureEncoder::encode(const DecodedImage& img, bool srgb, Vector<u8>& outBlob) {
     using namespace resource;
     TextureHeader h;
     h.header.type = static_cast<u16>(AssetType::Texture);
@@ -78,18 +194,33 @@ u32 buildTextureBlob(const DecodedImage& img, bool srgb, Vector<u8>& outBlob) {
                      ((!isPow2(img.width) || !isPow2(img.height)) ? TextureFlag_NonPow2 : 0u);
     h.width = static_cast<u16>(img.width);
     h.height = static_cast<u16>(img.height);
-    h.format = static_cast<u8>(srgb ? rhi::Format::RGBA8_SRGB : rhi::Format::RGBA8_UNORM);
-    // mip chain
+    const rhi::Format fmt = gpuFormat(m_enc, srgb);
+    h.format = static_cast<u8>(fmt);
+    // mip chain RGBA8
     std::vector<std::vector<u8>> mips;
     mips.emplace_back(img.rgba);
+    std::vector<u32> mw{img.width}, mh{img.height};
     u32 w = img.width, hgt = img.height;
     while ((w > 1 || hgt > 1) && mips.size() < kTextureMaxMips) {
         const u32 dw = w > 1 ? w / 2 : 1, dh = hgt > 1 ? hgt / 2 : 1;
         std::vector<u8> dst(static_cast<usize>(dw) * dh * 4);
         halve(mips.back().data(), w, hgt, dst.data(), dw, dh);
         mips.emplace_back(std::move(dst));
+        mw.push_back(dw);
+        mh.push_back(dh);
         w = dw;
         hgt = dh;
+    }
+    // ma hoa
+    if (m_enc != TexEncoding::Rgba8) {
+        for (usize i = 0; i < mips.size(); ++i) {
+            const usize bytes = static_cast<usize>(rhi::formatMipBytes(fmt, mw[i], mh[i]));
+            std::vector<u8> enc(bytes);
+            if (!encodeAstcMip(srgb, mips[i].data(), mw[i], mh[i], enc.data(), bytes)) {
+                return 0;
+            }
+            mips[i].swap(enc);
+        }
     }
     h.mipCount = static_cast<u8>(mips.size());
     u32 offset = static_cast<u32>(alignUp(sizeof(TextureHeader), static_cast<usize>(16)));

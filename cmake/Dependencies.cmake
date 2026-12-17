@@ -128,6 +128,40 @@ if(TE_BUILD_TOOLS AND TE_HOST_DESKTOP)
 endif()
 
 # ---------------------------------------------------------------------------
+# astcenc (Arm): encoder ASTC cho cooker + decoder phan mem cho runtime desktop (TE_ASTC_DECODE).
+# 1 ISA moi lan configure: x86-64 -> SSE4.1 (moi CPU tu 2008), arm64 -> NEON. Target: astcenc-<isa>-static.
+# ---------------------------------------------------------------------------
+if((TE_BUILD_TOOLS AND TE_HOST_DESKTOP) OR TE_ASTC_DECODE)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64|ARM64")
+    set(_te_astc_isa neon)
+    set(_te_astc_isa_opt "ASTCENC_ISA_NEON ON")
+  else()
+    set(_te_astc_isa sse4.1)
+    set(_te_astc_isa_opt "ASTCENC_ISA_SSE41 ON")
+  endif()
+  # astcenc o Debug (-O0 / /Od /RTC1) cham ~10x -> ep -O2 cho rieng thu vien nay (tool offline + decode dev).
+  set(_te_saved_debug_flags "${CMAKE_CXX_FLAGS_DEBUG}")
+  if(MSVC)
+    string(REGEX REPLACE "/RTC1|/Od" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+    set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} /O2")
+  else()
+    set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -O2")
+  endif()
+  CPMAddPackage(
+    NAME astcenc
+    GITHUB_REPOSITORY ARM-software/astc-encoder
+    GIT_TAG 5.3.0
+    SYSTEM YES
+    OPTIONS "ASTCENC_CLI OFF" "ASTCENC_WERROR OFF" "ASTCENC_UNIVERSAL_BUILD OFF" "ASTCENC_SHAREDLIB OFF"
+            "ASTCENC_UNITTEST OFF" ${_te_astc_isa_opt})
+  set(CMAKE_CXX_FLAGS_DEBUG "${_te_saved_debug_flags}")
+  add_library(te_astcenc INTERFACE)
+  target_link_libraries(te_astcenc INTERFACE astcenc-${_te_astc_isa}-static)
+  target_include_directories(te_astcenc SYSTEM INTERFACE "${astcenc_SOURCE_DIR}/Source")
+  set_target_properties(astcenc-${_te_astc_isa}-static PROPERTIES FOLDER "third_party")
+endif()
+
+# ---------------------------------------------------------------------------
 # Test & profiler
 # ---------------------------------------------------------------------------
 if(TE_BUILD_TESTS AND TE_HOST_DESKTOP)

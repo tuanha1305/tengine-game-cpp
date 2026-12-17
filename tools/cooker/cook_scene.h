@@ -1,4 +1,5 @@
 #pragma once
+#include "cook_texture.h"
 #include "cook_types.h"
 
 #include <te/resource/pak.h>
@@ -17,11 +18,12 @@ struct CookReport {
 // Dedupe texture (theo hash pixel) va mesh (theo hash blob) qua cache dung chung nhieu file.
 class SceneCooker {
 public:
-    explicit SceneCooker(const Options& opt) : m_opt(opt) {}
+    SceneCooker(const Options& opt, TextureEncoder& texEncoder) : m_opt(opt), m_texEncoder(texEncoder) {}
     bool cook(const ImportedScene& scene, resource::PakWriter& pak, CookReport& report);
 
 private:
     const Options& m_opt;
+    TextureEncoder& m_texEncoder;
     HashMap<u64, resource::AssetId> m_textureByHash; // pixelHash -> asset id
     HashMap<u64, resource::AssetId> m_meshByHash;    // contentHash -> asset id
 };

@@ -5,7 +5,9 @@ Pipeline asset offline (docs/02 §4.14, docs/06 §7). Phase 1 lát 1: **glTF/GLB
 ```
 te_cooker --input <file.glb|thu muc> [--output cooked] [--name <pak>] [--platform android|ios|desktop]
           [--tier low|mid|high|all] [--source-class production|licensed|reference] [--release]
-          [--max-texture N] [--no-lod] [--zstd N] [--verbose]
+          [--max-texture N] [--no-lod] [--zstd N] [--verbose] [--threads N]
+          [--texture-format auto|rgba8|astc4x4|astc6x6|astc8x8] [--astc-quality fastest|fast|medium|thorough]
+          [--overrides <file>] [--texture-dir <dir>]
 ```
 
 Mỗi file glTF → 1 asset `scenes/<stem>`; tất cả vào `<output>/<name>.pak`. `--tier low` ép `--max-texture 512`.
@@ -16,12 +18,25 @@ Mỗi file glTF → 1 asset `scenes/<stem>`; tất cả vào `<output>/<name>.pa
 | Bước | File | Việc làm |
 |---|---|---|
 | Import | `import_gltf.cpp` (cgltf) | Node DFS cha-trước-con, local matrix; primitive tam giác: pos/normal/uv0/color0/joints0/weights0, index; material: baseColor texture/factor, alphaMode, doubleSided; image nhúng hoặc uri. |
-| Texture | `cook_texture.cpp` (stb_image) | Giải mã RGBA8, hash pixel (khử trùng lặp qua nhiều file), thống kê alpha (coverage = tỉ lệ pixel alpha ≥ 128), downscale box ≤ `--max-texture`, mip chain đến 1×1 → `TextureHeader` (`RGBA8_SRGB`). ASTC/ETC2: lát sau. |
+| Texture | `cook_texture.cpp` (stb_image, astcenc) | Giải mã RGBA8, hash pixel (khử trùng lặp qua nhiều file), thống kê alpha (coverage = tỉ lệ pixel alpha ≥ 128), downscale box ≤ `--max-texture`, mip chain đến 1×1, mã hóa `--texture-format` (xem dưới) → `TextureHeader`. |
 | Material | `cook_material.cpp` | Phân loại theo **tên** (bảng dưới) + alpha texture → template; opaque ép single-sided; `MaterialHeader` (template, baseColor, cutoff, texture id, cờ 2 mặt / không ghi depth / `AlphaTest` cho trời có alpha / `Splat` + 4 texture lớp + tiling). |
 | Override | `cook_overrides.cpp` | File `--overrides` (xem dưới): theo **tên node** gán texture/template/màu/lớp splat hoặc `skip`, cho dữ liệu GLB thiếu material (Unity Terrain, nước, skybox). Texture tìm trong `--texture-dir` (mặc định `<glb>/../textures/<stem>`). |
 | Mesh | `cook_mesh.cpp` (meshoptimizer) | Sinh normal nếu thiếu, remap đỉnh trùng, optimize vertex cache → overdraw → fetch, LOD simplify 50/25/10 % (lock border; chỉ mesh ≥ 2k tri, skinned ≥ 3k), quantize: pos `i16x4` snorm theo AABB (dequant = offset/scale trong header), normal oct `i16x2`, uv `f16x2`, color `u8x4`, joints `u8x4` + weights `u8x4` (tổng 255) → `MeshHeader`; index u16 (u32 nếu > 65535 đỉnh). Khử trùng mesh theo hash blob. |
 | Scene | `cook_scene.cpp` | World transform mỗi node, `SceneRenderable {node, flags, mesh, material, worldBounds}`; material lớp trời (dome/panorama/billboard, xem bảng) hoặc object quá lớn (> 4 000 đơn vị) gắn cờ `Sky`: renderer vẽ theo camera ở độ sâu vô cực, không tính vào bounds cảnh. |
 | Pak | `te/resource/pak.h` | Entry zstd (bỏ nén nếu không nhỏ hơn), căn 16 byte, table + string table cuối file, hash nội dung từng entry. |
+
+## Định dạng texture (`--texture-format`)
+
+`auto` (mặc định) = `astc6x6` cho `--platform android|ios`, `rgba8` cho `desktop`. ASTC 6×6 = 3,56 bpp (RGBA8 32 bpp):
+`008_SZ` 65,6 MB RGBA8+mip → **7,5 MB**, pak 25 → 9 MB; encode ~1 s (12 thread, `medium`). Texture **màu** (albedo) mã hóa
+profile `LDR_SRGB` + alpha weight (giữ biên alpha cho lá/lưới) → format `*_SRGB`; texture **dữ liệu** (control map splat)
+mã hóa `LDR` linear, **không** alpha weight (kênh A là trọng số, alpha weight làm RGB sụp về 0) → `*_UNORM`.
+Thư viện astcenc luôn biên dịch -O2 kể cả build Debug (Debug chậm ~10×). ETC2 chưa làm: mọi GPU Android GLES3.1+/Vulkan
+và iOS A8+ trong tầm ngắm đều có ASTC LDR; chỉ thêm khi gặp thiết bị thật không có.
+
+Runtime desktop (`TE_ASTC_DECODE=ON` mặc định trên desktop): GPU PC không có ASTC (NVIDIA/AMD/Intel Vulkan) → `SceneRenderer`
+giải nén bằng astcenc sang RGBA8 khi nạp (dev dùng chung 1 pak với mobile; VRAM ×9). GLES desktop NVIDIA tự giả lập ASTC
+nên nạp thẳng. Mobile build không kéo astcenc vào binary.
 
 ## Phân loại material theo tên (pinyin base tham chiếu + tiếng Anh)
 
@@ -49,5 +64,5 @@ gốc, vị trí do script ngày-đêm của game đặt lúc chạy; chờ hệ
 
 ## Chưa làm (theo docs/06 §7)
 
-ASTC 6×6/4×4/8×8 + ETC2 (astcenc), pad non-pow2, gộp material + atlas theo zone, primitive Unity mặc định,
+ETC2 (chỉ khi cần), pad non-pow2, gộp material + atlas theo zone, primitive Unity mặc định,
 cắt cell 64 m + HLOD + PVS, skeleton/animation, pak theo zone + manifest phụ thuộc, incremental cache, chạy song song.

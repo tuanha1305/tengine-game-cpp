@@ -6,6 +6,8 @@
 #include "import_gltf.h"
 
 #include <te/platform/platform.h>
+
+#include <thread>
 #include <te/resource/pak.h>
 
 #include <algorithm>
@@ -26,7 +28,8 @@ void usage() {
     std::puts("te_cooker - TEngine asset cooker\n"
               "Usage: te_cooker --input <file.glb|dir> [--output <dir>] [--name <pak>] [--platform android|ios|desktop]\n"
               "                 [--tier low|mid|high|all] [--source-class production|licensed|reference] [--release]\n"
-              "                 [--max-texture N] [--no-lod] [--zstd N] [--verbose]\n"
+              "                 [--max-texture N] [--no-lod] [--zstd N] [--verbose] [--threads N]\n"
+              "                 [--texture-format auto|rgba8|astc4x4|astc6x6|astc8x8] [--astc-quality fastest|fast|medium|thorough]\n"
               "                 [--overrides <file>] [--texture-dir <dir>]  (gan texture/material theo ten node)\n"
               "Moi file .glb/.gltf trong input -> 1 scene asset; tat ca vao 1 pak <output>/<name>.pak\n"
               "(mac dinh name = ten file hoac ten thu muc).");
@@ -71,6 +74,13 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName) {
             o.zstdLevel = std::atoi(v.c_str());
         } else if (!std::strcmp(a, "--verbose")) {
             o.verbose = true;
+        } else if (!std::strcmp(a, "--texture-format")) {
+            if (!next(o.textureFormat)) return false;
+        } else if (!std::strcmp(a, "--astc-quality")) {
+            if (!next(o.astcQuality)) return false;
+        } else if (!std::strcmp(a, "--threads")) {
+            if (!next(v)) return false;
+            o.threads = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
         } else if (!std::strcmp(a, "--overrides")) {
             if (!next(o.overrides)) return false;
         } else if (!std::strcmp(a, "--texture-dir")) {
@@ -143,11 +153,34 @@ int main(int argc, char** argv) {
                 files.size(), opt.output.c_str(), pakName.c_str(), opt.platform.c_str(), opt.tier.c_str(),
                 opt.maxTexture, opt.lods ? 1 : 0, static_cast<int>(opt.sourceClass), opt.zstdLevel);
 
+    // Texture: auto theo platform. Desktop dev van chay duoc pak ASTC nho TE_ASTC_DECODE (giai nen phan mem).
+    std::string texFmt = opt.textureFormat;
+    if (texFmt == "auto") {
+        texFmt = (opt.platform == "android" || opt.platform == "ios") ? "astc6x6" : "rgba8";
+    }
+    TexEncoding texEnc;
+    if (!parseTexEncoding(texFmt, texEnc)) {
+        TE_LOG_ERROR("cooker", "--texture-format khong hop le: %s", texFmt.c_str());
+        return 1;
+    }
+    f32 astcQuality = 60.0f; // ASTCENC_PRE_MEDIUM
+    if (opt.astcQuality == "fastest") astcQuality = 0.0f;
+    else if (opt.astcQuality == "fast") astcQuality = 10.0f;
+    else if (opt.astcQuality == "medium") astcQuality = 60.0f;
+    else if (opt.astcQuality == "thorough") astcQuality = 98.0f;
+    else {
+        TE_LOG_ERROR("cooker", "--astc-quality khong hop le: %s", opt.astcQuality.c_str());
+        return 1;
+    }
+    const u32 threads = opt.threads ? opt.threads : (std::thread::hardware_concurrency() ? std::thread::hardware_concurrency() : 4u);
+    TE_LOG_INFO("cooker", "texture: %s, astc quality %s, %u thread", texFmt.c_str(), opt.astcQuality.c_str(), threads);
+    TextureEncoder texEncoder(texEnc, astcQuality, threads);
+
     Stopwatch total;
     resource::PakWriter pak;
     pak.setSourceClass(opt.sourceClass);
     pak.setCompression(resource::PakCompression::Zstd, opt.zstdLevel);
-    SceneCooker cooker(opt);
+    SceneCooker cooker(opt, texEncoder);
     CookReport rep;
     for (const fs::path& f : files) {
         const std::string fstr = f.string();
@@ -189,9 +222,9 @@ int main(int argc, char** argv) {
     TE_LOG_INFO("cooker", "pak '%s': %u asset, raw %.1f MB -> %.1f MB (zstd %d, %.0f ms)", outPath.c_str(),
                 pak.count(), static_cast<double>(rep.rawBytes) / 1e6, static_cast<double>(rep.pakBytes) / 1e6,
                 opt.zstdLevel, swPak.elapsedMs());
-    TE_LOG_INFO("cooker", "texture: %u decode, %u unique, %u downscale, %u non-pow2, %u alpha, %.1f MB RGBA8+mip",
+    TE_LOG_INFO("cooker", "texture: %u decode, %u unique, %u downscale, %u non-pow2, %u alpha, %u loi nen, %.1f MB %s+mip",
                 rep.tex.decoded, rep.tex.unique, rep.tex.downscaled, rep.tex.nonPow2, rep.tex.withAlpha,
-                static_cast<double>(rep.tex.pixelBytes) / 1e6);
+                rep.tex.encodeFailed, static_cast<double>(rep.tex.pixelBytes) / 1e6, texEncodingName(texEnc));
     TE_LOG_INFO("cooker", "mesh: %u primitive, %u unique, %u co LOD, %u sinh normal, %llu tri / %llu dinh (LOD0), "
                 "vb %.1f MB ib %.1f MB",
                 rep.mesh.primitives, rep.mesh.unique, rep.mesh.withLods, rep.mesh.generatedNormals,

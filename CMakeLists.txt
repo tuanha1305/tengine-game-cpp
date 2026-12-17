@@ -62,6 +62,12 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(TePlatform)
+# Desktop dev: giai nen ASTC bang phan mem (astcenc) khi GPU khong ho tro (NVIDIA/AMD/Intel desktop),
+# de 1 pak mobile chay duoc ca tren PC. Mobile: OFF (GPU co ASTC; khong keo astcenc vao binary).
+option(TE_ASTC_DECODE "Desktop: giai nen ASTC phan mem khi GPU khong ho tro" ${TE_HOST_DESKTOP})
+if(NOT TE_HOST_DESKTOP)
+  set(TE_ASTC_DECODE OFF)
+endif()
 include(TeCompiler)
 include(TeModule)
 include(Dependencies)

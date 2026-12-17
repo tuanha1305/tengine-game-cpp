@@ -19,6 +19,9 @@ struct Options {
     bool lods = true;
     int zstdLevel = 9;
     bool verbose = false;
+    std::string textureFormat = "auto"; // auto (android/ios: astc6x6, desktop: rgba8) | rgba8 | astc4x4 | astc6x6 | astc8x8
+    std::string astcQuality = "medium"; // fastest | fast | medium | thorough
+    u32 threads = 0;                   // 0 = so core
     std::string overrides;  // file override theo ten node
     std::string textureDir; // thu muc texture cho override (rong = <glb>/../textures/<stem>)
 };
@@ -85,7 +88,8 @@ struct CookedAsset {
 
 struct TextureStats {
     u32 decoded = 0, unique = 0, downscaled = 0, nonPow2 = 0, withAlpha = 0;
-    u64 pixelBytes = 0; // RGBA8 + mip, truoc nen pak
+    u64 pixelBytes = 0; // byte texture da ma hoa (+ mip), truoc nen pak
+    u32 encodeFailed = 0;
 };
 struct MeshStats {
     u32 primitives = 0, unique = 0, withLods = 0, generatedNormals = 0;

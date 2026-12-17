@@ -44,6 +44,13 @@ bool SceneCooker::cook(const ImportedScene& scene, resource::PakWriter& pak, Coo
     Stopwatch sw;
 
     // --- texture: giai ma, dedupe theo hash pixel, downscale, mip ---
+    // Anh du lieu (control map splat): ma hoa linear, khong alpha weight; con lai la mau sRGB.
+    std::vector<u8> isDataImage(scene.images.size(), 0);
+    for (const ImportedMaterial& m : scene.materials) {
+        if (m.splat && m.baseColorImage >= 0 && static_cast<usize>(m.baseColorImage) < isDataImage.size()) {
+            isDataImage[static_cast<usize>(m.baseColorImage)] = 1;
+        }
+    }
     std::vector<TexInfo> texInfo(scene.images.size());
     for (usize i = 0; i < scene.images.size(); ++i) {
         DecodedImage img;
@@ -69,7 +76,10 @@ bool SceneCooker::cook(const ImportedScene& scene, resource::PakWriter& pak, Coo
             ++rep.tex.withAlpha;
         }
         Vector<u8> blob;
-        buildTextureBlob(img, /*srgb*/ true, blob);
+        if (m_texEncoder.encode(img, /*srgb*/ isDataImage[i] == 0, blob) == 0) {
+            ++rep.tex.encodeFailed;
+            continue;
+        }
         const std::string path = "textures/" + hex16(img.pixelHash);
         const AssetId id = makeAssetId(path.c_str());
         if (!pak.contains(id)) {

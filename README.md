@@ -49,13 +49,14 @@ iOS (trên macOS): `cmake --preset ios-arm64`.
 ### Cook asset & xem cảnh (Phase 1)
 
 ```bash
-# glTF/GLB -> pak (texture mip, mesh quantize + LOD, material theo tên, zstd). Asset tham chiếu: --source-class reference
+# glTF/GLB -> pak (texture ASTC 6x6 + mip, mesh quantize + LOD, material theo tên, zstd). Asset tham chiếu: --source-class reference
 build/windows-gcc-debug/tools/cooker/te_cooker --input <file.glb|thu muc> --output cooked --source-class reference \
     [--overrides tools/cooker/overrides/<ten>.txt]   # terrain splat / nước / bỏ node, khi GLB thiếu material
 build/windows-gcc-debug/samples/10_scene_viewer/sample_10_scene_viewer --pak cooked/<ten>.pak --scene <ten>
 ```
 
 Định dạng asset runtime: `engine/resource/include/te/resource/asset_format.h`; pipeline cooker: [tools/cooker](tools/cooker/README.md).
+Pak ASTC chạy được trên PC không có ASTC nhờ giải nén phần mềm (`-DTE_ASTC_DECODE=ON`, mặc định trên desktop).
 `cooked/` và `*.pak` nằm trong `.gitignore`; pak có `sourceClass = Reference` bị runtime từ chối khi build với
 `-DTE_ALLOW_REFERENCE_ASSETS=OFF` (build ship) và cooker từ chối `--release`.
 

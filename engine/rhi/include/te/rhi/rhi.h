@@ -83,6 +83,13 @@ enum class Format : u8 {
 };
 TE_API bool isDepthFormat(Format f);
 TE_API bool isCompressedFormat(Format f);
+TE_API bool isSrgbFormat(Format f);
+// Kich thuoc block (1x1 voi format thuong) va so byte moi block. Byte 1 mip = ceil(w/bw)*ceil(h/bh)*bytes.
+TE_API void formatBlockInfo(Format f, u32& blockW, u32& blockH, u32& blockBytes);
+TE_API u64 formatMipBytes(Format f, u32 width, u32 height);
+struct DeviceCaps;
+// Format nen co dung duoc tren device nay khong (ASTC/ETC2/BC theo caps). Format thuong: luon true.
+TE_API bool deviceSupportsFormat(const DeviceCaps& caps, Format f);
 
 enum class BufferUsage : u16 {
     None = 0,
