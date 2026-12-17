@@ -1,0 +1,81 @@
+# 05. Roadmap & tổ chức
+
+> Nguyên tắc: **vertical slice sớm trên máy Low thật**. Không có giai đoạn nào kết thúc mà chưa chạy trên điện thoại.
+
+---
+
+## 1. Phase 0 — Nền móng (tuần 1–8)
+
+Mục tiêu: tam giác → mesh xoay có texture trên **Windows (Vulkan), Android (Vulkan + GLES3), iOS (Metal)** từ cùng codebase; CI xanh.
+
+- [ ] Repo, CMake presets, CPM, clang-format/tidy, GitHub Actions 4 platform build.
+- [ ] `core/`: allocators + tag, containers, math (test doctest), handle/SlotMap, job system, log, CVar, Tracy hook.
+- [ ] `platform/`: desktop SDL3 host; Android GameActivity + Swappy + lifecycle surface recreate; iOS UIKit + CAMetalLayer.
+- [ ] `rhi/`: interface + `null` backend + **Vulkan** backend (swapchain, render pass, pipeline, bind group, upload ring, pipeline cache). Metal backend. GLES3 backend tối thiểu (clear + draw + texture).
+- [ ] `shaderc`: Slang → SPIR-V → SPIRV-Cross (MSL/ESSL) + reflection JSON, tích hợp CMake custom command.
+- [ ] Sample `01_triangle`, `02_textured_mesh`, `03_rhi_stress` (10k draw) chạy cả 4 platform; đo baseline CPU/GPU ms.
+
+**Deliverable:** số liệu draw call/ms trên 1 máy Low thật; quyết định cuối cùng giữ RHI tự viết hay chuyển bgfx (điểm quyết định có chủ đích, trước khi đầu tư renderer).
+
+## 2. Phase 1 — Asset & renderer lõi (tuần 9–20)
+
+- [ ] `cooker` incremental: glTF import, meshoptimizer (quantize, LOD), astcenc/ETC2, KTX2, pak + manifest; `resource/` async loader + VFS + refcount + budget.
+- [ ] `renderer/`: RenderGraph, RenderWorld, frustum culling SIMD, sort key, instancing, material template + permutation manifest, clustered forward CPU, NPR + PBR-lite shader, sky, fog, tonemap+LUT subpass.
+- [ ] `world/`: EnTT, transform hierarchy, prefab blob, camera, input mapping.
+- [ ] Terrain CDLOD + splat, nước đơn giản.
+- [ ] Debug overlay stats, debug views, RenderDoc/AGI markers.
+- [ ] Sample `10_scene_viewer`: load cảnh 1 cell tiên hiệp 100k tri, 150 draw call, 30 FPS máy Low.
+
+## 3. Phase 2 — Nhân vật, thế giới, UI, script (tuần 21–34)
+
+- [ ] `animation/` ozz: blend tree, layer, anim LOD, GPU skinning, instanced crowd 100 nhân vật.
+- [ ] Shadow (blob / CSM theo tier), lightmap baker + probe SH trong cooker.
+- [ ] World cell streaming + HLOD + PVS cook, ngân sách cell theo tier; soak test memory.
+- [ ] Collision core + Recast/Detour + capsule controller; click-to-move.
+- [ ] `vfx/` particles + ubershader + half-res pass + fill budget.
+- [ ] `ui/` retained + Yoga + FreeType + atlas + virtualized list; `script/` Luau VM + codegen binding + hot-reload desktop.
+- [ ] `audio/` miniaudio bus/voice pool.
+- [ ] Editor ImGui v0: đặt object, chỉnh material, play-in-editor, device remote.
+- [ ] Sample `20_town`: thành phố 1 cell, 60 nhân vật, UI inventory/chat, NPC đối thoại Luau, 30 FPS máy Low, ≤ 600 MB.
+
+## 4. Phase 3 — MMO vertical slice (tuần 35–48)
+
+- [ ] `net/`: KCP + TCP transport, session crypto libsodium, FlatBuffers protocol codegen (C++/Luau), network simulator.
+- [ ] `framework/`: replication (snapshot interp, prediction/reconciliation), AOI, login/patch/CDN flow, server dev tối giản (hoặc tích hợp server thật của team).
+- [ ] Combat loop: skill cast → server → hiệu ứng, damage number, target lock, cooldown — đều bằng Luau + data.
+- [ ] Quality tier auto-detect + governor (memory/thermal), dynamic resolution, pipeline warm-up list.
+- [ ] Crash report (Crashpad/Crashlytics), analytics hook, size report CI.
+- [ ] **Vertical slice:** 2 cell thế giới mở + 1 phó bản, 100 người chơi bot trong AOI, 30 FPS Redmi 9 / iPhone 8, 2 giờ không crash, ≤ 600 MB.
+
+## 5. Phase 4 — Hoàn thiện & mở rộng (tuần 49+)
+
+- Tối ưu theo profile máy thật (test farm), GLES3 driver blacklist, Jolt module tier Mid+, bloom/MSAA tier High.
+- Editor v1 cho team nội dung; pipeline artist (Blender/Maya exporter → glTF chuẩn).
+- Tool: memory/size dashboard, replay/record network, automated UI test.
+- Nghiên cứu sau: Vulkan 1.3 dynamic rendering path, GPU-driven culling tier High, time-of-day đầy đủ.
+
+---
+
+## 6. Đội ngũ gợi ý (tối thiểu để kịp roadmap)
+
+| Vai trò | Số | Phase tập trung |
+|---|---|---|
+| Engine/graphics (RHI, renderer, shader) | 2 | 0–2 |
+| Engine core/tools (core, resource, cooker, editor, build/CI) | 1–2 | 0–2 |
+| Gameplay/framework (ECS, anim, nav, UI, Luau binding) | 1–2 | 2–3 |
+| Network client (+ phối hợp server) | 1 | 3 |
+| Technical artist (pipeline, material, VFX, budget) | 1 | 1–4 |
+| QA device/perf (test farm, soak, số liệu) | 1 | 1–4 |
+
+Nếu team nhỏ hơn: cắt Metal backend ở Phase 0 (iOS đi sau 1 phase), dùng bgfx thay RHI, bỏ editor (data-driven bằng Blender + JSON).
+
+---
+
+## 7. Mốc quyết định (decision gates)
+
+| Thời điểm | Câu hỏi | Dữ liệu cần |
+|---|---|---|
+| Cuối Phase 0 | Giữ RHI tự viết hay bgfx? | ms/draw call, thời gian đã tốn, số bug driver gặp |
+| Cuối Phase 1 | NPR hay PBR làm chuẩn art? | GPU ms per shading model trên máy Low, feedback art |
+| Giữa Phase 2 | Có cần `armeabi-v7a`? ETC2 pak riêng? | Play Console device reach dự kiến thị trường mục tiêu |
+| Cuối Phase 3 | Ship 30 FPS hay cho phép 60 FPS tier Mid? | Nhiệt/pin đo thực tế 1 giờ |

@@ -1,0 +1,62 @@
+# Build
+build/
+out/
+cmake-build-*/
+.cache/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+compile_commands.json
+
+# IDE
+.vs/
+.vscode/
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*.user
+*.suo
+
+# Android
+platforms/android/.gradle/
+platforms/android/**/build/
+platforms/android/local.properties
+platforms/android/.cxx/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# iOS / macOS
+platforms/ios/**/xcuserdata/
+platforms/ios/**/*.xcworkspace/xcshareddata/
+DerivedData/
+*.ipa
+*.dSYM/
+.DS_Store
+
+# Asset pipeline output
+cooked/
+*.pak
+cache/cooker/
+
+# Profiling / logs
+*.tracy
+*.log
+
+# Secrets / local
+.env
+*.local
+.claude/settings.local.json

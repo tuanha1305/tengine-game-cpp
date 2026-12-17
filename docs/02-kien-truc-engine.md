@@ -1,0 +1,374 @@
+# 02. Kiến trúc engine
+
+> Tên tạm: **Tien Engine** (đổi sau). Phạm vi: *engine client* cho MMORPG 3D mobile + bộ tool offline. Server không nằm trong tài liệu này, nhưng vài module (math, navmesh, net protocol, ECS) được thiết kế để dùng lại phía server.
+
+---
+
+## 1. Nguyên tắc thiết kế (bắt buộc tuân thủ)
+
+1. **Ngân sách trước, feature sau.** Mọi hệ thống có ngân sách bộ nhớ và thời gian khai báo tường minh (xem [04](04-ngan-sach-bo-nho-hieu-nang.md)). Feature nào không fit ngân sách tier Low thì phải tắt được bằng cấu hình.
+2. **Data-oriented.** Dữ liệu nóng nằm trong mảng liên tục (SoA khi cần), không cây con trỏ. Entity = id, component = dữ liệu thuần, logic nằm trong system.
+3. **Handle, không pointer.** Mọi tài nguyên (texture, mesh, buffer, pipeline, entity, asset) tham chiếu bằng handle 32-bit (index + generation). Cho phép defragment, streaming, hot-reload, phát hiện use-after-free.
+4. **Không cấp phát heap trong frame loop** ở steady state. Dùng frame arena (reset mỗi frame), pool, ring buffer. `operator new` toàn cục bị tag và đếm; CI fail nếu số alloc/frame vượt ngưỡng.
+5. **Không exception, không RTTI**, không `std::shared_ptr` trong runtime, hạn chế `std::string`/`std::map`/`std::function` trong hot path. Có container riêng (`Vector`, `HashMap`, `FixedString`, `Span`) nhận allocator.
+6. **Mọi I/O đều async.** Không block main/render thread vì file, mạng hay compile pipeline.
+7. **Hai luồng chính + worker pool.** Main (simulation) và Render tách biệt, giao tiếp bằng dữ liệu double-buffer bất biến. Worker pool chạy job graph.
+8. **Tile-based GPU first.** Render pass khai báo load/store tường minh; không đọc lại framebuffer giữa pass trừ khi có chủ đích; depth & RT trung gian memoryless khi có thể.
+9. **Offline > runtime.** Mọi thứ có thể tính trước (shader, LOD, lightmap, navmesh, atlas, bytecode Luau, visibility) đều được cook offline; runtime chỉ load và chạy.
+10. **Tách engine / game framework / game.** Engine không biết "tiên hiệp" là gì. Game framework biết MMO là gì. Game (Luau + data) biết tiên hiệp là gì.
+11. **Desktop là first-class dev target.** Windows (Vulkan) và macOS (Metal) chạy cùng runtime để tool, editor, test, CI nhanh. Không có tính năng chỉ chạy trên device.
+12. **Deterministic nơi cần.** Logic gameplay dự đoán (prediction) dùng fixed-point hoặc float có kiểm soát để khớp server.
+
+---
+
+## 2. Sơ đồ tầng
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│  GAME (Luau scripts + data)   : quest, skill, UI screens, tiên hiệp   │
+├──────────────────────────────────────────────────────────────────────┤
+│  GAME FRAMEWORK (C++)         : MMO client stack                      │
+│   - NetClient (KCP/TCP, session, protocol FlatBuffers)                │
+│   - Replication (snapshot interp, prediction, AOI)                    │
+│   - Character/Combat/Inventory data models exposed to Luau            │
+│   - Login/Patch/CDN flow, Analytics, Platform services (IAP, push)    │
+├──────────────────────────────────────────────────────────────────────┤
+│  ENGINE HIGH-LEVEL                                                    │
+│   World/Scene (EnTT)  Streaming  Animation(ozz)  Nav(Detour)          │
+│   Collision   Particles/VFX   Audio(miniaudio)   UI + Text            │
+│   Script runtime (Luau + bindings)   Camera   Input mapping           │
+├──────────────────────────────────────────────────────────────────────┤
+│  RENDERER                                                             │
+│   RenderGraph  Culling(frustum/occlusion/LOD/HLOD)  Material/Shader   │
+│   Lighting(clustered forward)  Shadow  Terrain  Sky  Post  Debug draw │
+├──────────────────────────────────────────────────────────────────────┤
+│  RESOURCE                                                             │
+│   AssetRegistry  Pak/VFS  Async loader  Streaming budgets  Hot-reload │
+├──────────────────────────────────────────────────────────────────────┤
+│  RHI (Render Hardware Interface)                                      │
+│   Device  Queue  CommandList  Buffer/Texture/Sampler  Pipeline        │
+│   BindGroup  RenderPass  Fence/Semaphore  Query                       │
+│   backends: vulkan/   metal/   gles3/                                 │
+├──────────────────────────────────────────────────────────────────────┤
+│  PLATFORM                                                             │
+│   android/ (AGDK: GameActivity, Swappy, Oboe, MemoryAdvice)           │
+│   ios/ (UIKit, CAMetalLayer, CADisplayLink)   desktop/ (SDL3)         │
+│   Window/Surface  Input  FileSystem  Time  Thread  Net socket  Sensors│
+├──────────────────────────────────────────────────────────────────────┤
+│  FOUNDATION (core)                                                    │
+│   Memory(allocators, tags)  Containers  Math(SIMD)  Handle/Pool       │
+│   Job system  Log/Assert  Hash  Reflection(codegen)  Serialization    │
+│   Profiler hooks(Tracy)  Config/CVar  Event bus  String/UTF-8         │
+└──────────────────────────────────────────────────────────────────────┘
+          │  dùng chung với TOOLS (desktop only)
+          ▼
+   tools/cooker (asset compiler)  tools/editor (ImGui)  tools/shaderc(Slang)
+```
+
+**Quy tắc phụ thuộc:** chỉ được phụ thuộc xuống dưới. Renderer không include Scene; Scene không include Net; RHI không biết Resource. Vi phạm bị chặn bởi CMake target visibility (`PRIVATE`/`PUBLIC` nghiêm ngặt) và include-what-you-use.
+
+---
+
+## 3. Mô hình luồng & vòng lặp frame
+
+```
+ Main thread (Simulation)            Render thread                 Workers (N = big cores)
+ ────────────────────────            ─────────────                 ────────────────────────
+ poll platform events                wait FrameData[f-1]           jobs: culling, anim sampling,
+ net recv → apply snapshots          build RenderGraph             particle sim, nav queries,
+ script tick (Luau)                  record command lists          asset decode, mesh upload prep
+ fixed-step sim (prediction)         (parallel per pass via jobs)  audio mixing (riêng 1 thread RT)
+ animation update (jobs)             submit → present (Swappy)
+ extract → FrameData[f]  ──────────▶
+ (visible renderables, transforms,
+  bones, lights, UI vertices)
+```
+
+- **FrameData** là snapshot bất biến (POD, arena-allocated) do main thread sinh ra sau khi extract; render thread chỉ đọc. Có 2 bộ (double buffer); render chậm → main chờ (không cho rơi frame lệch pha > 1).
+- **Fixed timestep** cho simulation/prediction (ví dụ 20 Hz khớp tick server; 30 Hz nếu combat yêu cầu), render chạy theo vsync (30/60 Hz theo tier). Interpolation render giữa 2 tick.
+- **Job system:** job graph nhỏ, mỗi job ≥ ~20 µs; `parallel_for` với grain tự động. Worker pin vào big core; trên máy 8 core (4+4) thường dùng 3 worker + main + render. Có "thermal governor": khi hệ điều hành báo throttling (Android `ThermalStatus`, iOS `ProcessInfo.thermalState`) → giảm render scale/anim rate trước, giảm worker sau.
+
+---
+
+## 4. Các module chi tiết
+
+### 4.1 `core/` (Foundation)
+
+| Thành phần | Thiết kế |
+|---|---|
+| `memory/` | `IAllocator` interface tối giản (`alloc(size, align)`, `free`, `realloc`). Impl: `SystemAllocator` (mimalloc), `LinearAllocator` (frame arena), `PoolAllocator`, `StackAllocator`, `TlsfAllocator` (cho GPU memory sub-allocation & asset heap). Mọi allocator nhận `MemTag` (enum theo hệ thống) để thống kê. |
+| `containers/` | `Vector<T, Alloc>`, `FixedVector<T,N>`, `HashMap` (open addressing, robin hood), `SlotMap<T>` (handle+generation), `RingBuffer`, `Span`, `BitSet`, `IntrusiveList`. |
+| `math/` | `float2/3/4`, `quat`, `float3x4` (affine, 48 byte, dùng cho transform/bone), `float4x4`, `AABB`, `OBB`, `Sphere`, `Plane`, `Frustum`, SIMD NEON/SSE. Có `fixed32` cho logic deterministic. |
+| `jobs/` | `JobSystem::run(job, deps...)`, `parallel_for`, `Counter` wait. Không fiber (giữ đơn giản & ít stack memory trên mobile). |
+| `handle/` | `Handle<T>` 32-bit (20 bit index, 12 bit gen) → tối đa 1M object/loại. |
+| `log/`, `assert/` | Log theo channel & level, ring buffer trong RAM để gửi kèm crash report. `TE_ASSERT` chỉ debug/dev. |
+| `reflection/` | Metadata sinh bằng **codegen** (script Python/Clang-based `tools/reflect`) từ `TE_REFLECT()` macro → dùng cho serialization, Luau binding, editor inspector. Không RTTI. |
+| `serialization/` | Binary POD blob (versioned, memcpy) cho runtime; JSON (yyjson) cho config/tool. |
+| `config/` | CVar hệ thống: mọi tham số tier/quality là CVar, override được từ file, server, console debug. |
+| `event/` | Event queue theo type id, không `std::function`. |
+| `string/` | `StringView`, `FixedString<N>`, `StringId` (hash 64-bit FNV/xxHash, có bảng reverse ở dev build). |
+
+### 4.2 `platform/`
+
+Interface thuần ảo nhỏ + impl theo platform. Những gì thuộc về platform:
+
+- App lifecycle (pause/resume/low-memory/surface lost) → engine có state machine rõ ràng; **surface lost/recreate** trên Android là ca thường gặp, RHI phải tái tạo swapchain mà không mất tài nguyên.
+- Input: touch (multi-touch, gesture tối thiểu), gamepad (AGDK GameController), bàn phím (desktop), IME text input (GameTextInput / UITextField ẩn).
+- File system: APK asset / OBB / Play Asset Delivery; iOS bundle / ODR; thư mục cache & persistent; `mmap` khi có thể.
+- Time: monotonic ns; vsync callback (CADisplayLink / Choreographer qua Swappy).
+- Thread: tạo, đặt tên, affinity (Android), priority (iOS QoS).
+- Net socket: UDP/TCP non-blocking, phát hiện đổi mạng (WiFi↔4G) để reconnect.
+- Memory signals: Android Memory Advice + `onTrimMemory`; iOS `didReceiveMemoryWarning`, `os_proc_available_memory()`.
+- Thermal: `PowerManager.ThermalStatus` / `thermalState`.
+- Device info: GPU name/driver (để áp blacklist/whitelist backend), RAM tổng, tier gợi ý.
+
+### 4.3 `rhi/` (Render Hardware Interface)
+
+API kiểu Metal/WebGPU: **explicit nhưng không quá thấp**; không expose barrier thô cho người dùng (backend tự suy ra từ RenderGraph usage).
+
+```cpp
+// Phác thảo API (không phải code cuối)
+struct Device {
+  BufferHandle   createBuffer(const BufferDesc&);
+  TextureHandle  createTexture(const TextureDesc&);   // có cờ Memoryless/Transient
+  SamplerHandle  createSampler(const SamplerDesc&);
+  ShaderHandle   createShader(Span<const u8> blob);    // SPIR-V / MSL lib / ESSL
+  PipelineHandle createRenderPipeline(const RenderPipelineDesc&);  // cache theo hash
+  PipelineHandle createComputePipeline(const ComputePipelineDesc&); // GLES3.0: không hỗ trợ
+  BindGroupLayoutHandle createBindGroupLayout(const BindGroupLayoutDesc&);
+  BindGroupHandle createBindGroup(const BindGroupDesc&);          // persistent hoặc transient/frame
+  CommandList*   beginCommandList(QueueType);
+  void           submit(Span<CommandList*>, Fence*);
+  void           present(Swapchain&);
+  DeviceCaps     caps;   // astc, etc2, compute, maxTextureSize, subpassInput, memoryless, ...
+};
+struct CommandList {
+  void beginRenderPass(const RenderPassDesc&);   // color[i].load/store, depth.load/store, memoryless OK
+  void nextSubpass();                            // Vulkan subpass / Metal tile shading / GLES: fallback 2 pass
+  void setPipeline(PipelineHandle);
+  void setBindGroup(u32 set, BindGroupHandle, Span<u32> dynamicOffsets);
+  void setVertexBuffer(u32 slot, BufferHandle, u64 offset);
+  void setIndexBuffer(BufferHandle, IndexFormat, u64 offset);
+  void draw / drawIndexed / drawIndexedIndirect / drawIndexedInstanced(...);
+  void dispatch(...);
+  void endRenderPass();
+  void copyBufferToTexture / copyBuffer(...);
+  void pushDebugGroup / popDebugGroup(...);
+};
+```
+
+Điểm thiết kế quan trọng:
+
+- **Bind model 4 set:** set0 = per-frame (camera, time, lights cluster), set1 = per-pass, set2 = per-material (texture + uniform), set3 = per-draw (dynamic offset vào ring buffer transform/bone). GLES3 mô phỏng bằng UBO binding point + texture unit mapping do SPIRV-Cross reflect.
+- **Pipeline cache** 2 tầng: hash desc → handle trong RAM; Vulkan `VkPipelineCache` + Metal binary archive lưu disk, **warm-up lúc loading screen** từ danh sách pipeline đã thu ở offline/QA (tránh hitch khi compile lần đầu — Vulkan driver vẫn compile SPIR-V → ISA runtime).
+- **Transient resource**: texture có cờ `Transient` được RenderGraph alias bộ nhớ (Vulkan: 1 `VkDeviceMemory` heap TLSF; Metal: `MTLHeap`; GLES: không alias).
+- **Upload**: staging ring buffer per frame (Vulkan/Metal) + copy queue nếu có; GLES: `glBufferSubData` theo lô tại đầu frame.
+- **Device loss / surface recreate**: tất cả object RHI là handle → tái tạo trong suốt với layer trên.
+- **GLES3.0 backend là tập con**: không compute, không subpass thật (dùng `GL_EXT_shader_framebuffer_fetch` nếu có, nếu không fallback 2 pass), không indirect draw, không SSBO (dùng UBO 16 KB + texture buffer). Renderer phải có đường đi cho `caps.compute == false`.
+- **Validation**: dev build bật Vulkan validation layer / Metal API validation; có backend `null` để chạy unit test headless.
+
+### 4.4 `renderer/`
+
+Xem chi tiết kỹ thuật ở [03-rendering-mobile.md](03-rendering-mobile.md). Về kiến trúc:
+
+- **RenderGraph** (frame graph): pass khai báo input/output resource, graph tự sắp xếp, cull pass không dùng, suy ra barrier/layout, alias transient, gộp pass liên tiếp cùng attachment thành **subpass** khi backend cho phép (quan trọng trên TBDR).
+- **RenderWorld**: dữ liệu render tách khỏi ECS: mảng `Renderable {meshHandle, materialHandle, transformIdx, bounds, lodGroup, flags}`, `Light[]`, `Decal[]`, `ParticleEmitterGPU[]`. Main thread extract → FrameData.
+- **Culling pipeline (jobs):** frustum (SIMD, AABB SoA) → occlusion (software rasterizer độ phân giải thấp theo kiểu Masked Occlusion Culling, hoặc precomputed PVS theo world cell cho tier Low) → LOD select theo screen-size → HLOD cho xa.
+- **Batching:** sort key 64-bit (pass | pipeline | material | depth); **GPU instancing** tự động với mesh+material giống nhau; transform/bone vào ring buffer dynamic offset. Mục tiêu: ≤ 300 draw call tier Low.
+- **Material system:** `MaterialTemplate` (Slang module + tham số + state) cook offline thành danh sách pipeline permutation hữu hạn (`FeatureBits`: skinned, instanced, alphaTest, lightmap, fog, shadowRecv…). `MaterialInstance` = tham số + texture handle. **Không có shader graph runtime.**
+- **Shader permutation** được **giới hạn tường minh** trong manifest; cooker báo lỗi nếu vượt N (ví dụ 2.000 pipeline toàn game).
+- **Debug draw & stats** overlay (dev build).
+
+### 4.5 `resource/`
+
+- **AssetId** = hash 64 của đường dẫn logic. **AssetRegistry** load từ manifest (danh sách asset, kích thước, hash nội dung, phụ thuộc, pak chứa nó).
+- **VFS** (virtual file system): mount nhiều nguồn ưu tiên: `cache/` (đã tải CDN) > `pad/` (Play Asset Delivery / ODR) > `apk/`. Đọc qua `mmap` khi được.
+- **Loader async** theo job: đọc → giải nén (zstd/LZ4) → parse (memcpy POD) → "finalize" trên render thread (upload GPU) hoặc main thread (đăng ký ECS). Mỗi loại asset có `IAssetLoader`.
+- **Refcount + LRU + budget:** mỗi loại asset có ngân sách byte; khi vượt, evict theo LRU trong số asset refcount = 0; nếu vẫn vượt → yêu cầu streaming system hạ mip/LOD.
+- **Streaming texture mip**: texture lưu theo mip chain tách rời (mip nhỏ trong pak chính, mip lớn streaming). Quyết định mip mong muốn từ screen-space feedback đơn giản (khoảng cách + kích thước UV) tính khi culling.
+- **Hot-reload** trên desktop (file watcher) cho mọi asset, kể cả shader & Luau; trên device qua lệnh network từ editor.
+- **Patch/CDN**: manifest versioned; tải diff; verify hash; atomic swap; resumable. Chạy nền trong khi chơi (background download với giới hạn băng thông).
+
+### 4.6 `world/` (Scene, ECS, streaming)
+
+- **EnTT registry** là nguồn sự thật của gameplay. Component cốt lõi: `LocalTransform`, `WorldTransform` (cache), `Parent/Children`, `Bounds`, `MeshRenderer`, `SkinnedMesh`, `Light`, `Camera`, `Collider`, `NavAgent`, `AudioSource`, `ParticleEmitter`, `Script` (Luau ref), `NetReplicated`.
+- **Transform system** cập nhật world matrix theo thứ tự depth (mảng đã sort, dirty flag), chạy song song theo subtree gốc.
+- **Spatial index:** loose grid 2 tầng (cell world 64 m × 64 m → sub-cell 8 m) cho query gần (AOI, target selection, audio); BVH tĩnh cho collision static.
+- **World streaming:** thế giới chia **cell 64 m** (cấu hình). Mỗi cell = 1 pak nhỏ gồm: mesh tĩnh instanced, terrain patch, lightmap, navmesh tile, collision, spawn data. Load theo vòng tròn ưu tiên quanh camera + hướng di chuyển; **ngân sách cell đã load theo tier** (Low: 3×3, High: 5×5). Unload khi ra khỏi vòng + hysteresis. Dùng HLOD cell xa (1 mesh gộp/cell, 1 atlas).
+- **Prefab**: cook offline thành blob entity+component; instantiate = memcpy + fixup handle.
+- **Level of simulation**: NPC/người chơi xa giảm tần số anim, tắt collision, tắt VFX.
+
+### 4.7 `animation/`
+
+- ozz-animation: skeleton + animation nén, sampling job, blending (1D/2D blend tree, additive, layer mask), IK đơn giản (two-bone cho chân/tay), root motion đọc từ server hoặc local.
+- Kết quả bone → `float3x4[]` vào ring buffer GPU. Skinning GPU (4 bone/vertex, tier Low 2 bone).
+- **Anim LOD**: 0–15 m full rate, 15–40 m 15 Hz, > 40 m 5 Hz hoặc pose tĩnh; nhân vật ngoài frustum chỉ update root.
+- Đám đông (MMO thành phố 100+ người): **instanced skinning** — bone matrices của tất cả nhân vật cùng mesh LOD trong 1 buffer, 1 draw call/LOD/material; trang bị (equipment) ghép qua atlas texture array theo tier.
+- Animation events (footstep, hit frame) qua bảng thời gian cook sẵn.
+
+### 4.8 `physics/` & `nav/`
+
+- **Collision core (tự viết, bắt buộc):** capsule controller vs (heightfield terrain + triangle BVH static + AABB dynamic), raycast/spherecast, trigger volume, layer mask. Deterministic (dùng trong prediction).
+- **Detour** navmesh: pathfinding, crowd avoidance nhẹ (hoặc tắt), tile streaming theo world cell. Navmesh cook bằng Recast offline, **chia sẻ file với server**.
+- **Jolt (module tuỳ chọn, tier Mid+):** ragdoll, vật rơi/phá huỷ trang trí, cloth-lite bằng Jolt soft body giới hạn. Không chạy trên tier Low.
+
+### 4.9 `vfx/` (particles & effects)
+
+- CPU sim theo job (SoA), GPU instancing billboard/mesh/ribbon/trail; emitter mô tả bằng data cook sẵn (curve → texture 1D / bảng LUT).
+- **Ngân sách overdraw**: ước lượng pixel fill/frame; khi vượt → giảm số hạt, giảm kích thước, tắt emitter ưu tiên thấp. Particle render ở **half-res** trên tier Low với depth-aware upsample (hoặc không post, chỉ half-res additive).
+- Hiệu ứng tiên hiệp (kiếm khí, phi hành, pháp bảo): dựa trên trail/ribbon + mesh VFX với UV scroll/distortion; shader VFX là 1 "ubershader" với flags, không viết riêng từng skill.
+
+### 4.10 `audio/`
+
+miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance attenuation, bus (BGM/SFX/UI/Voice) với ducking, streaming Vorbis cho BGM, SFX PCM ngắn giải nén sẵn, chạy trên thread riêng ưu tiên cao. Bank theo world cell / combat context.
+
+### 4.11 `ui/`
+
+- Retained-mode tree: `Widget` (POD-ish) với layout Yoga, style (9-slice, màu, font), input hit test, anim (tween) chạy C++. Logic & data binding ở Luau.
+- Render: 1 vertex buffer dynamic, sort theo atlas & clip rect, **1–3 draw call toàn UI**; text atlas động FreeType (RGBA8 → R8 cho mask, MSDF cho chữ scale lớn), batch chữ chung atlas UI.
+- **Virtualized list** cho inventory/chat/ranking (chỉ tạo widget nhìn thấy).
+- Hỗ trợ safe area (notch), DPI scaling, 2 orientation nếu cần.
+- UI layout file sinh từ editor (ImGui-based) hoặc viết tay JSON → cook sang binary.
+
+### 4.12 `script/` (Luau)
+
+- 1 VM Luau chính trên main thread; sandbox (tắt `loadstring` runtime, chỉ load bytecode đã ký).
+- Binding sinh bằng codegen từ reflection: entity/component accessor, UI, audio, net message, timer, coroutine-based quest script. Tránh tạo userdata cho giá trị nhỏ (`float3` pass qua vector type native của Luau).
+- Hot-update: bytecode đóng gói theo module trong pak `scripts_<version>.pak`, tải qua CDN, verify chữ ký Ed25519.
+- Giới hạn: budget thời gian script/frame (CVar, mặc định 3 ms tier Low); GC step tuning; profiler hook gửi Tracy.
+
+### 4.13 `net/` (trong Game Framework, nhưng transport nằm ở engine)
+
+```
+ Luau gameplay ◀──▶ Replication (entity ↔ net id, snapshot interp buffer 100–200 ms,
+                   │             prediction own-character + reconciliation, AOI enter/leave)
+                   ▼
+            Protocol (FlatBuffers schema → codegen C++ & Luau accessor; message id 16-bit;
+                      delta compression theo field dirty bits; batching per tick)
+                   ▼
+            Session (handshake X25519 → XChaCha20-Poly1305, heartbeat, reconnect với resume token,
+                     clock sync, bandwidth stats, đổi mạng WiFi↔4G trong suốt)
+                   ▼
+            Transport: KCP/UDP (chính)  |  TCP (fallback)  |  Loopback (test)   ← engine/net
+```
+
+- Nhận gói trên thread net, đẩy vào lock-free queue, main thread tiêu thụ đầu tick.
+- Mô phỏng mạng (latency/loss/jitter) có sẵn cho dev build.
+- Gameplay là **server-authoritative**; client chỉ dự đoán di chuyển bản thân & phát hiệu ứng tức thì khi bấm skill (với rollback khi server từ chối).
+
+### 4.14 Tools (desktop)
+
+| Tool | Mục đích |
+|---|---|
+| `cooker` | Pipeline asset headless, incremental (hash input → cache), song song, sinh pak + manifest theo platform/tier; CI chạy được. Các bước: import (glTF/FBX/PNG/OGG), mesh optimize/LOD (meshoptimizer), texture (ASTC/ETC2 encoder: astcenc, etc2comp), lightmap bake (xem 03), navmesh (Recast), shader (Slang → SPIR-V → SPIRV-Cross), Luau compile, atlas pack, world cell split, HLOD gộp, PVS. |
+| `editor` | Ứng dụng desktop chạy **cùng runtime engine** + ImGui: đặt object vào world cell, chỉnh material, preview VFX, UI layout, play-in-editor kết nối server dev, device remote (gửi lệnh/hot-reload sang điện thoại). Không cần "to" như Unity; ưu tiên pipeline data-driven. |
+| `shaderc` | Wrapper Slang + SPIRV-Cross + sinh reflection & permutation report. |
+| `profiler tools` | Tracy server, script phân tích size report pak/APK, memory report theo tag. |
+
+---
+
+## 5. Quality tiers (ví dụ cấu hình ban đầu)
+
+| | Low | Mid | High |
+|---|---|---|---|
+| Thiết bị mẫu | Helio G85 / SD 680 / Mali-G52 / Adreno 610, 3–4 GB; iPhone 8–X | SD 7xx / Dimensity 8xx / 6 GB; iPhone 11–12 | SD 8 Gen+ / Dimensity 9xxx / 8 GB+; iPhone 13+ |
+| Backend | GLES3 hoặc Vulkan 1.1 (whitelist) | Vulkan 1.1 / Metal | Vulkan 1.1–1.3 / Metal |
+| Render scale / FPS | 0.7 (≈720p) / 30 | 0.85 / 30–60 | 1.0 / 60 |
+| Bóng | Blob/projected cho nhân vật chính, không CSM | 1 cascade 1024 | 2 cascade 2048 |
+| Đèn động | 0–2 (vertex) | Clustered ≤ 16 | Clustered ≤ 64 |
+| MSAA | Off | 2× (resolve trong tile) | 4× |
+| Nhân vật trên màn | 20 full + 30 instanced | 40 + 60 | 80 + 120 |
+| Cell streaming | 3×3 | 5×5 | 5×5 + HLOD xa |
+| Post | Tonemap+LUT gộp trong pass chính | + bloom half-res | + bloom, color grading, vignette |
+| Physics Jolt | Off | Ragdoll 4 | Ragdoll 8 + debris |
+| Texture max | 1024, mip bias +1 | 2048 | 2048/4096 |
+
+Tier chọn tự động từ device info + benchmark 2 giây lúc chạy lần đầu, người chơi override được; **engine tự hạ 1 bậc** nếu Memory Advice báo "red" hoặc thermal "severe" liên tục.
+
+---
+
+## 6. Cấu trúc thư mục & CMake
+
+```
+engine-3d/
+├─ CMakeLists.txt            # project(TienEngine), options TE_BACKEND_VULKAN/METAL/GLES3, TE_TOOLS
+├─ CMakePresets.json         # windows-vulkan, macos-metal, android-arm64, ios-arm64, ci-*
+├─ cmake/                    # toolchains, CPM.cmake, warnings.cmake, codegen.cmake
+├─ third_party/              # CPM/submodule: entt, ozz, meshoptimizer, mimalloc, zstd, lz4,
+│                            #   miniaudio, freetype, yoga, luau, kcp, libsodium, flatbuffers,
+│                            #   recastnavigation, jolt(optional), tracy, doctest, yyjson, cgltf,
+│                            #   SPIRV-Cross, slang(tools only), astcenc(tools), imgui(tools)
+├─ engine/
+│  ├─ core/        → target te_core
+│  ├─ platform/    → te_platform (android|ios|desktop sub-targets)
+│  ├─ rhi/         → te_rhi + te_rhi_vulkan | te_rhi_metal | te_rhi_gles3 | te_rhi_null
+│  ├─ renderer/    → te_renderer
+│  ├─ resource/    → te_resource
+│  ├─ world/       → te_world
+│  ├─ animation/   → te_animation
+│  ├─ physics/     → te_collision, te_nav, te_jolt(optional)
+│  ├─ vfx/         → te_vfx
+│  ├─ audio/       → te_audio
+│  ├─ ui/          → te_ui
+│  ├─ script/      → te_script
+│  └─ net/         → te_net (transport, session, crypto)
+├─ framework/                # te_framework: MMO client stack, replication, login/patch flow
+├─ game/                     # game data + Luau; dự án thật có thể tách repo riêng
+├─ tools/
+│  ├─ cooker/  ├─ editor/  ├─ shaderc/  ├─ reflect/ (codegen)  └─ scripts/ (size report, ci)
+├─ shaders/                  # .slang modules (lib/, materials/, passes/)
+├─ tests/                    # doctest unit + render tests (null/vulkan headless, so sánh ảnh)
+├─ platforms/
+│  ├─ android/               # Gradle project, GameActivity, prefab AGDK, manifest
+│  ├─ ios/                   # Xcode project sinh từ CMake + Info.plist, LaunchScreen
+│  └─ desktop/               # main.cpp SDL3 host
+└─ docs/
+```
+
+Quy ước CMake:
+
+- Mỗi module là 1 `add_library(te_xxx STATIC)` với `target_link_libraries` chỉ **xuống dưới**; include public chỉ trong `include/te/xxx/`.
+- `TE_ENABLE_PROFILER`, `TE_ENABLE_ASSERTS`, `TE_ENABLE_VALIDATION`, `TE_ENABLE_HOTRELOAD` là option; release device build tắt hết → giảm binary.
+- Android: `platforms/android/app/build.gradle` gọi CMake với `-DANDROID_STL=c++_static`, `ANDROID_PLATFORM=android-26` (Android 8.0), ABI `arm64-v8a` (+ `armeabi-v7a` chỉ nếu số liệu Play Console cho thấy cần; năm 2026 phần lớn không cần).
+- iOS: `cmake -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0`.
+- LTO + `-Oz` cho một số module lạnh (UI logic, net), `-O2` cho hot (render, anim, math); `-ffunction-sections -fdata-sections -Wl,--gc-sections`; symbol strip + upload symbols lên crash server.
+
+---
+
+## 7. Coding conventions tóm tắt
+
+- `snake_case` cho file/hàm, `PascalCase` cho type, `m_` member, `g_` global (hạn chế), `k` constant. `u8/u16/u32/u64/i32/f32` typedef.
+- Header tối giản, forward declare, không `<iostream>`; unity build theo module để giảm thời gian compile.
+- Mọi public API của module có `TE_API` macro (chuẩn bị cho shared lib trên desktop tool).
+- Mọi hệ thống có `init(const Config&)`, `shutdown()`, `tick(...)` và `getStats()`; stats hiện lên overlay và xuất Tracy.
+- Không `#ifdef PLATFORM` trong module cao hơn `platform/` và `rhi/`.
+
+---
+
+## 8. Giao diện giữa Engine và Game Framework (tóm tắt)
+
+```cpp
+class IGame {               // framework implement; engine gọi
+  virtual void onInit(Engine&)                       = 0;
+  virtual void onFixedUpdate(f32 dt)                 = 0;  // sim tick
+  virtual void onUpdate(f32 dt, f32 alpha)           = 0;  // mỗi frame
+  virtual void onExtract(FrameData&)                 = 0;  // bổ sung dữ liệu render tuỳ game
+  virtual void onLowMemory(MemoryPressure level)     = 0;
+  virtual void onAppEvent(AppEvent)                  = 0;  // pause/resume/surface
+};
+```
+
+Engine cung cấp `Engine` facade: `world()`, `renderer()`, `resources()`, `audio()`, `ui()`, `script()`, `net()`, `jobs()`, `cvars()`. Framework đăng ký thêm Luau API cho game.
+
+---
+
+## 9. Rủi ro kiến trúc & biện pháp
+
+| Rủi ro | Biện pháp |
+|---|---|
+| RHI 3 backend tốn công, GLES3 lỗi driver | Viết Vulkan trước (desktop + Android), Metal thứ 2, GLES3 cuối & tối giản; blacklist driver theo tên GPU; test farm sớm. |
+| Shader permutation bùng nổ | Giới hạn permutation trong manifest; ubershader với branch uniform thay vì permutation khi chi phí thấp; pipeline cache warm-up. |
+| Memory leak/fragmentation trên máy 3–4 GB | Allocator tag + budget + CI test chạy 2 giờ soak trên device; TLSF cho GPU & asset heap; không heap alloc/frame. |
+| Thermal throttling sau 10–15 phút | Governor động (scale, FPS cap, anim rate); đo nhiệt trong QA; mặc định 30 FPS tier Low/Mid. |
+| Hot-update script bị store từ chối | Script không tải code đổi mục đích; ký bytecode; không dùng JIT. |
+| Team nhỏ, phạm vi lớn | Roadmap theo vertical slice (xem [05](05-roadmap.md)); mua/dùng OSS mọi thứ không phải lợi thế cạnh tranh. |
