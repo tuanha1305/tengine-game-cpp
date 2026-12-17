@@ -172,52 +172,6 @@ MTLColorWriteMask toMtlWriteMask(u8 mask) {
     return m;
 }
 
-void formatBlockInfo(Format f, u32& bw, u32& bh, u32& bytes) {
-    bw = bh = 1;
-    switch (f) {
-    case Format::R8_UNORM: bytes = 1; return;
-    case Format::RG8_UNORM:
-    case Format::R16_FLOAT:
-    case Format::D16_UNORM: bytes = 2; return;
-    case Format::RGBA8_UNORM:
-    case Format::RGBA8_SRGB:
-    case Format::BGRA8_UNORM:
-    case Format::BGRA8_SRGB:
-    case Format::RGBA8_SNORM:
-    case Format::RGBA8_UINT:
-    case Format::RG16_FLOAT:
-    case Format::RG16_FLOAT_VERTEX:
-    case Format::RG16_SNORM:
-    case Format::R32_FLOAT:
-    case Format::R11G11B10_FLOAT:
-    case Format::RGB10A2_UNORM:
-    case Format::D24_UNORM_S8_UINT:
-    case Format::D32_FLOAT: bytes = 4; return;
-    case Format::D32_FLOAT_S8_UINT: bytes = 5; return;
-    case Format::RGBA16_FLOAT:
-    case Format::RGBA16_SNORM:
-    case Format::RG32_FLOAT: bytes = 8; return;
-    case Format::RGB32_FLOAT: bytes = 12; return;
-    case Format::RGBA32_FLOAT: bytes = 16; return;
-    case Format::ETC2_RGB8_UNORM:
-    case Format::ETC2_RGB8_SRGB:
-    case Format::EAC_R11_UNORM:
-    case Format::BC1_RGBA_UNORM: bw = bh = 4; bytes = 8; return;
-    case Format::ETC2_RGBA8_UNORM:
-    case Format::ETC2_RGBA8_SRGB:
-    case Format::EAC_RG11_UNORM:
-    case Format::ASTC_4x4_UNORM:
-    case Format::ASTC_4x4_SRGB:
-    case Format::BC3_RGBA_UNORM:
-    case Format::BC7_RGBA_UNORM: bw = bh = 4; bytes = 16; return;
-    case Format::ASTC_6x6_UNORM:
-    case Format::ASTC_6x6_SRGB: bw = bh = 6; bytes = 16; return;
-    case Format::ASTC_8x8_UNORM:
-    case Format::ASTC_8x8_SRGB: bw = bh = 8; bytes = 16; return;
-    default: bytes = 4; return;
-    }
-}
-
 u64 estimateTextureBytes(const TextureDesc& d) {
     u32 bw, bh, bytes;
     formatBlockInfo(d.format, bw, bh, bytes);

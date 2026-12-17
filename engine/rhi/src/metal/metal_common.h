@@ -252,8 +252,7 @@ MTLSamplerMipFilter toMtlMip(Filter f);
 MTLSamplerAddressMode toMtl(AddressMode m);
 MTLColorWriteMask toMtlWriteMask(u8 mask);
 bool formatHasStencil(Format f);
-// Kich thuoc block (bw x bh pixel) va so byte moi block. Format khong nen: 1x1.
-void formatBlockInfo(Format f, u32& blockW, u32& blockH, u32& blockBytes);
+// formatBlockInfo: dung ban chung te::rhi::formatBlockInfo (rhi.h).
 u64 estimateTextureBytes(const TextureDesc& d);
 NSString* nsString(const char* s);
 
