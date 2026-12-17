@@ -302,6 +302,7 @@ struct DeviceCaps {
     u32 maxBoundBindGroups = 4;
     u32 uniformBufferAlignment = 256;
     Format swapchainFormat = Format::BGRA8_UNORM; // format that cua swapchain (pipeline phai khop)
+    bool framePacing = false; // frame pacing dang hoat dong (Android Swappy); setTargetFrameNs() co tac dung
     char gpuName[128] = "null";
     char driverInfo[128] = "";
 };
@@ -327,6 +328,12 @@ struct DeviceDesc {
     bool preRotate = true;
     // File pipeline cache (Vulkan VkPipelineCache; Metal: binary archive sau). nullptr = khong luu.
     const char* pipelineCachePath = nullptr;
+    // Android frame pacing (AGDK Swappy): can vsync = true, JNIEnv* cua thread goi va jobject GameActivity
+    // (AndroidHost::jniEnv()/javaActivity()). targetFrameNs = 0 -> theo chu ky man hinh; 33333333 = 30 fps.
+    bool framePacing = true;
+    u64 targetFrameNs = 0;
+    void* androidJniEnv = nullptr;
+    void* androidActivity = nullptr;
 };
 
 struct DeviceStats {
@@ -402,6 +409,11 @@ public:
     virtual void endFrame() = 0; // present
     virtual void waitIdle() = 0;
     virtual void resize(u32 width, u32 height) = 0;
+    // Frame pacing: doi khoang cach frame muc tieu (ns, boi so chu ky man hinh; 0 = chu ky man hinh).
+    // Khong co pacing (caps.framePacing = false) -> bo qua.
+    virtual void setTargetFrameNs(u64) {}
+    // Chu ky lam tuoi man hinh (ns) do frame pacing bao; 0 neu khong biet.
+    virtual u64 refreshPeriodNs() const { return 0; }
 
     // Debug/test: doc swapchain image cua frame hien tai ve CPU (RGBA8, tightly packed, hang tren truoc).
     // Goi sau submit() va truoc endFrame(). Dung GPU (stall) -> chi dung cho screenshot/golden test.

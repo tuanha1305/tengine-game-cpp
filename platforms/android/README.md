@@ -37,6 +37,13 @@ so sánh được với desktop. `VK_SUBOPTIMAL_KHR` chỉ tạo lại swapchain
 Pipeline cache Vulkan lưu ở `files/te_pipeline_cache.bin` (tự lưu sau khi có pipeline mới, vì Android kill
 process không qua destructor).
 
+Frame pacing: backend Vulkan dùng **Swappy** (AGDK `games-frame-pacing`, prefab `swappy_static`, bật bằng
+`-DTE_ANDROID_SWAPPY=ON` từ Gradle; build CMake thuần không có) khi `vsync = true` và app truyền
+`DeviceDesc::androidJniEnv/androidActivity` (`AndroidHost::jniEnv()/javaActivity()`). Engine tắt auto swap
+interval của Swappy: nhịp do engine đặt qua `Device::setTargetFrameNs()` (0 = chu kỳ màn hình, 33333333 = 30 fps);
+sample mesh demo đổi 60 → 30 → 60 fps ở frame 300/600 và log `ms/frame` mỗi 120 frame. Prefab Swappy đòi STL
+shared nên APK sample dùng `c++_shared` (thêm `libc++_shared.so`). `vsync = false` (stress) bỏ qua Swappy.
+
 Kéo file nhị phân từ máy phải dùng `adb exec-out run-as <pkg> cat files/x.ppm > x.ppm` (`adb shell` trên
 Windows đổi LF→CRLF, ảnh bị lệch kênh màu theo dải).
 

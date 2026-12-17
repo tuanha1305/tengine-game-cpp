@@ -33,6 +33,8 @@ struct State {
         char cachePath[512];
         std::snprintf(cachePath, sizeof(cachePath), "%s/te_pipeline_cache.bin", host->internalDataPath());
         dd.pipelineCachePath = cachePath;
+        dd.androidJniEnv = host->jniEnv(); // Swappy frame pacing (chi khi vsync)
+        dd.androidActivity = host->javaActivity();
         dev = createDevice(dd);
         if (!dev) {
             TE_LOG_ERROR("sample", "Khong tao duoc Vulkan device");
@@ -78,6 +80,8 @@ extern "C" void android_main(android_app* androidApp) {
     host.setEventHandler(&State::onEvent, &st);
     FrameClock clock;
     clock.start();
+    f32 frameAcc = 0.0f;
+    u64 targetNs = 0;
 
     for (;;) {
         // Khong co surface / dang pause / chua san sang -> block cho event, khong dot pin.
@@ -89,6 +93,18 @@ extern "C" void android_main(android_app* androidApp) {
             continue;
         }
         clock.tick();
+        // Thong ke frame time 120 frame/lan; demo frame pacing: frame 300..600 chay 30 fps roi ve chu ky man hinh.
+        frameAcc += clock.delta;
+        if (clock.frameIndex % 120 == 0 && clock.frameIndex > 0) {
+            TE_LOG_INFO("sample", "frame %llu: trung binh %.2f ms/frame (pacing %d, muc tieu %.2f ms)",
+                        static_cast<unsigned long long>(clock.frameIndex), static_cast<f64>(frameAcc) / 120.0 * 1e3,
+                        st.dev->caps().framePacing ? 1 : 0, static_cast<f64>(targetNs) / 1e6);
+            frameAcc = 0.0f;
+        }
+        if (clock.frameIndex == 300 || clock.frameIndex == 600) {
+            targetNs = clock.frameIndex == 300 ? 33333333ull : st.dev->refreshPeriodNs();
+            st.dev->setTargetFrameNs(clock.frameIndex == 300 ? targetNs : 0);
+        }
         if (!st.dev->beginFrame()) {
             continue;
         }

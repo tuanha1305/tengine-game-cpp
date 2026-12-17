@@ -221,6 +221,8 @@ public:
     void endFrame() override;
     void waitIdle() override;
     void resize(u32 width, u32 height) override;
+    void setTargetFrameNs(u64 ns) override;
+    u64 refreshPeriodNs() const override { return m_refreshNs; }
     bool readbackSwapchain(Vector<u8>& outRgba8, u32& outWidth, u32& outHeight) override;
     bool readbackTexture(TextureHandle texture, Vector<u8>& outRgba8, u32& outWidth, u32& outHeight) override;
 
@@ -234,6 +236,7 @@ private:
     bool createFrames();
     bool createDescriptorPool();
     bool createSwapchain();
+    void initFramePacing();
     bool surfaceExtentChanged(); // SUBOPTIMAL: chi tao lai khi kich thuoc/xoay surface khac swapchain
     void createPipelineCache(const DeviceDesc& desc);
     void savePipelineCache();
@@ -312,6 +315,14 @@ private:
     VkSurfaceTransformFlagBitsKHR m_vkTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     bool m_preRotate = true;
     bool m_vsync = true;
+    // Swappy (Android frame pacing): m_swappy = muon dung (co JNI + vsync); m_swappyActive = swapchain hien tai da init.
+    bool m_swappy = false;
+    bool m_swappyActive = false;
+    void* m_jniEnv = nullptr;
+    void* m_jactivity = nullptr;
+    void* m_androidWindow = nullptr;
+    u64 m_targetFrameNs = 0;
+    u64 m_refreshNs = 0;
     bool m_swapchainDirty = true;
 
     // frames

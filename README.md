@@ -18,7 +18,7 @@ Base nội dung tham chiếu: `D:\tengine-unity\TEngine\resource3d` (không comm
 
 ## Stack tóm tắt
 
-RHI tự viết (Vulkan 1.1 / Metal / GLES 3.0) · Slang → SPIR-V → SPIRV-Cross · AGDK · EnTT · ozz-animation · Recast/Detour (+ Jolt tuỳ chọn) · miniaudio · UI riêng + Yoga + FreeType · Luau · KCP/TCP + libsodium + FlatBuffers · meshoptimizer · KTX2/ASTC · zstd · mimalloc · Tracy · doctest.
+RHI tự viết (Vulkan 1.1 / Metal / GLES 3.0) · Slang → SPIR-V → SPIRV-Cross · AGDK (GameActivity + Swappy) · EnTT · ozz-animation · Recast/Detour (+ Jolt tuỳ chọn) · miniaudio · UI riêng + Yoga + FreeType · Luau · KCP/TCP + libsodium + FlatBuffers · meshoptimizer · KTX2/ASTC · zstd · mimalloc · Tracy · doctest.
 
 ## Build
 

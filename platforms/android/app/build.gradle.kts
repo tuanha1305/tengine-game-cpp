@@ -20,8 +20,9 @@ android {
         externalNativeBuild {
             cmake {
                 arguments += listOf(
-                    "-DANDROID_STL=c++_static",
+                    "-DANDROID_STL=c++_shared", // prefab Swappy (games-frame-pacing) yeu cau STL shared
                     "-DTE_ANDROID_GAMEACTIVITY=ON",
+                    "-DTE_ANDROID_SWAPPY=ON",
                     "-DTE_BUILD_TESTS=OFF",
                     "-DTE_BUILD_TOOLS=OFF",
                     "-DTE_BUILD_SHADERS=OFF" // dung shaders/compiled/*.spv.h da commit
@@ -73,5 +74,6 @@ android {
 
 dependencies {
     implementation("androidx.games:games-activity:3.0.5")
+    implementation("androidx.games:games-frame-pacing:2.1.3") // Swappy (prefab swappy_static)
     implementation("androidx.appcompat:appcompat:1.7.0") // GameActivity ke thua AppCompatActivity
 }

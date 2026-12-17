@@ -46,6 +46,10 @@ public:
     android_app* app() const noexcept { return m_app; }
     // Duong dan internal storage (files dir) de luu cache/pipeline cache.
     const char* internalDataPath() const;
+    // JNIEnv* cua thread android_main (attach lan dau, detach khi huy host) va jobject GameActivity:
+    // dung cho DeviceDesc::androidJniEnv/androidActivity (Swappy). Tra ve void* de khong keo jni.h vao header.
+    void* jniEnv();
+    void* javaActivity() const;
 
 private:
     static void onAppCmd(android_app* app, int32_t cmd);
@@ -59,6 +63,8 @@ private:
     void* m_handlerUser = nullptr;
     u32 m_width = 0, m_height = 0;
     bool m_resumed = false, m_focused = false, m_destroyed = false;
+    void* m_jniEnv = nullptr;
+    bool m_jniAttached = false;
 };
 
 } // namespace te::platform

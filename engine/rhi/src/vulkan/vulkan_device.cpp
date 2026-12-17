@@ -2,9 +2,13 @@
 #include "vulkan_device.h"
 
 #include <cstdio>
-
-#include <cstdio>
 #include <cstring>
+
+#if TE_HAS_SWAPPY
+#include <android/native_window.h>
+#include <jni.h>
+#include <swappy/swappyVk.h>
+#endif
 
 namespace te::rhi::vk {
 
@@ -93,6 +97,11 @@ VulkanDevice::~VulkanDevice() {
     if (m_vma) {
         vmaDestroyAllocator(m_vma);
     }
+#if TE_HAS_SWAPPY
+    if (m_swappy) {
+        SwappyVk_destroyDevice(m_device);
+    }
+#endif
     vkDestroyDevice(m_device, nullptr);
 
 instance_only:
@@ -131,6 +140,13 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     m_height = m_logicalH = desc.height;
     m_vsync = desc.vsync;
     m_preRotate = desc.preRotate;
+    m_targetFrameNs = desc.targetFrameNs;
+    m_jniEnv = desc.androidJniEnv;
+    m_jactivity = desc.androidActivity;
+    m_androidWindow = desc.nativeWindow;
+#if TE_HAS_SWAPPY
+    m_swappy = desc.framePacing && desc.vsync && m_jniEnv && m_jactivity && desc.nativeWindow;
+#endif
     m_framesInFlight = desc.framesInFlight < 1                   ? 1
                        : desc.framesInFlight > kMaxFramesInFlight ? kMaxFramesInFlight
                                                                   : desc.framesInFlight;
@@ -393,13 +409,41 @@ bool VulkanDevice::createLogicalDevice() {
     feats.samplerAnisotropy = avail.samplerAnisotropy;
     feats.independentBlend = avail.independentBlend;
 
-    const char* exts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    Vector<const char*> exts(systemAllocator(), MemTag::Rhi);
+    if (!headless()) {
+        exts.pushBack(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    }
+#if TE_HAS_SWAPPY
+    // Swappy muon them extension (VK_GOOGLE_display_timing neu co) de do thoi diem present.
+    Vector<char> swappyExtStorage(systemAllocator(), MemTag::Rhi);
+    Vector<char*> swappyExts(systemAllocator(), MemTag::Rhi);
+    if (m_swappy) {
+        u32 availCount = 0;
+        vkEnumerateDeviceExtensionProperties(m_physical, nullptr, &availCount, nullptr);
+        Vector<VkExtensionProperties> availExts(systemAllocator(), MemTag::Rhi);
+        availExts.resize(availCount);
+        vkEnumerateDeviceExtensionProperties(m_physical, nullptr, &availCount, availExts.data());
+        u32 reqCount = 0;
+        SwappyVk_determineDeviceExtensions(m_physical, availCount, availExts.data(), &reqCount, nullptr);
+        swappyExtStorage.resize(static_cast<usize>(reqCount) * VK_MAX_EXTENSION_NAME_SIZE);
+        for (u32 i = 0; i < reqCount; ++i) {
+            swappyExts.pushBack(&swappyExtStorage[static_cast<usize>(i) * VK_MAX_EXTENSION_NAME_SIZE]);
+        }
+        SwappyVk_determineDeviceExtensions(m_physical, availCount, availExts.data(), &reqCount, swappyExts.data());
+        for (u32 i = 0; i < reqCount; ++i) {
+            if (std::strcmp(swappyExts[i], VK_KHR_SWAPCHAIN_EXTENSION_NAME) != 0) {
+                exts.pushBack(swappyExts[i]);
+                TE_LOG_INFO("vk", "Swappy yeu cau extension %s", swappyExts[i]);
+            }
+        }
+    }
+#endif
     VkDeviceCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     ci.queueCreateInfoCount = 1;
     ci.pQueueCreateInfos = &qci;
-    ci.enabledExtensionCount = headless() ? 0u : 1u;
-    ci.ppEnabledExtensionNames = exts;
+    ci.enabledExtensionCount = static_cast<u32>(exts.size());
+    ci.ppEnabledExtensionNames = exts.data();
     ci.pEnabledFeatures = &feats;
     const VkResult r = vkCreateDevice(m_physical, &ci, nullptr, &m_device);
     if (r != VK_SUCCESS) {
@@ -408,6 +452,11 @@ bool VulkanDevice::createLogicalDevice() {
     }
     volkLoadDevice(m_device);
     vkGetDeviceQueue(m_device, m_queueFamily, 0, &m_queue);
+#if TE_HAS_SWAPPY
+    if (m_swappy) {
+        SwappyVk_setQueueFamilyIndex(m_device, m_queue, m_queueFamily);
+    }
+#endif
 
     VkCommandPoolCreateInfo pci{};
     pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -650,7 +699,43 @@ bool VulkanDevice::createSwapchain() {
     TE_LOG_INFO("vk", "Swapchain %ux%u x%u, format %d, present mode %d, transform %u (cua so %ux%u)", m_width, m_height,
                 n, static_cast<int>(m_swapchainVkFormat), static_cast<int>(m_presentMode),
                 static_cast<unsigned>(m_transform), m_logicalW, m_logicalH);
+    initFramePacing();
     return true;
+}
+
+void VulkanDevice::initFramePacing() {
+    m_swappyActive = false;
+    m_caps.framePacing = false;
+#if TE_HAS_SWAPPY
+    if (!m_swappy) {
+        return;
+    }
+    u64 refresh = 0;
+    if (!SwappyVk_initAndGetRefreshCycleDuration(static_cast<JNIEnv*>(m_jniEnv), static_cast<jobject>(m_jactivity),
+                                                 m_physical, m_device, m_swapchain, &refresh)) {
+        TE_LOG_WARN("vk", "Swappy init that bai, present thuong");
+        return;
+    }
+    m_refreshNs = refresh;
+    m_swappyActive = true;
+    m_caps.framePacing = true;
+    SwappyVk_setWindow(m_device, m_swapchain, static_cast<ANativeWindow*>(m_androidWindow));
+    // Engine tu quyet dinh nhip (dynamic resolution/chat luong) thay vi de Swappy tu ha swap interval.
+    SwappyVk_setAutoSwapInterval(false);
+    SwappyVk_setSwapIntervalNS(m_device, m_swapchain, m_targetFrameNs ? m_targetFrameNs : refresh);
+    const u64 target = m_targetFrameNs ? m_targetFrameNs : refresh;
+    TE_LOG_INFO("vk", "Swappy: chu ky man hinh %.2f ms, frame muc tieu %.2f ms", static_cast<f64>(refresh) / 1e6,
+                static_cast<f64>(target) / 1e6);
+#endif
+}
+
+void VulkanDevice::setTargetFrameNs(u64 ns) {
+    m_targetFrameNs = ns;
+#if TE_HAS_SWAPPY
+    if (m_swappyActive) {
+        SwappyVk_setSwapIntervalNS(m_device, m_swapchain, ns ? ns : m_refreshNs);
+    }
+#endif
 }
 
 bool VulkanDevice::surfaceExtentChanged() {
@@ -683,6 +768,12 @@ void VulkanDevice::destroySwapchain(bool deferred) {
     }
     m_swapchainImages.clear();
     if (m_swapchain) {
+#if TE_HAS_SWAPPY
+        if (m_swappyActive) {
+            SwappyVk_destroySwapchain(m_device, m_swapchain); // khong con present vao swapchain nay nua
+            m_swappyActive = false;
+        }
+#endif
         if (deferred) {
             pushGarbage(Garbage::Kind::Swapchain, handleToU64(m_swapchain));
         } else {
@@ -807,7 +898,11 @@ void VulkanDevice::endFrame() {
     pi.swapchainCount = 1;
     pi.pSwapchains = &m_swapchain;
     pi.pImageIndices = &m_imageIndex;
+#if TE_HAS_SWAPPY
+    const VkResult r = m_swappyActive ? SwappyVk_queuePresent(m_queue, &pi) : vkQueuePresentKHR(m_queue, &pi);
+#else
     const VkResult r = vkQueuePresentKHR(m_queue, &pi);
+#endif
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         m_swapchainDirty = true;
     } else if (r == VK_SUBOPTIMAL_KHR) {

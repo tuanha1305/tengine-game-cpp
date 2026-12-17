@@ -3,6 +3,7 @@
 #include <te/platform/android_host.h>
 
 #include <android/looper.h>
+#include <jni.h>
 #include <android/native_window.h>
 #include <game-activity/native_app_glue/android_native_app_glue.h>
 
@@ -15,10 +16,33 @@ AndroidHost::AndroidHost(android_app* app) : m_app(app) {
 }
 
 AndroidHost::~AndroidHost() {
+    if (m_jniAttached && m_app && m_app->activity && m_app->activity->vm) {
+        m_app->activity->vm->DetachCurrentThread();
+    }
     if (m_app) {
         m_app->userData = nullptr;
         m_app->onAppCmd = nullptr;
     }
+}
+
+void* AndroidHost::jniEnv() {
+    if (!m_jniEnv && m_app && m_app->activity && m_app->activity->vm) {
+        JavaVM* vm = m_app->activity->vm;
+        JNIEnv* env = nullptr;
+        if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && env) {
+            m_jniEnv = env;
+        } else if (vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+            m_jniEnv = env;
+            m_jniAttached = true;
+        } else {
+            TE_LOG_ERROR("android", "AttachCurrentThread that bai");
+        }
+    }
+    return m_jniEnv;
+}
+
+void* AndroidHost::javaActivity() const {
+    return m_app && m_app->activity ? m_app->activity->javaGameActivity : nullptr;
 }
 
 void AndroidHost::onAppCmd(android_app* app, int32_t cmd) {

@@ -11,6 +11,12 @@ if(TE_RHI_VULKAN AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/vulkan_device
   file(GLOB _vk_src CONFIGURE_DEPENDS src/vulkan/*.cpp)
   list(APPEND TE_RHI_SOURCES ${_vk_src})
   list(APPEND TE_RHI_PRIVATE_DEPS volk::volk Vulkan::Headers GPUOpen::VulkanMemoryAllocator)
+  if(TE_PLATFORM_ANDROID AND TE_ANDROID_SWAPPY)
+    # AGDK Frame Pacing (prefab tu Gradle: androidx.games:games-frame-pacing). Build CMake thuan (CI) -> tat.
+    find_package(games-frame-pacing REQUIRED CONFIG)
+    list(APPEND TE_RHI_DEFS TE_HAS_SWAPPY=1)
+    list(APPEND TE_RHI_PRIVATE_DEPS games-frame-pacing::swappy_static android log)
+  endif()
   # VMA implementation: header ben thu ba, tat warning rieng cho TU nay.
   set_source_files_properties(src/vulkan/vma_impl.cpp PROPERTIES
     COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
