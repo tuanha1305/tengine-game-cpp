@@ -30,6 +30,9 @@ struct State {
         dd.height = host->height();
         dd.enableValidation = false; // bat khi can debug (can layer trong APK)
         dd.vsync = true;
+        char cachePath[512];
+        std::snprintf(cachePath, sizeof(cachePath), "%s/te_pipeline_cache.bin", host->internalDataPath());
+        dd.pipelineCachePath = cachePath;
         dev = createDevice(dd);
         if (!dev) {
             TE_LOG_ERROR("sample", "Khong tao duoc Vulkan device");

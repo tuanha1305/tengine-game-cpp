@@ -250,6 +250,11 @@ public:
         return true;
     }
     TextureHandle swapchainTexture() override { return m_swapchain; }
+    void swapchainSize(u32& w, u32& h) const override {
+        w = m_width;
+        h = m_height;
+    }
+    SurfaceTransform surfaceTransform() const override { return SurfaceTransform::Identity; }
     CommandList* beginCommandList(QueueType) override { return &m_cmd; }
     void submit(Span<CommandList* const>) override {}
     void endFrame() override { ++m_frame; }

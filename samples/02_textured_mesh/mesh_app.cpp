@@ -272,7 +272,11 @@ void MeshApp::shutdown() {
 
 void MeshApp::render(u32 width, u32 height, f32 t) {
     Device* dev = m_dev;
-    ensureDepth(width, height);
+    { // depth theo kich thuoc that cua swapchain image (pre-rotation co the la H x W)
+        u32 sw = 0, sh = 0;
+        dev->swapchainSize(sw, sh);
+        ensureDepth(sw ? sw : width, sh ? sh : height);
+    }
     const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height ? height : 1u);
 
     // --- UBO ---
@@ -281,7 +285,7 @@ void MeshApp::render(u32 width, u32 height, f32 t) {
     const float3 eye{4.5f * te::cos(t * 0.3f), 2.5f, 4.5f * te::sin(t * 0.3f)};
     const float4x4 view = float4x4::lookAt(eye, float3(0, 0, 0), float3(0, 1, 0));
     const float4x4 proj = float4x4::perspectiveReverseZInfinite(radians(60.0f), aspect, 0.1f);
-    fu.viewProj = proj * view;
+    fu.viewProj = surfaceRotationMatrix(dev->surfaceTransform()) * proj * view; // pre-rotation (Android)
     fu.lightDir = float4(normalize(float3(0.4f, 1.0f, 0.3f)), 0.25f);
     fu.timeParams = float4(t, 0, 0, 0);
     std::memcpy(mapped, &fu, sizeof(fu));

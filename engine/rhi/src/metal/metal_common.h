@@ -185,6 +185,11 @@ public:
 
     bool beginFrame() override;
     TextureHandle swapchainTexture() override;
+    void swapchainSize(u32& outWidth, u32& outHeight) const override {
+        outWidth = headless() ? 0u : m_width;
+        outHeight = headless() ? 0u : m_height;
+    }
+    SurfaceTransform surfaceTransform() const override { return SurfaceTransform::Identity; }
     CommandList* beginCommandList(QueueType queue) override;
     void submit(Span<CommandList* const> lists) override;
     void endFrame() override;

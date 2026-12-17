@@ -154,7 +154,7 @@ void TriangleApp::render(u32 width, u32 height, f32 t) {
 
     u8* mapped = static_cast<u8*>(dev->mapBuffer(m_ubo[m_slot]));
     FrameUbo fu;
-    fu.viewProj = float4x4::orthographic(-aspect, aspect, -1.0f, 1.0f, -1.0f, 1.0f);
+    fu.viewProj = surfaceRotationMatrix(dev->surfaceTransform()) * float4x4::orthographic(-aspect, aspect, -1.0f, 1.0f, -1.0f, 1.0f);
     fu.timeParams = float4(t, 0, 0, 0);
     std::memcpy(mapped, &fu, sizeof(fu));
     for (u32 i = 0; i < kObjects; ++i) {

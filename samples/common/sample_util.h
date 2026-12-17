@@ -40,6 +40,7 @@ struct DesktopHost {
         dd.height = window.pixelHeight();
         dd.enableValidation = validation;
         dd.vsync = vsync;
+        dd.pipelineCachePath = "te_pipeline_cache.bin"; // canh file chay
         if (backend == Backend::Metal) {
             dd.nativeWindow = window.metalLayer();
             if (!dd.nativeWindow) {

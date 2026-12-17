@@ -152,10 +152,15 @@ public:
     void popDebugGroup() override;
 
 private:
+    // Pre-rotation: pass ve vao swapchain da xoay -> viewport/scissor logic (x,y,w,h) doi sang toa do image that.
+    void rotateRect(f32& x, f32& y, f32& w, f32& h) const;
+
     VulkanDevice& m_dev;
     VkCommandBuffer m_cb;
     VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
     VkPipelineBindPoint m_bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    SurfaceTransform m_passTransform = SurfaceTransform::Identity;
+    u32 m_passPhysW = 0, m_passPhysH = 0; // kich thuoc framebuffer that
     bool m_inPass = false;
     bool m_hasPipeline = false;
 };
@@ -206,6 +211,11 @@ public:
 
     bool beginFrame() override;
     TextureHandle swapchainTexture() override;
+    void swapchainSize(u32& outWidth, u32& outHeight) const override {
+        outWidth = m_swapchain ? m_width : 0u;
+        outHeight = m_swapchain ? m_height : 0u;
+    }
+    SurfaceTransform surfaceTransform() const override { return m_transform; }
     CommandList* beginCommandList(QueueType queue) override;
     void submit(Span<CommandList* const> lists) override;
     void endFrame() override;
@@ -224,7 +234,9 @@ private:
     bool createFrames();
     bool createDescriptorPool();
     bool createSwapchain();
-    bool surfaceExtentChanged(); // SUBOPTIMAL: chi tao lai khi kich thuoc surface khac swapchain
+    bool surfaceExtentChanged(); // SUBOPTIMAL: chi tao lai khi kich thuoc/xoay surface khac swapchain
+    void createPipelineCache(const DeviceDesc& desc);
+    void savePipelineCache();
     void destroySwapchain(bool deferred);
 
     // helpers (vulkan_device.cpp)
@@ -269,6 +281,9 @@ private:
     VkDescriptorPool m_descPool = VK_NULL_HANDLE;
     VkCommandPool m_uploadPool = VK_NULL_HANDLE;
     VkFence m_uploadFence = VK_NULL_HANDLE;
+    VkPipelineCache m_pipelineCache = VK_NULL_HANDLE;
+    char m_pipelineCachePath[512] = {};
+    u64 m_pipelineCacheDirtyFrame = ~0ull; // frame tao pipeline moi gan nhat (~0 = da luu); tu luu sau 120 frame
     bool m_hasDebugUtils = false;
     u32 m_apiVersion = makeVersion(1, 1, 0);
 
@@ -291,7 +306,11 @@ private:
     Vector<TextureHandle> m_swapchainImages;
     Vector<VkSemaphore> m_renderFinished; // 1 per swapchain image
     u32 m_imageIndex = 0;
-    u32 m_width = 0, m_height = 0;
+    u32 m_width = 0, m_height = 0;         // kich thuoc swapchain image that (da xoay neu pre-rotate)
+    u32 m_logicalW = 0, m_logicalH = 0;    // kich thuoc cua so / currentExtent (huong app nhin thay)
+    SurfaceTransform m_transform = SurfaceTransform::Identity;
+    VkSurfaceTransformFlagBitsKHR m_vkTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    bool m_preRotate = true;
     bool m_vsync = true;
     bool m_swapchainDirty = true;
 

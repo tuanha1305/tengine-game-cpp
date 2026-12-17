@@ -318,7 +318,11 @@ void StressApp::writeInstances(u8* dst, u32 stride, f32 t) {
 
 void StressApp::render(u32 width, u32 height, f32 t) {
     Device* dev = m_dev;
-    ensureDepth(width, height);
+    { // depth theo kich thuoc that cua swapchain image (pre-rotation co the la H x W)
+        u32 sw = 0, sh = 0;
+        dev->swapchainSize(sw, sh);
+        ensureDepth(sw ? sw : width, sh ? sh : height);
+    }
     const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height ? height : 1u);
     const bool dynamic = m_mode == StressMode::DynamicUbo;
 
@@ -332,7 +336,7 @@ void StressApp::render(u32 width, u32 height, f32 t) {
         const float3 eye{center.x + dist * 0.55f * te::cos(t * 0.15f), extent * 0.5f + 3.0f, center.z + dist * 0.55f * te::sin(t * 0.15f)};
         const float4x4 view = float4x4::lookAt(eye, center, float3(0, 1, 0));
         const float4x4 proj = float4x4::perspectiveReverseZInfinite(radians(55.0f), aspect, 0.1f);
-        fu.viewProj = proj * view;
+        fu.viewProj = surfaceRotationMatrix(dev->surfaceTransform()) * proj * view; // pre-rotation (Android)
         fu.lightDir = float4(normalize(float3(0.4f, 1.0f, 0.3f)), 0.3f);
         std::memcpy(dev->mapBuffer(m_frameUbo[m_slot]), &fu, sizeof(fu));
         dev->unmapBuffer(m_frameUbo[m_slot]);

@@ -33,6 +33,9 @@ struct State {
         dd.height = host->height();
         dd.enableValidation = false;
         dd.vsync = false; // benchmark; MAILBOX/IMMEDIATE neu co, khong thi FIFO
+        char cachePath[512];
+        std::snprintf(cachePath, sizeof(cachePath), "%s/te_pipeline_cache.bin", host->internalDataPath());
+        dd.pipelineCachePath = cachePath;
         dev = createDevice(dd);
         if (!dev) {
             TE_LOG_ERROR("sample", "Khong tao duoc Vulkan device");

@@ -67,3 +67,6 @@ cache/cooker/
 
 # CPM source cache
 .cpm_cache/
+
+# Vulkan pipeline cache sample ghi canh file chay
+te_pipeline_cache.bin

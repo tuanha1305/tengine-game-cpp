@@ -2,6 +2,8 @@
 #include "vulkan_device.h"
 
 #include <cstdio>
+
+#include <cstdio>
 #include <cstring>
 
 namespace te::rhi::vk {
@@ -76,6 +78,12 @@ VulkanDevice::~VulkanDevice() {
     if (m_descPool) {
         vkDestroyDescriptorPool(m_device, m_descPool, nullptr);
     }
+    if (m_pipelineCache) {
+        if (m_pipelineCacheDirtyFrame != ~0ull) {
+            savePipelineCache();
+        }
+        vkDestroyPipelineCache(m_device, m_pipelineCache, nullptr);
+    }
     if (m_uploadFence) {
         vkDestroyFence(m_device, m_uploadFence, nullptr);
     }
@@ -119,9 +127,10 @@ VKAPI_ATTR VkBool32 VKAPI_CALL VulkanDevice::debugCallback(VkDebugUtilsMessageSe
 }
 
 bool VulkanDevice::init(const DeviceDesc& desc) {
-    m_width = desc.width;
-    m_height = desc.height;
+    m_width = m_logicalW = desc.width;
+    m_height = m_logicalH = desc.height;
     m_vsync = desc.vsync;
+    m_preRotate = desc.preRotate;
     m_framesInFlight = desc.framesInFlight < 1                   ? 1
                        : desc.framesInFlight > kMaxFramesInFlight ? kMaxFramesInFlight
                                                                   : desc.framesInFlight;
@@ -134,6 +143,7 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
         !createAllocator() || !createFrames() || !createDescriptorPool()) {
         return false;
     }
+    createPipelineCache(desc);
     if (!headless() && !createSwapchain()) {
         TE_LOG_WARN("vk", "Swapchain chua tao duoc (cua so 0x0?), se thu lai o beginFrame");
     }
@@ -474,17 +484,40 @@ bool VulkanDevice::createSwapchain() {
         TE_LOG_ERROR("vk", "SurfaceCapabilities: %s", resultName(r));
         return false;
     }
-    VkExtent2D extent = sc.currentExtent;
+    VkExtent2D extent = sc.currentExtent; // huong cua so (logic)
     if (extent.width == 0xFFFFFFFFu) {
-        extent.width = m_width < sc.minImageExtent.width   ? sc.minImageExtent.width
-                       : m_width > sc.maxImageExtent.width ? sc.maxImageExtent.width
-                                                           : m_width;
-        extent.height = m_height < sc.minImageExtent.height   ? sc.minImageExtent.height
-                        : m_height > sc.maxImageExtent.height ? sc.maxImageExtent.height
-                                                              : m_height;
+        extent.width = m_logicalW < sc.minImageExtent.width   ? sc.minImageExtent.width
+                       : m_logicalW > sc.maxImageExtent.width ? sc.maxImageExtent.width
+                                                              : m_logicalW;
+        extent.height = m_logicalH < sc.minImageExtent.height   ? sc.minImageExtent.height
+                        : m_logicalH > sc.maxImageExtent.height ? sc.maxImageExtent.height
+                                                                : m_logicalH;
     }
     if (extent.width == 0 || extent.height == 0) {
         return false; // minimized
+    }
+    const VkExtent2D logical = extent;
+
+    // Pre-rotation (Android): preTransform = currentTransform, image theo huong tu nhien cua man hinh
+    // (ROTATE_90/270 -> doi cho W/H). App xoay clip space bang surfaceRotationMatrix(); backend xoay viewport/scissor.
+    VkSurfaceTransformFlagBitsKHR preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    SurfaceTransform transform = SurfaceTransform::Identity;
+    const VkSurfaceTransformFlagBitsKHR cur = sc.currentTransform;
+    if (m_preRotate && (cur == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || cur == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR ||
+                        cur == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR)) {
+        preTransform = cur;
+        transform = cur == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR    ? SurfaceTransform::Rotate90
+                    : cur == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR ? SurfaceTransform::Rotate180
+                                                                     : SurfaceTransform::Rotate270;
+        if (transform != SurfaceTransform::Rotate180) {
+            extent = {logical.height, logical.width};
+        }
+    } else if (cur != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
+        if (sc.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
+            TE_LOG_WARN("vk", "Surface currentTransform=0x%x, dung IDENTITY (compositor xoay ho)", static_cast<unsigned>(cur));
+        } else {
+            preTransform = cur; // khong co IDENTITY: chap nhan, hinh co the sai
+        }
     }
 
     // Format: uu tien BGRA8/RGBA8 UNORM (sRGB encode trong shader tonemap)
@@ -555,15 +588,7 @@ bool VulkanDevice::createSwapchain() {
     ci.imageArrayLayers = 1;
     ci.imageUsage = usage;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    // Android: man hinh xoay -> currentTransform = ROTATE_90/270. Chua pre-rotate noi dung nen yeu cau IDENTITY
-    // de compositor xoay ho (ton 1 pass blit tren may that). TODO Phase 1: pre-rotation that (swap extent + xoay clip).
-    ci.preTransform = (sc.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
-                          ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
-                          : sc.currentTransform;
-    if (ci.preTransform != sc.currentTransform) {
-        TE_LOG_WARN("vk", "Surface currentTransform=0x%x, dung IDENTITY (compositor xoay ho)",
-                    static_cast<unsigned>(sc.currentTransform));
-    }
+    ci.preTransform = preTransform;
     ci.compositeAlpha = alpha;
     ci.presentMode = m_presentMode;
     ci.clipped = VK_TRUE;
@@ -578,6 +603,10 @@ bool VulkanDevice::createSwapchain() {
     m_swapchain = sw;
     m_width = extent.width;
     m_height = extent.height;
+    m_logicalW = logical.width;
+    m_logicalH = logical.height;
+    m_transform = transform;
+    m_vkTransform = cur;
 
     u32 n = 0;
     vkGetSwapchainImagesKHR(m_device, m_swapchain, &n, nullptr);
@@ -618,8 +647,9 @@ bool VulkanDevice::createSwapchain() {
         m_renderFinished.pushBack(s);
     }
     m_swapchainDirty = false;
-    TE_LOG_INFO("vk", "Swapchain %ux%u x%u, format %d, present mode %d", m_width, m_height, n,
-                static_cast<int>(m_swapchainVkFormat), static_cast<int>(m_presentMode));
+    TE_LOG_INFO("vk", "Swapchain %ux%u x%u, format %d, present mode %d, transform %u (cua so %ux%u)", m_width, m_height,
+                n, static_cast<int>(m_swapchainVkFormat), static_cast<int>(m_presentMode),
+                static_cast<unsigned>(m_transform), m_logicalW, m_logicalH);
     return true;
 }
 
@@ -628,10 +658,13 @@ bool VulkanDevice::surfaceExtentChanged() {
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_physical, m_surface, &sc) != VK_SUCCESS) {
         return true;
     }
+    if (sc.currentTransform != m_vkTransform) {
+        return true; // may xoay -> tao lai voi pre-rotation moi
+    }
     if (sc.currentExtent.width == 0xFFFFFFFFu) {
         return false; // surface theo swapchain (desktop): resize() da bao rieng
     }
-    return sc.currentExtent.width != m_width || sc.currentExtent.height != m_height;
+    return sc.currentExtent.width != m_logicalW || sc.currentExtent.height != m_logicalH;
 }
 
 void VulkanDevice::destroySwapchain(bool deferred) {
@@ -740,6 +773,10 @@ void VulkanDevice::submit(Span<CommandList* const> lists) {
 void VulkanDevice::endFrame() {
     TE_ASSERT(m_frameOpen, "endFrame khi chua beginFrame");
     FrameCtx& f = frame();
+    // Android co the kill process khong qua destructor -> tu luu cache mot luc sau khi co pipeline moi.
+    if (m_pipelineCacheDirtyFrame != ~0ull && m_frameIndex - m_pipelineCacheDirtyFrame >= 120) {
+        savePipelineCache();
+    }
     if (headless()) {
         submitPending(f.fence, VK_NULL_HANDLE); // submit rong van ok: fence de beginFrame cho
         m_frameOpen = false;
@@ -793,11 +830,68 @@ void VulkanDevice::waitIdle() {
 }
 
 void VulkanDevice::resize(u32 width, u32 height) {
-    if (!headless() && (width != m_width || height != m_height)) {
-        m_width = width;
-        m_height = height;
+    if (!headless() && (width != m_logicalW || height != m_logicalH)) {
+        m_logicalW = width;
+        m_logicalH = height;
         m_swapchainDirty = true;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline cache file
+// ---------------------------------------------------------------------------
+void VulkanDevice::createPipelineCache(const DeviceDesc& desc) {
+    Vector<u8> data(systemAllocator(), MemTag::Rhi);
+    if (desc.pipelineCachePath && desc.pipelineCachePath[0]) {
+        std::snprintf(m_pipelineCachePath, sizeof(m_pipelineCachePath), "%s", desc.pipelineCachePath);
+        if (FILE* f = std::fopen(m_pipelineCachePath, "rb")) {
+            std::fseek(f, 0, SEEK_END);
+            const long len = std::ftell(f);
+            std::fseek(f, 0, SEEK_SET);
+            if (len > 0) {
+                data.resize(static_cast<usize>(len));
+                if (std::fread(data.data(), 1, data.size(), f) != data.size()) {
+                    data.clear();
+                }
+            }
+            std::fclose(f);
+        }
+    }
+    // Driver tu kiem tra header (vendor/device/UUID); du lieu khong khop se bi bo qua.
+    VkPipelineCacheCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    ci.initialDataSize = data.size();
+    ci.pInitialData = data.empty() ? nullptr : data.data();
+    if (vkCreatePipelineCache(m_device, &ci, nullptr, &m_pipelineCache) != VK_SUCCESS && !data.empty()) {
+        ci.initialDataSize = 0;
+        ci.pInitialData = nullptr;
+        vkCreatePipelineCache(m_device, &ci, nullptr, &m_pipelineCache);
+    }
+    if (m_pipelineCachePath[0]) {
+        TE_LOG_INFO("vk", "Pipeline cache '%s': %llu byte", m_pipelineCachePath, static_cast<unsigned long long>(data.size()));
+    }
+}
+
+void VulkanDevice::savePipelineCache() {
+    if (!m_pipelineCache || !m_pipelineCachePath[0]) {
+        return;
+    }
+    size_t size = 0;
+    if (vkGetPipelineCacheData(m_device, m_pipelineCache, &size, nullptr) != VK_SUCCESS || size == 0) {
+        return;
+    }
+    Vector<u8> data(systemAllocator(), MemTag::Rhi);
+    data.resize(size);
+    if (vkGetPipelineCacheData(m_device, m_pipelineCache, &size, data.data()) != VK_SUCCESS) {
+        return;
+    }
+    if (FILE* f = std::fopen(m_pipelineCachePath, "wb")) {
+        const bool ok = std::fwrite(data.data(), 1, size, f) == size;
+        std::fclose(f);
+        TE_LOG_INFO("vk", "Luu pipeline cache '%s': %llu byte (%s)", m_pipelineCachePath,
+                    static_cast<unsigned long long>(size), ok ? "ok" : "LOI");
+    }
+    m_pipelineCacheDirtyFrame = ~0ull;
 }
 
 // ---------------------------------------------------------------------------
@@ -1046,7 +1140,33 @@ bool VulkanDevice::readbackSwapchain(Vector<u8>& out, u32& w, u32& h) {
         return false;
     }
     TextureRes* sw = m_textures.get(m_swapchainImages[m_imageIndex]);
-    return sw && readbackImage(*sw, out, w, h);
+    if (!sw || !readbackImage(*sw, out, w, h)) {
+        return false;
+    }
+    if (m_transform == SurfaceTransform::Identity) {
+        return true;
+    }
+    // Xoay nguoc ve huong logic (W x H cua cua so) de screenshot/golden test khong phu thuoc may.
+    const u32 pw = w, ph = h;
+    const u32 lw = m_transform == SurfaceTransform::Rotate180 ? pw : ph;
+    const u32 lh = m_transform == SurfaceTransform::Rotate180 ? ph : pw;
+    Vector<u8> rot(systemAllocator(), MemTag::Rhi);
+    rot.resize(out.size());
+    for (u32 y = 0; y < lh; ++y) {
+        for (u32 x = 0; x < lw; ++x) {
+            u32 sx, sy; // pixel trong image that
+            switch (m_transform) {
+            case SurfaceTransform::Rotate90: sx = lh - 1 - y; sy = x; break;
+            case SurfaceTransform::Rotate270: sx = y; sy = lw - 1 - x; break;
+            default: sx = lw - 1 - x; sy = lh - 1 - y; break;
+            }
+            std::memcpy(&rot[(static_cast<usize>(y) * lw + x) * 4], &out[(static_cast<usize>(sy) * pw + sx) * 4], 4);
+        }
+    }
+    out = std::move(rot);
+    w = lw;
+    h = lh;
+    return true;
 }
 
 bool VulkanDevice::readbackTexture(TextureHandle texture, Vector<u8>& out, u32& w, u32& h) {

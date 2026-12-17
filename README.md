@@ -39,7 +39,7 @@ Lần configure đầu kéo SDL3, Vulkan-Headers, volk, VMA, glslang, SPIRV-Cros
 Vulkan SDK: loader lấy từ driver, validation layer chỉ bật được khi đã cài SDK. Shader GLSL trong `shaders/`
 được glslang biên dịch ra SPIR-V rồi `te_spv2msl` (SPIRV-Cross) ra MSL; kết quả là `shaders/compiled/*.spv.h`
 và `*.msl.h` (commit, để build Android/iOS không cần tool). Sample tự chọn backend: Metal trên macOS, Vulkan
-nơi khác (`te::rhi::defaultBackend()`).
+nơi khác (`te::rhi::defaultBackend()`). Pipeline cache Vulkan lưu `te_pipeline_cache.bin` cạnh file chạy.
 
 Android: `ANDROID_NDK_HOME=... cmake --preset android-arm64` (chỉ thư viện). APK sample: xem [platforms/android](platforms/android/README.md).
 iOS (trên macOS): `cmake --preset ios-arm64`.

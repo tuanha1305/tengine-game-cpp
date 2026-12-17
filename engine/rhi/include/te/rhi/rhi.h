@@ -4,6 +4,7 @@
 #include <te/core/containers/span.h>
 #include <te/core/containers/vector.h>
 #include <te/core/handle.h>
+#include <te/core/math/mat.h>
 #include <te/core/types.h>
 
 namespace te::rhi {
@@ -131,6 +132,21 @@ enum class ShaderStage : u8 { Vertex, Fragment, Compute };
 enum class IndexFormat : u8 { U16, U32 };
 enum class QueueType : u8 { Graphics, Compute, Transfer };
 enum class BindingType : u8 { UniformBuffer, UniformBufferDynamic, StorageBuffer, SampledTexture, Sampler, InputAttachment };
+// Pre-rotation (Android): swapchain image nam theo huong tu nhien cua man hinh, app xoay clip space.
+enum class SurfaceTransform : u8 { Identity, Rotate90, Rotate180, Rotate270 };
+// Ma tran xoay clip space cho pre-rotation: viewProj = surfaceRotationMatrix(dev->surfaceTransform()) * proj * view.
+// Theo Vulkan, ROTATE_90 = noi dung xoay 90 do THEO CHIEU KIM DONG HO truoc khi present (clip Y-up: (x,y) -> (y,-x)).
+inline float4x4 surfaceRotationMatrix(SurfaceTransform t) noexcept {
+    switch (t) {
+    case SurfaceTransform::Rotate90: // (x, y) -> (y, -x)
+        return float4x4{{0, -1, 0, 0}, {1, 0, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+    case SurfaceTransform::Rotate180: // (x, y) -> (-x, -y)
+        return float4x4{{-1, 0, 0, 0}, {0, -1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+    case SurfaceTransform::Rotate270: // (x, y) -> (-y, x)
+        return float4x4{{0, 1, 0, 0}, {-1, 0, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+    default: return float4x4::identity();
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Descs
@@ -306,6 +322,11 @@ struct DeviceDesc {
     bool enableValidation = false;
     bool vsync = true;
     u32 framesInFlight = 2;
+    // Android: pre-rotation (preTransform = currentTransform, khong ton pass xoay cua compositor). App phai nhan
+    // surfaceRotationMatrix() vao projection va tao render target theo swapchainSize(). Tat -> IDENTITY, compositor xoay.
+    bool preRotate = true;
+    // File pipeline cache (Vulkan VkPipelineCache; Metal: binary archive sau). nullptr = khong luu.
+    const char* pipelineCachePath = nullptr;
 };
 
 struct DeviceStats {
@@ -370,6 +391,12 @@ public:
     // Frame
     virtual bool beginFrame() = 0; // false = surface lost / minimized
     virtual TextureHandle swapchainTexture() = 0;
+    // Kich thuoc that cua swapchain image (sau pre-rotation co the la (H, W) cua cua so). 0x0 neu headless.
+    // Depth/render target di kem swapchain phai tao theo kich thuoc nay.
+    virtual void swapchainSize(u32& outWidth, u32& outHeight) const = 0;
+    // Xoay hien tai cua swapchain (chi Vulkan Android khac Identity). Viewport/scissor do backend tu xoay; app chi
+    // can nhan surfaceRotationMatrix() vao projection.
+    virtual SurfaceTransform surfaceTransform() const = 0;
     virtual CommandList* beginCommandList(QueueType queue = QueueType::Graphics) = 0;
     virtual void submit(Span<CommandList* const> lists) = 0;
     virtual void endFrame() = 0; // present

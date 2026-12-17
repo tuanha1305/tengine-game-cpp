@@ -29,8 +29,16 @@ xử lý lifecycle, giao event **đồng bộ** trong `pollEvents()`: `SurfaceRe
 về); pause → block chờ event (không đốt pin). Phase 1: Swappy (frame pacing), Memory Advice, Oboe.
 
 Đã kiểm tra trên MuMu Player (Android 15 x86_64 + Houdini, Vulkan 1.3 qua lớp dịch): vẽ đúng, lifecycle
-HOME/quay lại đúng. Bài học: surface báo `currentTransform = ROTATE_90` → phải yêu cầu `IDENTITY` (compositor
-xoay) nếu chưa pre-rotate, và `VK_SUBOPTIMAL_KHR` khi đó **không** được coi là lệnh tạo lại swapchain.
+HOME/quay lại đúng. Surface báo `currentTransform = ROTATE_90` → backend **pre-rotate**: swapchain
+1080×1920 với `preTransform = ROTATE_90` (nội dung xoay 90° theo chiều kim đồng hồ), viewport/scissor được
+backend xoay, app chỉ cần nhân `surfaceRotationMatrix(dev->surfaceTransform())` vào projection và lấy kích
+thước depth từ `swapchainSize()`. `readbackSwapchain` trả về ảnh theo hướng cửa sổ (1920×1080) nên screenshot
+so sánh được với desktop. `VK_SUBOPTIMAL_KHR` chỉ tạo lại swapchain khi extent/transform thực sự đổi.
+Pipeline cache Vulkan lưu ở `files/te_pipeline_cache.bin` (tự lưu sau khi có pipeline mới, vì Android kill
+process không qua destructor).
+
+Kéo file nhị phân từ máy phải dùng `adb exec-out run-as <pkg> cat files/x.ppm > x.ppm` (`adb shell` trên
+Windows đổi LF→CRLF, ảnh bị lệch kênh màu theo dải).
 
 Lưu ý: CI job Android chỉ build thư viện engine bằng CMake thuần (không Gradle, không prefab) → host
 GameActivity và APK chưa được build trên CI. Chưa chạy trên điện thoại thật.

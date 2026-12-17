@@ -423,7 +423,7 @@ PipelineHandle VulkanDevice::createRenderPipeline(const RenderPipelineDesc& desc
     ci.layout = p.layout;
     ci.renderPass = compat;
     ci.subpass = desc.subpassIndex;
-    const VkResult r = vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipeline);
+    const VkResult r = (m_pipelineCacheDirtyFrame = m_frameIndex, vkCreateGraphicsPipelines(m_device, m_pipelineCache, 1, &ci, nullptr, &p.pipeline));
     if (r != VK_SUCCESS) {
         TE_LOG_ERROR("vk", "vkCreateGraphicsPipelines(%s): %s", desc.debugName ? desc.debugName : "?", resultName(r));
         vkDestroyPipelineLayout(m_device, p.layout, nullptr);
@@ -453,7 +453,7 @@ PipelineHandle VulkanDevice::createComputePipeline(const ComputePipelineDesc& de
     ci.stage.module = cs->module;
     ci.stage.pName = cs->entry;
     ci.layout = p.layout;
-    const VkResult r = vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipeline);
+    const VkResult r = (m_pipelineCacheDirtyFrame = m_frameIndex, vkCreateComputePipelines(m_device, m_pipelineCache, 1, &ci, nullptr, &p.pipeline));
     if (r != VK_SUCCESS) {
         TE_LOG_ERROR("vk", "vkCreateComputePipelines(%s): %s", desc.debugName ? desc.debugName : "?", resultName(r));
         vkDestroyPipelineLayout(m_device, p.layout, nullptr);

@@ -28,7 +28,8 @@ void VulkanCommandList::beginRenderPass(const RenderPassDesc& desc) {
     FramebufferKey fbKey{};
     std::memset(static_cast<void*>(&fbKey), 0, sizeof(fbKey));
     VkClearValue clears[kMaxAttachments] = {};
-    u32 w = desc.width, h = desc.height;
+    u32 w = 0, h = 0; // lay tu attachment (desc.width/height chi la goi y; swapchain co the da xoay)
+    m_passTransform = SurfaceTransform::Identity;
 
     key.colorCount = static_cast<u32>(desc.colors.size());
     for (u32 i = 0; i < key.colorCount; ++i) {
@@ -56,6 +57,7 @@ void VulkanCommandList::beginRenderPass(const RenderPassDesc& desc) {
         }
         if (storeTarget->swapchain) {
             k.final = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+            m_passTransform = m_dev.m_transform;
         } else if (has(storeTarget->desc.usage, TextureUsage::Sampled) ||
                    has(storeTarget->desc.usage, TextureUsage::InputAttachment)) {
             k.final = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -101,7 +103,13 @@ void VulkanCommandList::beginRenderPass(const RenderPassDesc& desc) {
             h = t->desc.height;
         }
     }
+    if (!w) {
+        w = desc.width;
+        h = desc.height;
+    }
     TE_ASSERT(w > 0 && h > 0, "render pass khong co attachment");
+    m_passPhysW = w;
+    m_passPhysH = h;
 
     VkRenderPass rp = m_dev.getRenderPass(key);
     fbKey.pass = rp;
@@ -119,9 +127,11 @@ void VulkanCommandList::beginRenderPass(const RenderPassDesc& desc) {
     vkCmdBeginRenderPass(m_cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
     m_inPass = true;
     ++m_dev.m_stats.renderPasses;
-    // Viewport/scissor mac dinh full target (co the override)
-    setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(h), 0.0f, 1.0f);
-    setScissor(0, 0, w, h);
+    // Viewport/scissor mac dinh full target theo toa do logic (rotateRect doi sang toa do that)
+    const bool swapped = m_passTransform == SurfaceTransform::Rotate90 || m_passTransform == SurfaceTransform::Rotate270;
+    const u32 lw = swapped ? h : w, lh = swapped ? w : h;
+    setViewport(0.0f, 0.0f, static_cast<f32>(lw), static_cast<f32>(lh), 0.0f, 1.0f);
+    setScissor(0, 0, lw, lh);
 }
 
 void VulkanCommandList::nextSubpass() {
@@ -135,13 +145,45 @@ void VulkanCommandList::endRenderPass() {
     m_inPass = false;
 }
 
+// Pixel logic (px, py) trong cua so W x H -> pixel image that (PW x PH):
+//   R90 (xoay thuan chieu kim dong ho): (PW - py, px); R270: (py, PH - px); R180: (PW - px, PH - py).
+void VulkanCommandList::rotateRect(f32& x, f32& y, f32& w, f32& h) const {
+    const f32 pw = static_cast<f32>(m_passPhysW), ph = static_cast<f32>(m_passPhysH);
+    switch (m_passTransform) {
+    case SurfaceTransform::Rotate90: { // H logic = pw
+        const f32 nx = pw - y - h, ny = x, nw = h, nh = w;
+        x = nx; y = ny; w = nw; h = nh;
+        break;
+    }
+    case SurfaceTransform::Rotate270: { // W logic = ph
+        const f32 nx = y, ny = ph - x - w, nw = h, nh = w;
+        x = nx; y = ny; w = nw; h = nh;
+        break;
+    }
+    case SurfaceTransform::Rotate180:
+        x = pw - x - w;
+        y = ph - y - h;
+        break;
+    default: break;
+    }
+}
+
 void VulkanCommandList::setViewport(f32 x, f32 y, f32 w, f32 h, f32 minDepth, f32 maxDepth) {
+    rotateRect(x, y, w, h);
     // Lat Y (VK_KHR_maintenance1, core 1.1): clip space Y-up giong Metal/GL, khong can sua ma tran.
     VkViewport vp{x, y + h, w, -h, minDepth, maxDepth};
     vkCmdSetViewport(m_cb, 0, 1, &vp);
 }
 
 void VulkanCommandList::setScissor(i32 x, i32 y, u32 w, u32 h) {
+    if (m_passTransform != SurfaceTransform::Identity) {
+        f32 fx = static_cast<f32>(x), fy = static_cast<f32>(y), fw = static_cast<f32>(w), fh = static_cast<f32>(h);
+        rotateRect(fx, fy, fw, fh);
+        x = static_cast<i32>(fx);
+        y = static_cast<i32>(fy);
+        w = static_cast<u32>(fw);
+        h = static_cast<u32>(fh);
+    }
     VkRect2D sc{{x, y}, {w, h}};
     vkCmdSetScissor(m_cb, 0, 1, &sc);
 }
