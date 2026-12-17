@@ -1,8 +1,9 @@
 #pragma once
 // SceneRenderer (Phase 1): nap scene da cook -> GPU (async: ResourceSystem giai nen tren worker, ASTC decode
-// tren worker, tao GPU theo ngan sach byte/frame; renderable hien dan khi mesh + material san sang), cull frustum
-// CPU, chon LOD, sort key, gop instance, ve 1 pass forward (opaque -> alpha test -> unlit -> blend/additive).
-// Chua: RenderGraph, shadow, HLOD, refcount/LRU.
+// tren worker, tao GPU theo ngan sach byte/frame; renderable hien dan khi mesh + material san sang), nhieu scene
+// cung luc dung chung cache GPU co refcount (mesh/material/texture), tai nguyen 0 ref vao LRU va bi xoa khi vuot
+// gpuBudgetBytes hoac trim(); cull frustum CPU, chon LOD, sort key, gop instance, ve 1 pass forward
+// (opaque -> alpha test -> unlit -> blend/additive). Chua: RenderGraph, shadow, HLOD.
 #include <te/core/core.h>
 #include <te/resource/asset_format.h>
 #include <te/resource/asset_views.h>
@@ -19,6 +20,10 @@ struct SceneRendererConfig {
     u32 uploadBudgetBytesPerFrame = 8u << 20;
     // So yeu cau giai nen dang bay toi da (gioi han RAM blob tam). <= ResourceConfig::maxAsyncLoads.
     u32 maxLoadsInFlight = 32;
+    // Ngan sach GPU (vb + ib + texture) cua cache. Vuot -> xoa tai nguyen 0 ref cu nhat (LRU) sau moi update();
+    // tai nguyen dang dung khong bao gio bi xoa (co the vuot ngan sach, canh bao 1 lan). 0 = khong gioi han: 0 ref
+    // giu lai den khi trim().
+    u64 gpuBudgetBytes = 0;
 };
 
 struct SceneCamera {
@@ -57,6 +62,16 @@ struct SceneRenderStats {
     u32 loadTotal = 0, loadDone = 0, loadFailed = 0, loadFrames = 0;
     f64 loadMs = 0;
     u64 loadBytesLastUpdate = 0;
+    // Cache GPU: byte dang cu tru (= gpuVertex+Index+TextureBytes), byte 0 ref (LRU, xoa duoc), so lan xoa, so scene.
+    u64 gpuUnusedBytes = 0;
+    u32 evictions = 0, scenes = 0;
+};
+
+// Scene da nap vao SceneRenderer (0 = khong hop le). Nhieu scene cung luc (zone hien tai + zone ke).
+struct SceneHandle {
+    u32 value = 0;
+    bool isValid() const noexcept { return value != 0; }
+    bool operator==(const SceneHandle&) const noexcept = default;
 };
 
 class SceneRenderer {
@@ -68,19 +83,31 @@ public:
     TE_API bool init(rhi::Device* dev, resource::ResourceSystem* res, const SceneRendererConfig& cfg);
     TE_API void shutdown();
 
-    // Nap scene + moi mesh/material/texture no tham chieu, dong bo (= requestScene + waitScene). Thay scene cu.
-    TE_API bool loadScene(resource::AssetId sceneId);
-    // Nap async: doc scene header ngay (bounds san sang), mesh/material/texture giai nen tren worker cua
-    // ResourceSystem::jobs() (khong co thi ngay tren thread goi) va len GPU dan trong update()/render().
+    // --- Scene ---
+    // Them 1 scene (giu cac scene dang co; mesh/material/texture trung id dung chung, chi tang ref). Async: header
+    // scene doc ngay (bounds san sang), mesh/material/texture giai nen tren worker cua ResourceSystem::jobs() (khong
+    // co thi ngay tren thread goi) va len GPU dan trong update()/render(). Tra handle khong hop le neu scene hong.
+    TE_API SceneHandle addScene(resource::AssetId sceneId);
+    // Go 1 scene: renderable bien mat ngay, tai nguyen no giu giam ref; ve 0 -> LRU (xoa khi vuot ngan sach/trim()).
+    TE_API void removeScene(SceneHandle h);
+    // Tuong thich 1 scene: requestScene = go het + addScene; loadScene = requestScene + waitScene (dong bo);
+    // unloadScene() = go het scene.
     TE_API bool requestScene(resource::AssetId sceneId);
-    // Bom loader: nhan blob da giai nen, tao GPU theo ngan sach, kich hoat renderable. render() tu goi.
-    TE_API void update();
-    // Cho den khi moi asset cua scene xong (thread goi tham gia chay job).
-    TE_API void waitScene();
+    TE_API bool loadScene(resource::AssetId sceneId);
     TE_API void unloadScene();
-    bool hasScene() const noexcept { return m_sceneRequested; }   // da requestScene/loadScene (co the con nap)
-    bool isSceneReady() const noexcept { return m_sceneLoaded; } // moi asset da xong
-    const AABB& sceneBounds() const noexcept { return m_sceneBounds; }
+    // Bom loader: nhan blob da giai nen, tao GPU theo ngan sach, kich hoat renderable, LRU. render() tu goi.
+    TE_API void update();
+    // Cho den khi moi scene xong (thread goi tham gia chay job).
+    TE_API void waitScene();
+    // Xoa tai nguyen 0 ref (LRU, cu nhat truoc) cho den khi byte cu tru <= keepBytes (0 = xoa het 0 ref).
+    TE_API void trim(u64 keepBytes = 0);
+
+    bool hasScene() const noexcept { return m_stats.scenes != 0; }
+    TE_API bool isSceneReady() const noexcept;              // moi scene da xong
+    TE_API bool isSceneReady(SceneHandle h) const noexcept; // scene nay xong (false neu handle sai)
+    const AABB& sceneBounds() const noexcept { return m_sceneBounds; } // hop cua moi scene
+    TE_API AABB sceneBounds(SceneHandle h) const noexcept;
+    TE_API u32 sceneCount() const noexcept { return m_stats.scenes; }
 
     // Ghi lenh cho 1 frame: update() + upload cho (ngoai pass) + render pass chinh. Goi giua beginFrame/endFrame;
     // tu submit.
@@ -90,7 +117,15 @@ public:
     const SceneLighting& defaultLighting() const noexcept { return m_defaultLight; }
 
 private:
-    struct GpuMesh {
+    enum class Kind : u8 { Mesh = 0, Texture, Material };
+    struct CacheEntry { // phan chung cua moi muc cache
+        resource::AssetId id = resource::kInvalidAssetId;
+        u64 bytes = 0;
+        u32 refs = 0;
+        u32 unusedSerial = 0; // khop voi muc trong m_unused (lazy xoa khi revive)
+        bool alive = false;
+    };
+    struct GpuMesh : CacheEntry {
         rhi::BufferHandle vb, ib;
         rhi::IndexFormat indexFormat = rhi::IndexFormat::U16;
         u32 vertexStride = 16;
@@ -98,18 +133,25 @@ private:
         resource::MeshLod lods[resource::kMeshMaxLods];
         float3 posOffset, posScale;
         f32 boundsRadius = 1.0f;
+        u64 vertexBytes = 0; // bytes = vertexBytes + indexBytes
     };
-    struct GpuTexture {
+    struct GpuTexture : CacheEntry {
         rhi::TextureHandle tex;
         u32 width = 0, height = 0, mips = 1;
     };
-    struct GpuMaterial {
+    struct GpuMaterial : CacheEntry {
         rhi::BindGroupHandle group;
         rhi::BufferHandle ubo;
+        u32 textures[1 + resource::kMaterialMaxLayers] = {~0u, ~0u, ~0u, ~0u, ~0u}; // index texture giu ref
         resource::MaterialTemplate tmpl = resource::MaterialTemplate::Opaque;
         bool doubleSided = false;
         bool depthWrite = true;
         u8 sortClass = 0; // 0 opaque, 1 alpha test, 2 unlit, 3 blend
+    };
+    struct Unused { // LRU: thu tu thoi diem ve 0 ref
+        Kind kind;
+        u32 index;
+        u32 serial;
     };
     struct PipelineKey {
         u32 value = 0;
@@ -117,6 +159,7 @@ private:
     };
     struct Renderable {
         u32 mesh = 0, material = 0;
+        u32 scene = 0; // slot scene
         float3x4 world;
         float3x4 normal;
         AABB bounds;
@@ -164,8 +207,26 @@ private:
         resource::AssetId mesh, material;
         AABB bounds;
     };
+    struct Requested { // asset dang nap hoac da that bai (dung chung moi scene)
+        u8 state = 1;    // 1 dang nap, 2 that bai
+        u16 waiters = 0; // so scene dang cho -> refs ban dau khi tao
+    };
+    struct Scene {
+        resource::AssetId id = resource::kInvalidAssetId;
+        u32 gen = 1;
+        bool alive = false;
+        bool ready = false;
+        u32 missing = 0; // renderable bo (thieu mesh / node sai)
+        u32 renderables = 0;
+        AABB bounds;
+        Stopwatch sw;
+        Vector<float3x4> nodeWorld;
+        Vector<PendingRenderable> pending;
+        Vector<resource::AssetId> wantMeshes, wantMaterials; // asset scene giu ref (1 lan/id)
+    };
 
-    bool parseScene(resource::AssetId sceneId);
+    bool parseScene(Scene& sc);
+    void want(Scene& sc, resource::AssetId id, resource::AssetType type); // scene can asset: ref hoac yeu cau nap
     void enqueueLoad(resource::AssetId id, resource::AssetType type);
     void pumpRequests();
     void pollLoads();
@@ -173,15 +234,27 @@ private:
     void onLoadFailed(resource::AssetId id, resource::AssetType type);
     void createReadyAssets(bool unlimited);
     void resolveMaterials();
-    void activateRenderables();
+    void activateRenderables(Scene& sc, u32 slot);
     bool textureResolved(resource::AssetId id) const noexcept;
     u32 textureOrWhite(resource::AssetId id) const noexcept; // index texture hoac ~0u (trang)
-    void finishLoadIfDone();
-    void cancelLoads();
+    bool assetResolved(resource::AssetId id, resource::AssetType type) const noexcept;
+    void finishScenes();
+    void releaseSceneRefs(Scene& sc);
+    void cancelLoadsIfIdle();
+    void recomputeBounds();
+    Scene* sceneOf(SceneHandle h) noexcept;
+    const Scene* sceneOf(SceneHandle h) const noexcept;
 
     u32 createMesh(resource::AssetId id, const resource::MeshView& mv);
     u32 createTexture(resource::AssetId id, const resource::TextureView& tv, TextureDecode* decode);
     u32 createMaterial(resource::AssetId id, const resource::MaterialHeader& mh);
+    u32 initialRefs(resource::AssetId id);
+    void onCreated(Kind k, u32 index);
+    void addRef(Kind k, u32 index);
+    void release(Kind k, u32 index);
+    CacheEntry& entry(Kind k, u32 index) noexcept;
+    void evictEntry(Kind k, u32 index);
+    void evictToBudget(u64 budget);
     rhi::PipelineHandle getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky);
     void cullAndSort(const SceneCamera& cam, const float4x4& viewProj);
     void destroyGpuResources();
@@ -200,33 +273,33 @@ private:
     u32 m_slot = 0;
     u32 m_materialUboStride = 0;
 
+    // cache GPU (index on dinh, slot tai dung)
     Vector<GpuMesh> m_meshes;
     Vector<GpuTexture> m_textures;
     Vector<GpuMaterial> m_materials;
+    Vector<u32> m_freeMeshes, m_freeTextures, m_freeMaterials;
     HashMap<resource::AssetId, u32> m_meshIndex, m_textureIndex, m_materialIndex;
+    Vector<Unused> m_unused; // LRU (FIFO theo thoi diem ve 0 ref)
+    u32 m_unusedSerial = 0;
+    bool m_budgetWarned = false;
     Vector<rhi::PipelineHandle> m_pipelines;
     Vector<PipelineKey> m_pipelineKeys;
     Vector<PendingUpload> m_uploads;
 
+    Vector<Scene> m_scenes;
     Vector<Renderable> m_renderables;
     Vector<DrawItem> m_items; // visible, da sort
     Vector<u8> m_instanceScratch;
     AABB m_sceneBounds;
 
-    // trang thai nap
-    Vector<float3x4> m_nodeWorld;
-    Vector<PendingRenderable> m_pendingRenderables;
+    // trang thai nap (dung chung moi scene)
     Vector<PendingMaterial> m_pendingMaterials;
     Vector<QueuedLoad> m_loadQueue;
     Vector<PendingLoad> m_loads;
     Vector<ReadyAsset> m_ready;
     Vector<TextureDecode*> m_decodes;
-    HashMap<resource::AssetId, u8> m_requested; // 1 = dang nap, 2 = that bai
+    HashMap<resource::AssetId, Requested> m_requested;
     JobCounter m_decodeCounter;
-    Stopwatch m_loadSw;
-    u32 m_missingRenderables = 0;
-    bool m_sceneRequested = false;
-    bool m_sceneLoaded = false;
     bool m_initialized = false;
 };
 

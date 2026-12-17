@@ -194,10 +194,7 @@ void SceneRenderer::shutdown() {
     }
     m_dev->waitIdle();
     unloadScene();
-    for (usize i = 0; i < m_uploads.size(); ++i) {
-        m_dev->destroyBuffer(m_uploads[i].staging);
-    }
-    m_uploads.clear();
+    destroyGpuResources();
     for (usize i = 0; i < m_slots.size(); ++i) {
         m_dev->destroyBindGroup(m_slots[i].frameGroup);
         m_dev->destroyBuffer(m_slots[i].frameUbo);
@@ -213,6 +210,152 @@ void SceneRenderer::shutdown() {
     m_dev->destroyShader(m_fs);
     m_initialized = false;
     m_dev = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Cache GPU: refcount + LRU
+// ---------------------------------------------------------------------------
+SceneRenderer::CacheEntry& SceneRenderer::entry(Kind k, u32 index) noexcept {
+    switch (k) {
+    case Kind::Mesh: return m_meshes[index];
+    case Kind::Texture: return m_textures[index];
+    default: return m_materials[index];
+    }
+}
+
+u32 SceneRenderer::initialRefs(AssetId id) {
+    u32 refs = 0;
+    if (const Requested* r = m_requested.find(id)) {
+        refs = r->waiters;
+        m_requested.erase(id);
+    }
+    return refs;
+}
+
+void SceneRenderer::onCreated(Kind k, u32 index) {
+    CacheEntry& e = entry(k, index);
+    e.alive = true;
+    e.refs = initialRefs(e.id);
+    e.unusedSerial = 0;
+    if (e.refs == 0) { // khong ai cho (scene da go giua chung) -> vao LRU ngay
+        e.unusedSerial = ++m_unusedSerial;
+        m_unused.pushBack(Unused{k, index, e.unusedSerial});
+        m_stats.gpuUnusedBytes += e.bytes;
+    }
+}
+
+void SceneRenderer::addRef(Kind k, u32 index) {
+    CacheEntry& e = entry(k, index);
+    if (e.refs == 0) { // revive tu LRU (muc trong m_unused bo lazy qua serial)
+        e.unusedSerial = 0;
+        m_stats.gpuUnusedBytes -= e.bytes;
+    }
+    ++e.refs;
+}
+
+void SceneRenderer::release(Kind k, u32 index) {
+    CacheEntry& e = entry(k, index);
+    TE_ASSERT(e.alive && e.refs > 0);
+    if (--e.refs == 0) {
+        e.unusedSerial = ++m_unusedSerial;
+        m_unused.pushBack(Unused{k, index, e.unusedSerial});
+        m_stats.gpuUnusedBytes += e.bytes;
+    }
+}
+
+void SceneRenderer::evictEntry(Kind k, u32 index) {
+    CacheEntry& e = entry(k, index);
+    TE_ASSERT(e.alive && e.refs == 0);
+    m_stats.gpuUnusedBytes -= e.bytes;
+    ++m_stats.evictions;
+    switch (k) {
+    case Kind::Mesh: {
+        GpuMesh& m = m_meshes[index];
+        m_stats.gpuVertexBytes -= m.vertexBytes;
+        m_stats.gpuIndexBytes -= m.bytes - m.vertexBytes;
+        m_dev->destroyBuffer(m.vb);
+        m_dev->destroyBuffer(m.ib);
+        m_meshIndex.erase(m.id);
+        --m_stats.meshes;
+        m_freeMeshes.pushBack(index);
+        break;
+    }
+    case Kind::Texture: {
+        GpuTexture& t = m_textures[index];
+        for (usize i = 0; i < m_uploads.size();) { // staging chua ghi lenh cho texture nay
+            if (m_uploads[i].texture == t.tex) {
+                m_dev->destroyBuffer(m_uploads[i].staging);
+                m_uploads.eraseSwap(i);
+            } else {
+                ++i;
+            }
+        }
+        m_dev->destroyTexture(t.tex);
+        m_textureIndex.erase(t.id);
+        m_stats.gpuTextureBytes -= t.bytes;
+        --m_stats.textures;
+        m_freeTextures.pushBack(index);
+        break;
+    }
+    default: {
+        GpuMaterial& m = m_materials[index];
+        m_dev->destroyBindGroup(m.group);
+        m_dev->destroyBuffer(m.ubo);
+        m_materialIndex.erase(m.id);
+        --m_stats.materials;
+        for (u32 i = 0; i < 1 + kMaterialMaxLayers; ++i) {
+            if (m.textures[i] != ~0u) {
+                release(Kind::Texture, m.textures[i]);
+                m.textures[i] = ~0u;
+            }
+        }
+        m_freeMaterials.pushBack(index);
+        break;
+    }
+    }
+    e.alive = false;
+    e.refs = 0;
+    e.unusedSerial = 0;
+}
+
+void SceneRenderer::evictToBudget(u64 budget) {
+    usize i = 0;
+    while (i < m_unused.size()) {
+        const u64 resident = m_stats.gpuVertexBytes + m_stats.gpuIndexBytes + m_stats.gpuTextureBytes;
+        if (resident <= budget) {
+            break;
+        }
+        const Unused u = m_unused[i];
+        const CacheEntry& e = entry(u.kind, u.index);
+        if (e.alive && e.refs == 0 && e.unusedSerial == u.serial) {
+            evictEntry(u.kind, u.index); // co the day them texture vao cuoi m_unused
+        }
+        m_unused.erase(i); // muc cu (revive/da xoa) hoac vua xoa
+    }
+    // don muc cu con lai
+    for (usize k = 0; k < m_unused.size();) {
+        const Unused u = m_unused[k];
+        const CacheEntry& e = entry(u.kind, u.index);
+        if (!e.alive || e.refs != 0 || e.unusedSerial != u.serial) {
+            m_unused.erase(k);
+        } else {
+            ++k;
+        }
+    }
+    const u64 resident = m_stats.gpuVertexBytes + m_stats.gpuIndexBytes + m_stats.gpuTextureBytes;
+    if (resident > budget && budget != 0) {
+        if (!m_budgetWarned) {
+            m_budgetWarned = true;
+            TE_LOG_WARN("renderer", "cache GPU %.1f MB vuot ngan sach %.1f MB nhung moi muc deu dang dung",
+                        static_cast<double>(resident) / 1e6, static_cast<double>(budget) / 1e6);
+        }
+    } else {
+        m_budgetWarned = false;
+    }
+}
+
+void SceneRenderer::trim(u64 keepBytes) {
+    evictToBudget(keepBytes);
 }
 
 // ---------------------------------------------------------------------------
@@ -244,6 +387,20 @@ struct SceneRenderer::TextureDecode {
     }
 };
 
+namespace {
+template <typename T>
+u32 allocSlot(Vector<T>& arr, Vector<u32>& freeList) {
+    if (!freeList.empty()) {
+        const u32 i = freeList.back();
+        freeList.popBack();
+        arr[i] = T{};
+        return i;
+    }
+    arr.pushBack(T{});
+    return static_cast<u32>(arr.size() - 1);
+}
+} // namespace
+
 u32 SceneRenderer::createTexture(AssetId id, const TextureView& tv, TextureDecode* decode) {
     const TextureHeader& h = *tv.header;
     Format fmt = static_cast<Format>(h.format);
@@ -274,12 +431,8 @@ u32 SceneRenderer::createTexture(AssetId id, const TextureView& tv, TextureDecod
     td.format = fmt;
     td.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
     td.debugName = "scene_tex";
-    GpuTexture gt;
-    gt.tex = m_dev->createTexture(td);
-    gt.width = h.width;
-    gt.height = h.height;
-    gt.mips = h.mipCount;
-    if (!gt.tex.isValid()) {
+    const TextureHandle tex = m_dev->createTexture(td);
+    if (!tex.isValid()) {
         return ~0u;
     }
     // staging: copy toan bo vung mip (lien tiep) de giu offset tuong doi; ghi lenh copy o render() ke tiep
@@ -290,23 +443,31 @@ u32 SceneRenderer::createTexture(AssetId id, const TextureView& tv, TextureDecod
     bd.debugName = "scene_tex_staging";
     PendingUpload up;
     up.staging = m_dev->createBuffer(bd, Span<const u8>(srcData, srcBytes));
-    up.texture = gt.tex;
+    up.texture = tex;
     up.mipCount = h.mipCount;
     for (u32 m = 0; m < h.mipCount; ++m) {
         up.mipOffset[m] = srcMipOffset[m];
     }
     m_uploads.pushBack(up);
-    m_textures.pushBack(gt);
-    const u32 idx = static_cast<u32>(m_textures.size() - 1);
+    const u32 idx = allocSlot(m_textures, m_freeTextures);
+    GpuTexture& gt = m_textures[idx];
+    gt.id = id;
+    gt.bytes = srcBytes;
+    gt.tex = tex;
+    gt.width = h.width;
+    gt.height = h.height;
+    gt.mips = h.mipCount;
     m_textureIndex.insert(id, idx);
     m_stats.gpuTextureBytes += srcBytes;
-    m_stats.textures = static_cast<u32>(m_textures.size());
+    ++m_stats.textures;
+    onCreated(Kind::Texture, idx);
     return idx;
 }
 
 u32 SceneRenderer::createMesh(AssetId id, const MeshView& mv) {
     const MeshHeader& h = *mv.header;
-    GpuMesh gm;
+    const u32 idx = allocSlot(m_meshes, m_freeMeshes);
+    GpuMesh& gm = m_meshes[idx];
     BufferDesc bd;
     bd.size = mv.vertexData().size();
     bd.usage = BufferUsage::Vertex | BufferUsage::TransferDst;
@@ -325,12 +486,14 @@ u32 SceneRenderer::createMesh(AssetId id, const MeshView& mv) {
     gm.posOffset = h.posOffset;
     gm.posScale = h.posScale;
     gm.boundsRadius = length(h.bounds.extents());
-    m_meshes.pushBack(gm);
-    const u32 idx = static_cast<u32>(m_meshes.size() - 1);
+    gm.id = id;
+    gm.vertexBytes = mv.vertexData().size();
+    gm.bytes = gm.vertexBytes + mv.indexData().size();
     m_meshIndex.insert(id, idx);
     m_stats.gpuVertexBytes += mv.vertexData().size();
     m_stats.gpuIndexBytes += mv.indexData().size();
-    m_stats.meshes = static_cast<u32>(m_meshes.size());
+    ++m_stats.meshes;
+    onCreated(Kind::Mesh, idx);
     return idx;
 }
 
@@ -343,25 +506,38 @@ u32 SceneRenderer::textureOrWhite(AssetId id) const noexcept {
 }
 
 bool SceneRenderer::textureResolved(AssetId id) const noexcept {
-    if (id == kInvalidAssetId || m_textureIndex.contains(id)) {
+    return assetResolved(id, AssetType::Texture);
+}
+
+bool SceneRenderer::assetResolved(AssetId id, AssetType type) const noexcept {
+    const HashMap<AssetId, u32>& index = type == AssetType::Mesh      ? m_meshIndex
+                                         : type == AssetType::Texture ? m_textureIndex
+                                                                      : m_materialIndex;
+    if ((type == AssetType::Texture && id == kInvalidAssetId) || index.contains(id)) {
         return true;
     }
-    const u8* st = m_requested.find(id);
-    return st && *st == 2;
+    const Requested* r = m_requested.find(id);
+    return r && r->state == 2;
 }
 
 u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
-    GpuMaterial gm;
+    const u32 idx = allocSlot(m_materials, m_freeMaterials);
+    GpuMaterial& gm = m_materials[idx];
+    gm.id = id;
     gm.tmpl = static_cast<MaterialTemplate>(mh.templateId);
     gm.doubleSided = (mh.header.flags & MaterialFlag_DoubleSided) != 0;
     gm.depthWrite = (mh.header.flags & MaterialFlag_NoDepthWrite) == 0;
     gm.sortClass = sortClassOf(gm.tmpl);
+    // Texture giu ref: pending material da giu (addRef/waiters) dung tap nay -> material tiep quan, release khi xoa.
     const u32 texIdx = textureOrWhite(mh.baseColorTexture);
-    const bool splat = (mh.header.flags & MaterialFlag_Splat) != 0 && texIdx != ~0u;
+    gm.textures[0] = texIdx;
+    const bool splatFlag = (mh.header.flags & MaterialFlag_Splat) != 0 && mh.baseColorTexture != kInvalidAssetId;
+    const bool splat = splatFlag && texIdx != ~0u;
     u32 layerIdx[kMaterialMaxLayers] = {~0u, ~0u, ~0u, ~0u};
-    if (splat) {
+    if (splatFlag) {
         for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
-            layerIdx[k] = textureOrWhite(mh.layerTextures[k]);
+            gm.textures[1 + k] = textureOrWhite(mh.layerTextures[k]);
+            layerIdx[k] = splat ? gm.textures[1 + k] : ~0u;
         }
     }
     const bool alphaTest = gm.tmpl == MaterialTemplate::AlphaTest || (mh.header.flags & MaterialFlag_AlphaTest) != 0;
@@ -393,39 +569,79 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
     gd.entries = Span<const BindGroupEntry>(e, 7);
     gd.debugName = mh.name;
     gm.group = m_dev->createBindGroup(gd);
-    m_materials.pushBack(gm);
-    const u32 idx = static_cast<u32>(m_materials.size() - 1);
+    gm.bytes = 0; // UBO nho, khong tinh ngan sach
     m_materialIndex.insert(id, idx);
-    m_stats.materials = static_cast<u32>(m_materials.size());
+    ++m_stats.materials;
+    onCreated(Kind::Material, idx);
     return idx;
 }
 
 // ---------------------------------------------------------------------------
-// Nap scene async
+// Scene + nap async
 // ---------------------------------------------------------------------------
-bool SceneRenderer::parseScene(AssetId sceneId) {
+SceneRenderer::Scene* SceneRenderer::sceneOf(SceneHandle h) noexcept {
+    if (!h.isValid()) {
+        return nullptr;
+    }
+    const u32 idx = (h.value & 0xFFFFu) - 1u;
+    const u32 gen = h.value >> 16;
+    if (idx >= m_scenes.size() || !m_scenes[idx].alive || m_scenes[idx].gen != gen) {
+        return nullptr;
+    }
+    return &m_scenes[idx];
+}
+
+const SceneRenderer::Scene* SceneRenderer::sceneOf(SceneHandle h) const noexcept {
+    return const_cast<SceneRenderer*>(this)->sceneOf(h);
+}
+
+void SceneRenderer::enqueueLoad(AssetId id, AssetType type) {
+    ++m_stats.loadTotal;
+    m_loadQueue.pushBack(QueuedLoad{id, type});
+}
+
+// Scene can asset id: da co -> ref ngay; dang nap -> dang ky cho (ref khi tao); chua -> yeu cau nap.
+void SceneRenderer::want(Scene& sc, AssetId id, AssetType type) {
+    (type == AssetType::Mesh ? sc.wantMeshes : sc.wantMaterials).pushBack(id);
+    const HashMap<AssetId, u32>& index = type == AssetType::Mesh ? m_meshIndex : m_materialIndex;
+    if (const u32* i = index.find(id)) {
+        addRef(type == AssetType::Mesh ? Kind::Mesh : Kind::Material, *i);
+        return;
+    }
+    if (Requested* r = m_requested.find(id)) {
+        if (r->state == 1) {
+            ++r->waiters;
+        }
+        return;
+    }
+    m_requested.insert(id, Requested{1, 1});
+    enqueueLoad(id, type);
+}
+
+bool SceneRenderer::parseScene(Scene& sc) {
     Vector<u8> blob(systemAllocator(), MemTag::Renderer);
-    if (!m_res->loadBlob(sceneId, blob, AssetType::Scene)) {
+    if (!m_res->loadBlob(sc.id, blob, AssetType::Scene)) {
         return false;
     }
     const SceneView sv = SceneView::parse(blob.span());
     if (!sv.valid()) {
-        TE_LOG_ERROR("renderer", "scene %016llx hong", static_cast<unsigned long long>(sceneId));
+        TE_LOG_ERROR("renderer", "scene %016llx hong", static_cast<unsigned long long>(sc.id));
         return false;
     }
     const Span<const SceneNode> nodes = sv.nodes();
-    m_nodeWorld.resize(nodes.size());
+    sc.nodeWorld.resize(nodes.size());
     for (usize i = 0; i < nodes.size(); ++i) {
         const SceneNode& n = nodes[i];
-        m_nodeWorld[i] = (n.parent == kSceneNoParent || n.parent >= i) ? n.local : m_nodeWorld[n.parent] * n.local;
+        sc.nodeWorld[i] = (n.parent == kSceneNoParent || n.parent >= i) ? n.local : sc.nodeWorld[n.parent] * n.local;
     }
     const Span<const SceneRenderable> rends = sv.renderables();
-    m_pendingRenderables.reserve(rends.size());
-    m_renderables.reserve(rends.size());
+    sc.pending.reserve(rends.size());
+    m_renderables.reserve(m_renderables.size() + rends.size());
+    HashMap<AssetId, u8> seenMesh, seenMat;
     for (usize i = 0; i < rends.size(); ++i) {
         const SceneRenderable& r = rends[i];
         if (r.node >= nodes.size()) {
-            ++m_missingRenderables;
+            ++sc.missing;
             continue;
         }
         PendingRenderable p;
@@ -434,42 +650,41 @@ bool SceneRenderer::parseScene(AssetId sceneId) {
         p.mesh = r.mesh;
         p.material = r.material;
         p.bounds = r.worldBounds;
-        m_pendingRenderables.pushBack(p);
-        enqueueLoad(r.mesh, AssetType::Mesh);
+        sc.pending.pushBack(p);
+        if (!seenMesh.contains(r.mesh)) {
+            seenMesh.insert(r.mesh, u8{1});
+            want(sc, r.mesh, AssetType::Mesh);
+        }
     }
-    // material sau mesh: mesh len truoc de renderable hien som (material thieu texture van cho)
-    for (usize i = 0; i < m_pendingRenderables.size(); ++i) {
-        enqueueLoad(m_pendingRenderables[i].material, AssetType::Material);
+    // material sau mesh: mesh len truoc de renderable hien som
+    for (usize i = 0; i < sc.pending.size(); ++i) {
+        const AssetId m = sc.pending[i].material;
+        if (!seenMat.contains(m)) {
+            seenMat.insert(m, u8{1});
+            want(sc, m, AssetType::Material);
+        }
     }
-    m_sceneBounds = sv.header->bounds;
-    if (!m_sceneBounds.isValid()) {
-        m_sceneBounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
+    sc.bounds = sv.header->bounds;
+    if (!sc.bounds.isValid()) {
+        sc.bounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
     }
     return true;
 }
 
-void SceneRenderer::enqueueLoad(AssetId id, AssetType type) {
-    if (m_requested.contains(id)) {
-        return;
-    }
-    m_requested.insert(id, u8{1});
-    ++m_stats.loadTotal;
-    m_loadQueue.pushBack(QueuedLoad{id, type});
-}
-
 void SceneRenderer::onLoadFailed(AssetId id, AssetType type) {
-    if (u8* st = m_requested.find(id)) {
-        *st = 2;
-    }
     ++m_stats.loadFailed;
     if (type == AssetType::Material) {
-        // material thieu/hong -> material mac dinh (van ve duoc); dem "done" khi tao
+        // material thieu/hong -> material mac dinh (van ve duoc, van giu ref cua scene); dem "done" khi tao
         TE_LOG_WARN("renderer", "material %016llx thieu -> mac dinh", static_cast<unsigned long long>(id));
         PendingMaterial pm;
         pm.id = id;
         pm.header.header.type = static_cast<u16>(AssetType::Material);
         m_pendingMaterials.pushBack(pm);
         return;
+    }
+    if (Requested* r = m_requested.find(id)) {
+        r->state = 2;
+        r->waiters = 0;
     }
     ++m_stats.loadDone;
 }
@@ -554,13 +769,27 @@ void SceneRenderer::onBlobLoaded(ReadyAsset&& a) {
         PendingMaterial pm;
         pm.id = a.id;
         pm.header = *v.header;
+        // pending material giu ref texture (tranh LRU xoa truoc khi material tao); createMaterial tiep quan
+        auto wantTex = [&](AssetId tid) {
+            if (tid == kInvalidAssetId) {
+                return;
+            }
+            if (const u32* i = m_textureIndex.find(tid)) {
+                addRef(Kind::Texture, *i);
+            } else if (Requested* r = m_requested.find(tid)) {
+                if (r->state == 1) {
+                    ++r->waiters;
+                }
+            } else {
+                m_requested.insert(tid, Requested{1, 1});
+                enqueueLoad(tid, AssetType::Texture);
+            }
+        };
         if (pm.header.baseColorTexture != kInvalidAssetId) {
-            enqueueLoad(pm.header.baseColorTexture, AssetType::Texture);
+            wantTex(pm.header.baseColorTexture);
             if (pm.header.header.flags & MaterialFlag_Splat) {
                 for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
-                    if (pm.header.layerTextures[k] != kInvalidAssetId) {
-                        enqueueLoad(pm.header.layerTextures[k], AssetType::Texture);
-                    }
+                    wantTex(pm.header.layerTextures[k]);
                 }
             }
         }
@@ -686,15 +915,15 @@ void SceneRenderer::resolveMaterials() {
     }
 }
 
-void SceneRenderer::activateRenderables() {
-    for (usize i = 0; i < m_pendingRenderables.size();) {
-        const PendingRenderable& p = m_pendingRenderables[i];
+void SceneRenderer::activateRenderables(Scene& sc, u32 slot) {
+    for (usize i = 0; i < sc.pending.size();) {
+        const PendingRenderable& p = sc.pending[i];
         const u32* mesh = m_meshIndex.find(p.mesh);
         if (!mesh) {
-            const u8* st = m_requested.find(p.mesh);
-            if (st && *st == 2) { // mesh hong/thieu -> bo renderable
-                ++m_missingRenderables;
-                m_pendingRenderables.eraseSwap(i);
+            const Requested* r = m_requested.find(p.mesh);
+            if (r && r->state == 2) { // mesh hong/thieu -> bo renderable
+                ++sc.missing;
+                sc.pending.eraseSwap(i);
                 continue;
             }
             ++i;
@@ -709,39 +938,83 @@ void SceneRenderer::activateRenderables() {
         Renderable out;
         out.mesh = *mesh;
         out.material = *mat;
+        out.scene = slot;
         // world * dequant: dequant = translate(posOffset) * scale(posScale)
         const float3x4 dequant{{gm.posScale.x, 0, 0, gm.posOffset.x},
                                {0, gm.posScale.y, 0, gm.posOffset.y},
                                {0, 0, gm.posScale.z, gm.posOffset.z}};
-        out.world = m_nodeWorld[p.node] * dequant;
-        out.normal = normalMatrix(m_nodeWorld[p.node]);
+        out.world = sc.nodeWorld[p.node] * dequant;
+        out.normal = normalMatrix(sc.nodeWorld[p.node]);
         out.bounds = p.bounds;
         out.sky = (p.flags & SceneRenderableFlag_Sky) != 0;
         m_renderables.pushBack(out);
-        m_pendingRenderables.eraseSwap(i);
+        ++sc.renderables;
+        sc.pending.eraseSwap(i);
     }
-    m_stats.renderables = static_cast<u32>(m_renderables.size());
 }
 
-void SceneRenderer::finishLoadIfDone() {
-    if (m_sceneLoaded || !m_loadQueue.empty() || !m_loads.empty() || !m_decodes.empty() || !m_ready.empty() ||
-        !m_pendingMaterials.empty() || !m_pendingRenderables.empty()) {
+void SceneRenderer::finishScenes() {
+    for (usize s = 0; s < m_scenes.size(); ++s) {
+        Scene& sc = m_scenes[s];
+        if (!sc.alive || sc.ready || !sc.pending.empty()) {
+            continue;
+        }
+        bool done = true;
+        for (usize i = 0; done && i < sc.wantMeshes.size(); ++i) {
+            done = assetResolved(sc.wantMeshes[i], AssetType::Mesh);
+        }
+        for (usize i = 0; done && i < sc.wantMaterials.size(); ++i) {
+            done = assetResolved(sc.wantMaterials[i], AssetType::Material);
+        }
+        if (!done) {
+            continue;
+        }
+        sc.ready = true;
+        sc.nodeWorld = Vector<float3x4>(systemAllocator(), MemTag::Renderer);
+        m_stats.loadMs = sc.sw.elapsedMs();
+        TE_LOG_INFO("renderer",
+                    "scene %016llx san sang: %u renderable (%u bo), %.0f ms | cache %u mesh, %u material, %u texture "
+                    "(%u that bai), vb %.1f MB ib %.1f MB tex %.1f MB (%.1f MB 0 ref), %u frame tao GPU",
+                    static_cast<unsigned long long>(sc.id), sc.renderables, sc.missing, m_stats.loadMs, m_stats.meshes,
+                    m_stats.materials, m_stats.textures, m_stats.loadFailed,
+                    static_cast<double>(m_stats.gpuVertexBytes) / 1e6, static_cast<double>(m_stats.gpuIndexBytes) / 1e6,
+                    static_cast<double>(m_stats.gpuTextureBytes) / 1e6,
+                    static_cast<double>(m_stats.gpuUnusedBytes) / 1e6, m_stats.loadFrames);
+    }
+}
+
+void SceneRenderer::releaseSceneRefs(Scene& sc) {
+    auto drop = [&](const Vector<AssetId>& ids, const HashMap<AssetId, u32>& index, Kind k) {
+        for (usize i = 0; i < ids.size(); ++i) {
+            if (const u32* idx = index.find(ids[i])) {
+                release(k, *idx);
+            } else if (Requested* r = m_requested.find(ids[i])) {
+                if (r->state == 1 && r->waiters > 0) {
+                    --r->waiters; // dang nap: khi tao se khong co ref -> vao LRU
+                }
+            }
+        }
+    };
+    drop(sc.wantMeshes, m_meshIndex, Kind::Mesh);
+    drop(sc.wantMaterials, m_materialIndex, Kind::Material);
+    sc.wantMeshes.clear();
+    sc.wantMaterials.clear();
+}
+
+void SceneRenderer::recomputeBounds() {
+    m_sceneBounds = AABB();
+    for (usize s = 0; s < m_scenes.size(); ++s) {
+        if (m_scenes[s].alive) {
+            m_sceneBounds.expand(m_scenes[s].bounds);
+        }
+    }
+}
+
+// Khong con scene nao -> bo moi yeu cau dang bay (ket qua khong ai dung).
+void SceneRenderer::cancelLoadsIfIdle() {
+    if (m_stats.scenes != 0) {
         return;
     }
-    m_sceneLoaded = true;
-    m_stats.loadMs = m_loadSw.elapsedMs();
-    m_nodeWorld = Vector<float3x4>(systemAllocator(), MemTag::Renderer);
-    m_requested.clear();
-    TE_LOG_INFO("renderer",
-                "scene san sang: %u renderable (%u thieu mesh), %u mesh, %u material, %u texture (%u that bai), vb %.1f "
-                "MB ib %.1f MB tex %.1f MB, %.0f ms, %u frame tao GPU",
-                m_stats.renderables, m_missingRenderables, m_stats.meshes, m_stats.materials, m_stats.textures,
-                m_stats.loadFailed, static_cast<double>(m_stats.gpuVertexBytes) / 1e6,
-                static_cast<double>(m_stats.gpuIndexBytes) / 1e6, static_cast<double>(m_stats.gpuTextureBytes) / 1e6,
-                m_stats.loadMs, m_stats.loadFrames);
-}
-
-void SceneRenderer::cancelLoads() {
     for (usize i = 0; i < m_loads.size(); ++i) {
         m_res->releaseLoad(m_loads[i].handle);
     }
@@ -760,54 +1033,112 @@ void SceneRenderer::cancelLoads() {
     }
     m_ready.clear();
     m_loadQueue.clear();
+    // pending material dang giu ref texture da tao -> tra lai
+    for (usize i = 0; i < m_pendingMaterials.size(); ++i) {
+        const MaterialHeader& mh = m_pendingMaterials[i].header;
+        if (mh.baseColorTexture == kInvalidAssetId) {
+            continue;
+        }
+        if (const u32* t = m_textureIndex.find(mh.baseColorTexture)) {
+            release(Kind::Texture, *t);
+        }
+        if (mh.header.flags & MaterialFlag_Splat) {
+            for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
+                if (mh.layerTextures[k] == kInvalidAssetId) {
+                    continue;
+                }
+                if (const u32* t = m_textureIndex.find(mh.layerTextures[k])) {
+                    release(Kind::Texture, *t);
+                }
+            }
+        }
+    }
     m_pendingMaterials.clear();
-    m_pendingRenderables.clear();
-    m_nodeWorld.clear();
-    m_requested.clear();
-    m_missingRenderables = 0;
+    // giu muc "that bai" (khong yeu cau lai, khong lap canh bao); bo muc dang nap
+    Vector<AssetId> loading(systemAllocator(), MemTag::Renderer);
+    m_requested.forEach([&](const AssetId& id, const Requested& r) {
+        if (r.state == 1) {
+            loading.pushBack(id);
+        }
+    });
+    for (usize i = 0; i < loading.size(); ++i) {
+        m_requested.erase(loading[i]);
+    }
+}
+
+SceneHandle SceneRenderer::addScene(AssetId sceneId) {
+    TE_ASSERT(m_initialized);
+    u32 slot = ~0u;
+    for (usize i = 0; i < m_scenes.size(); ++i) {
+        if (!m_scenes[i].alive) {
+            slot = static_cast<u32>(i);
+            break;
+        }
+    }
+    if (slot == ~0u) {
+        if (m_scenes.size() >= 0xFFFFu) {
+            return SceneHandle{};
+        }
+        m_scenes.emplaceBack();
+        slot = static_cast<u32>(m_scenes.size() - 1);
+    }
+    Scene& sc = m_scenes[slot];
+    const u32 gen = sc.gen;
+    sc = Scene();
+    sc.gen = gen;
+    sc.id = sceneId;
+    sc.sw.reset();
+    sc.alive = true;
+    if (!parseScene(sc)) {
+        releaseSceneRefs(sc);
+        sc.alive = false;
+        cancelLoadsIfIdle();
+        return SceneHandle{};
+    }
+    ++m_stats.scenes;
+    recomputeBounds();
+    TE_LOG_INFO("renderer",
+                "scene %016llx: %u node, %u renderable, %u mesh + %u material (hang cho %u asset, ngan sach %u KB/frame)",
+                static_cast<unsigned long long>(sceneId), static_cast<u32>(sc.nodeWorld.size()),
+                static_cast<u32>(sc.pending.size()), static_cast<u32>(sc.wantMeshes.size()),
+                static_cast<u32>(sc.wantMaterials.size()), static_cast<u32>(m_loadQueue.size()),
+                m_cfg.uploadBudgetBytesPerFrame >> 10);
+    return SceneHandle{(gen << 16) | (slot + 1u)};
+}
+
+void SceneRenderer::removeScene(SceneHandle h) {
+    Scene* sc = sceneOf(h);
+    if (!sc) {
+        return;
+    }
+    const u32 slot = static_cast<u32>(sc - m_scenes.data());
+    for (usize i = 0; i < m_renderables.size();) {
+        if (m_renderables[i].scene == slot) {
+            m_renderables.eraseSwap(i);
+        } else {
+            ++i;
+        }
+    }
+    releaseSceneRefs(*sc);
+    sc->pending.clear();
+    sc->nodeWorld = Vector<float3x4>(systemAllocator(), MemTag::Renderer);
+    sc->alive = false;
+    sc->gen = (sc->gen + 1u) & 0xFFFFu;
+    if (sc->gen == 0) {
+        sc->gen = 1;
+    }
+    --m_stats.scenes;
+    m_stats.renderables = static_cast<u32>(m_renderables.size());
+    recomputeBounds();
+    cancelLoadsIfIdle();
+    if (m_cfg.gpuBudgetBytes) {
+        evictToBudget(m_cfg.gpuBudgetBytes);
+    }
 }
 
 bool SceneRenderer::requestScene(AssetId sceneId) {
-    TE_ASSERT(m_initialized);
     unloadScene();
-    m_loadSw.reset();
-    if (!parseScene(sceneId)) {
-        cancelLoads();
-        return false;
-    }
-    m_sceneRequested = true;
-    TE_LOG_INFO("renderer", "scene %016llx: %u node, %u renderable, yeu cau %u asset (async, ngan sach %u KB/frame)",
-                static_cast<unsigned long long>(sceneId), static_cast<u32>(m_nodeWorld.size()),
-                static_cast<u32>(m_pendingRenderables.size()), m_stats.loadTotal, m_cfg.uploadBudgetBytesPerFrame >> 10);
-    return true;
-}
-
-void SceneRenderer::update() {
-    if (!m_sceneRequested || m_sceneLoaded) {
-        return;
-    }
-    pollLoads();
-    pumpRequests();
-    createReadyAssets(false);
-    resolveMaterials();
-    activateRenderables();
-    finishLoadIfDone();
-}
-
-void SceneRenderer::waitScene() {
-    JobSystem* jobs = m_res->jobs();
-    while (m_sceneRequested && !m_sceneLoaded) {
-        pumpRequests();
-        m_res->waitLoads();
-        if (jobs) {
-            jobs->wait(m_decodeCounter);
-        }
-        pollLoads();
-        createReadyAssets(true);
-        resolveMaterials();
-        activateRenderables();
-        finishLoadIfDone();
-    }
+    return addScene(sceneId).isValid();
 }
 
 bool SceneRenderer::loadScene(AssetId sceneId) {
@@ -816,6 +1147,89 @@ bool SceneRenderer::loadScene(AssetId sceneId) {
     }
     waitScene();
     return true;
+}
+
+void SceneRenderer::unloadScene() {
+    for (usize i = 0; i < m_scenes.size(); ++i) {
+        if (m_scenes[i].alive) {
+            removeScene(SceneHandle{(m_scenes[i].gen << 16) | (static_cast<u32>(i) + 1u)});
+        }
+    }
+    m_items.clear();
+    m_stats.loadTotal = m_stats.loadDone = m_stats.loadFailed = m_stats.loadFrames = 0;
+    m_stats.loadMs = 0;
+}
+
+bool SceneRenderer::isSceneReady() const noexcept {
+    if (m_stats.scenes == 0) {
+        return false;
+    }
+    for (usize i = 0; i < m_scenes.size(); ++i) {
+        if (m_scenes[i].alive && !m_scenes[i].ready) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool SceneRenderer::isSceneReady(SceneHandle h) const noexcept {
+    const Scene* sc = sceneOf(h);
+    return sc && sc->ready;
+}
+
+AABB SceneRenderer::sceneBounds(SceneHandle h) const noexcept {
+    const Scene* sc = sceneOf(h);
+    return sc ? sc->bounds : AABB();
+}
+
+void SceneRenderer::update() {
+    if (m_stats.scenes == 0) {
+        return;
+    }
+    pollLoads();
+    pumpRequests();
+    createReadyAssets(false);
+    resolveMaterials();
+    for (usize s = 0; s < m_scenes.size(); ++s) {
+        if (m_scenes[s].alive && !m_scenes[s].pending.empty()) {
+            activateRenderables(m_scenes[s], static_cast<u32>(s));
+        }
+    }
+    m_stats.renderables = static_cast<u32>(m_renderables.size());
+    finishScenes();
+    if (m_cfg.gpuBudgetBytes) {
+        evictToBudget(m_cfg.gpuBudgetBytes);
+    }
+}
+
+void SceneRenderer::waitScene() {
+    JobSystem* jobs = m_res->jobs();
+    while (m_stats.scenes != 0 && !isSceneReady()) {
+        pumpRequests();
+        m_res->waitLoads();
+        if (jobs) {
+            jobs->wait(m_decodeCounter);
+        }
+        pollLoads();
+        createReadyAssets(true);
+        resolveMaterials();
+        for (usize s = 0; s < m_scenes.size(); ++s) {
+            if (m_scenes[s].alive && !m_scenes[s].pending.empty()) {
+                activateRenderables(m_scenes[s], static_cast<u32>(s));
+            }
+        }
+        m_stats.renderables = static_cast<u32>(m_renderables.size());
+        finishScenes();
+        if (m_loadQueue.empty() && m_loads.empty() && m_decodes.empty() && m_ready.empty() && !isSceneReady()) {
+            // Khong con gi dang bay ma scene chua xong -> loi logic (pending material cho texture khong den). Thoat.
+            TE_LOG_ERROR("renderer", "waitScene: ket thuc som, %u pending material",
+                         static_cast<u32>(m_pendingMaterials.size()));
+            break;
+        }
+    }
+    if (m_cfg.gpuBudgetBytes) {
+        evictToBudget(m_cfg.gpuBudgetBytes);
+    }
 }
 
 PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky) {
@@ -886,15 +1300,21 @@ void SceneRenderer::destroyGpuResources() {
     }
     m_uploads.clear();
     for (usize i = 0; i < m_materials.size(); ++i) {
-        m_dev->destroyBindGroup(m_materials[i].group);
-        m_dev->destroyBuffer(m_materials[i].ubo);
+        if (m_materials[i].alive) {
+            m_dev->destroyBindGroup(m_materials[i].group);
+            m_dev->destroyBuffer(m_materials[i].ubo);
+        }
     }
     for (usize i = 0; i < m_meshes.size(); ++i) {
-        m_dev->destroyBuffer(m_meshes[i].vb);
-        m_dev->destroyBuffer(m_meshes[i].ib);
+        if (m_meshes[i].alive) {
+            m_dev->destroyBuffer(m_meshes[i].vb);
+            m_dev->destroyBuffer(m_meshes[i].ib);
+        }
     }
     for (usize i = 0; i < m_textures.size(); ++i) {
-        m_dev->destroyTexture(m_textures[i].tex);
+        if (m_textures[i].alive) {
+            m_dev->destroyTexture(m_textures[i].tex);
+        }
     }
     for (usize i = 0; i < m_pipelines.size(); ++i) {
         m_dev->destroyPipeline(m_pipelines[i]);
@@ -902,25 +1322,18 @@ void SceneRenderer::destroyGpuResources() {
     m_materials.clear();
     m_meshes.clear();
     m_textures.clear();
+    m_freeMaterials.clear();
+    m_freeMeshes.clear();
+    m_freeTextures.clear();
+    m_unused.clear();
     m_pipelines.clear();
     m_pipelineKeys.clear();
     m_materialIndex.clear();
     m_meshIndex.clear();
     m_textureIndex.clear();
-}
-
-void SceneRenderer::unloadScene() {
-    if (!m_sceneRequested && m_renderables.empty()) {
-        return;
-    }
-    cancelLoads();
-    m_dev->waitIdle();
-    destroyGpuResources();
+    m_scenes.clear();
     m_renderables.clear();
-    m_items.clear();
     m_sceneBounds = AABB();
-    m_sceneRequested = false;
-    m_sceneLoaded = false;
     m_stats = SceneRenderStats{};
 }
 

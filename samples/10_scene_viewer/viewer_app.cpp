@@ -20,10 +20,15 @@ bool ViewerApp::initResources() {
     return m_res.init(rc);
 }
 
-bool ViewerApp::init(Device* dev, const char* pakPath, const char* sceneName) {
+bool ViewerApp::init(Device* dev, Span<const char* const> pakPaths, const char* sceneName) {
     m_dev = dev;
-    if (!initResources() || m_res.mountPak(pakPath) < 0) {
+    if (!initResources()) {
         return false;
+    }
+    for (const char* p : pakPaths) {
+        if (m_res.mountPak(p) < 0) {
+            return false;
+        }
     }
     return initScene(sceneName);
 }
@@ -41,15 +46,18 @@ bool ViewerApp::initScene(const char* sceneName) {
     renderer::SceneRendererConfig cfg;
     cfg.framesInFlight = 3;
     cfg.maxInstancesPerFrame = 16384;
+    cfg.gpuBudgetBytes = static_cast<u64>(m_budgetMb) << 20;
     if (!m_renderer.init(dev, &m_res, cfg)) {
         return false;
     }
     char path[256];
     std::snprintf(path, sizeof(path), "scenes/%s", sceneName);
     m_loadSw.reset();
-    const bool ok = m_syncLoad ? m_renderer.loadScene(resource::makeAssetId(path))
-                               : m_renderer.requestScene(resource::makeAssetId(path));
-    if (!ok) {
+    m_scene1 = m_renderer.addScene(resource::makeAssetId(path));
+    if (m_scene1.isValid() && m_syncLoad) {
+        m_renderer.waitScene();
+    }
+    if (!m_scene1.isValid()) {
         TE_LOG_ERROR("sample", "Khong nap duoc scene '%s'", path);
         return false;
     }
@@ -150,6 +158,20 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
     rt.preRotation = surfaceRotationMatrix(m_dev->surfaceTransform());
     m_renderer.render(rt, cam, m_renderer.defaultLighting(), timeSec);
     ++m_framesSinceRequest;
+    if (m_scene2) { // demo streaming zone: them zone ke, roi go zone dau -> cache LRU
+        if (m_framesSinceRequest == 60) {
+            char path[256];
+            std::snprintf(path, sizeof(path), "scenes/%s", m_scene2);
+            m_scene2Handle = m_renderer.addScene(resource::makeAssetId(path));
+            TE_LOG_INFO("sample", "stream: them scene '%s' (%s)", m_scene2, m_scene2Handle.isValid() ? "ok" : "loi");
+        } else if (m_framesSinceRequest == 120) {
+            m_renderer.removeScene(m_scene1);
+            const renderer::SceneRenderStats& s = m_renderer.stats();
+            TE_LOG_INFO("sample", "stream: go scene dau -> cache %.1f MB (%.1f MB 0 ref), xoa %u muc, %u mesh %u tex",
+                        static_cast<double>(s.gpuVertexBytes + s.gpuIndexBytes + s.gpuTextureBytes) / 1e6,
+                        static_cast<double>(s.gpuUnusedBytes) / 1e6, s.evictions, s.meshes, s.textures);
+        }
+    }
     if (!m_readyLogged && m_renderer.isSceneReady()) {
         m_readyLogged = true;
         TE_LOG_INFO("sample", "nap async: san sang sau %u frame, %.0f ms (renderer %.0f ms)", m_framesSinceRequest,
@@ -162,12 +184,14 @@ void ViewerApp::logStats() const {
     const DeviceStats& d = m_dev->stats();
     TE_LOG_INFO("sample",
                 "visible %u/%u | draw %u | instance %u | tri %llu | lod %u/%u/%u/%u | cull %.2f ms record %.2f ms | "
-                "GPU vb %.1f ib %.1f tex %.1f MB | pipelines %u | dev buf %.1f tex %.1f MB | load %u/%u%s",
+                "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f, xoa %u) | pipelines %u | dev buf %.1f tex %.1f MB | "
+                "scene %u load %u/%u%s",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
-                static_cast<double>(s.gpuTextureBytes) / 1e6, s.pipelines, static_cast<double>(d.bufferBytes) / 1e6,
-                static_cast<double>(d.textureBytes) / 1e6, s.loadDone, s.loadTotal,
+                static_cast<double>(s.gpuTextureBytes) / 1e6, static_cast<double>(s.gpuUnusedBytes) / 1e6, s.evictions,
+                s.pipelines, static_cast<double>(d.bufferBytes) / 1e6, static_cast<double>(d.textureBytes) / 1e6,
+                s.scenes, s.loadDone, s.loadTotal,
                 m_renderer.isSceneReady() ? "" : " (dang nap)");
 }
 

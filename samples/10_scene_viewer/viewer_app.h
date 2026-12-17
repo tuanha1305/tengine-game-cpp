@@ -17,7 +17,10 @@ class ViewerApp {
 public:
     // Goi truoc init: true = nap dong bo (loadScene, do thoi gian); false (mac dinh) = async, renderable hien dan.
     void setSyncLoad(bool sync) { m_syncLoad = sync; }
-    bool init(te::rhi::Device* dev, const char* pakPath, const char* sceneName);
+    // Ngan sach cache GPU (MB, 0 = khong gioi han) va zone streaming: frame 60 them scene2, frame 120 go scene dau.
+    void setGpuBudgetMb(te::u32 mb) { m_budgetMb = mb; }
+    void setStreamScene(const char* scene2) { m_scene2 = scene2; }
+    bool init(te::rhi::Device* dev, te::Span<const char* const> pakPaths, const char* sceneName);
     // Android: pak doc tu APK assets (PakFile copy bytes, buffer co the huy sau khi goi).
     bool initFromMemory(te::rhi::Device* dev, te::Span<const te::u8> pakBytes, const char* sceneName);
     void shutdown();
@@ -40,6 +43,9 @@ private:
     bool m_readyLogged = false;
     te::u32 m_framesSinceRequest = 0;
     te::Stopwatch m_loadSw;
+    te::u32 m_budgetMb = 0;
+    const char* m_scene2 = nullptr;
+    te::renderer::SceneHandle m_scene1, m_scene2Handle;
     te::rhi::TextureHandle m_depth;
     te::u32 m_depthW = 0, m_depthH = 0;
     // camera orbit

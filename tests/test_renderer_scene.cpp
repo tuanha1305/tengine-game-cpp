@@ -232,18 +232,99 @@ TEST_CASE("renderer: nap scene dong bo va async (null device)") {
         f.renderFrame(r);
         CHECK(r.stats().drawCalls == 3);
 
-        // nap lai khi dang bay: unloadScene huy yeu cau an toan
+        // Cache GPU: unloadScene khong xoa (ngan sach 0) -> moi muc ve 0 ref; nap lai = ref tu cache, khong doc pak
+        const u64 resident = r.stats().gpuVertexBytes + r.stats().gpuIndexBytes + r.stats().gpuTextureBytes;
+        CHECK(resident > 0);
+        r.unloadScene();
+        CHECK(!r.hasScene());
+        CHECK(r.stats().renderables == 0);
+        CHECK(r.stats().meshes == 2);
+        // 0 ref truc tiep = mesh (texture van bi material 0 ref giu; chi xoa duoc sau material)
+        const u64 unusedDirect = resident - r.stats().gpuTextureBytes;
+        CHECK(r.stats().gpuUnusedBytes == unusedDirect);
+        const u32 asyncBefore = res.stats().asyncRequests;
+        const renderer::SceneHandle h1 = r.addScene(makeAssetId("scenes/s"));
+        REQUIRE(h1.isValid());
+        r.waitScene();
+        CHECK(r.isSceneReady(h1));
+        CHECK(r.stats().renderables == 3);
+        CHECK(r.stats().loadTotal == 0);
+        CHECK(r.stats().gpuUnusedBytes == 0);
+        CHECK(res.stats().asyncRequests == asyncBefore); // khong doc lai pak
+        // scene thu 2 dung chung tai nguyen
+        const renderer::SceneHandle h2 = r.addScene(makeAssetId("scenes/s"));
+        REQUIRE(h2.isValid());
+        CHECK(!(h1 == h2));
+        r.waitScene();
+        CHECK(r.sceneCount() == 2);
+        CHECK(r.stats().renderables == 6);
+        CHECK(r.stats().meshes == 2);
+        CHECK(r.stats().textures == 1);
+        f.renderFrame(r);
+        CHECK(r.stats().drawCalls == 3); // instancing qua 2 scene
+        r.removeScene(h1);
+        CHECK(!r.isSceneReady(h1));
+        CHECK(r.isSceneReady(h2));
+        CHECK(r.stats().renderables == 3);
+        CHECK(r.stats().gpuUnusedBytes == 0); // h2 con giu
+        r.removeScene(h2);
+        CHECK(r.stats().gpuUnusedBytes == unusedDirect);
+        r.trim();
+        CHECK(r.stats().meshes == 0);
+        CHECK(r.stats().textures == 0);
+        CHECK(r.stats().materials == 0);
+        CHECK(r.stats().evictions == 5);
+        CHECK(r.stats().gpuVertexBytes + r.stats().gpuIndexBytes + r.stats().gpuTextureBytes == 0);
+        CHECK(r.stats().gpuUnusedBytes == 0);
+
+        // nap lai khi dang bay: unloadScene huy yeu cau an toan, khong de lai gi
         REQUIRE(r.requestScene(makeAssetId("scenes/s")));
         r.unloadScene();
         CHECK(!r.hasScene());
         res.waitLoads();
         CHECK(res.asyncInFlight() == 0);
-        // waitScene hoan tat dong bo tren pipeline async
+        // waitScene hoan tat dong bo tren pipeline async (cache rong -> nap lanh)
         REQUIRE(r.requestScene(makeAssetId("scenes/s")));
         r.waitScene();
-        Fixture::checkLoaded(r.stats());
+        CHECK(r.stats().renderables == 3);
+        CHECK(r.stats().meshes == 2);
+        CHECK(r.stats().textures == 1);
+        CHECK(r.stats().materials == 2);
+        CHECK(r.stats().loadTotal == 5); // mesh thieu da nho la that bai -> khong yeu cau lai
+        CHECK(r.stats().loadDone == 5);
         r.shutdown();
         res.shutdown();
         jobs.shutdown();
+    }
+    SUBCASE("ngan sach GPU: dang dung khong xoa, go scene -> LRU xoa den duoi ngan sach") {
+        ResourceSystem res;
+        ResourceConfig rc;
+        REQUIRE(res.init(rc));
+        REQUIRE(res.mountPakFromMemory(f.pakBytes.span()) == 0);
+        renderer::SceneRenderer r;
+        cfg.gpuBudgetBytes = 1; // moi thu deu vuot
+        REQUIRE(r.init(f.dev, &res, cfg));
+        REQUIRE(r.loadScene(makeAssetId("scenes/s")));
+        Fixture::checkLoaded(r.stats()); // dang dung -> giu nguyen du vuot ngan sach
+        CHECK(r.stats().evictions == 0);
+        r.unloadScene();
+        CHECK(r.stats().meshes == 0);
+        CHECK(r.stats().textures == 0);
+        CHECK(r.stats().evictions == 5);
+        // ngan sach vua du texture: go scene -> xoa mesh cu nhat truoc (FIFO theo luc ve 0 ref)
+        REQUIRE(r.loadScene(makeAssetId("scenes/s")));
+        const u64 texBytes = r.stats().gpuTextureBytes;
+        const u64 all = texBytes + r.stats().gpuVertexBytes + r.stats().gpuIndexBytes;
+        r.shutdown();
+        cfg.gpuBudgetBytes = all - 1; // can xoa it nhat 1 muc
+        renderer::SceneRenderer r2;
+        REQUIRE(r2.init(f.dev, &res, cfg));
+        REQUIRE(r2.loadScene(makeAssetId("scenes/s")));
+        r2.unloadScene();
+        CHECK(r2.stats().evictions >= 1);
+        CHECK(r2.stats().gpuVertexBytes + r2.stats().gpuIndexBytes + r2.stats().gpuTextureBytes <= all - 1);
+        CHECK(r2.stats().meshes + r2.stats().textures > 0); // khong xoa het
+        r2.shutdown();
+        res.shutdown();
     }
 }

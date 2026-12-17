@@ -1,5 +1,6 @@
 // Sample 10 (host desktop): xem scene da cook. te_cooker --input <glb> --output cooked --source-class reference
 // roi: sample_10_scene_viewer --pak cooked/008_SZ.pak --scene 008_SZ [--sync] [--walk] [--frames N] [--screenshot x.ppm]
+//      [--pak them.pak ...] [--scene2 <ten>] (frame 60 them zone, frame 120 go zone dau) [--budget-mb N] (cache GPU)
 // Phim: chuot trai keo = xoay, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo.
 #include "sample_util.h"
 #include "viewer_app.h"
@@ -18,7 +19,10 @@ int main(int argc, char** argv) {
     setLogLevel(LogLevel::Info);
     u64 maxFrames = 0;
     const char* screenshotPath = nullptr;
-    const char* pakPath = "cooked/008_SZ.pak";
+    const char* pakPaths[8] = {"cooked/008_SZ.pak"};
+    u32 pakCount = 0; // 0 = mac dinh
+    const char* scene2 = nullptr;
+    u32 budgetMb = 0;
     const char* sceneName = "008_SZ";
     bool vsync = true;
     bool startWalk = false;
@@ -27,7 +31,11 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
             screenshotPath = argv[++i];
         } else if (std::strcmp(argv[i], "--pak") == 0 && i + 1 < argc) {
-            pakPath = argv[++i];
+            if (pakCount < 8) pakPaths[pakCount++] = argv[++i];
+        } else if (std::strcmp(argv[i], "--scene2") == 0 && i + 1 < argc) {
+            scene2 = argv[++i];
+        } else if (std::strcmp(argv[i], "--budget-mb") == 0 && i + 1 < argc) {
+            budgetMb = static_cast<u32>(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) {
             sceneName = argv[++i];
         } else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -52,7 +60,9 @@ int main(int argc, char** argv) {
 
     ViewerApp app;
     app.setSyncLoad(syncLoad);
-    if (!app.init(dev, pakPath, sceneName)) {
+    app.setGpuBudgetMb(budgetMb);
+    app.setStreamScene(scene2);
+    if (!app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName)) {
         host.shutdown();
         return 1;
     }
