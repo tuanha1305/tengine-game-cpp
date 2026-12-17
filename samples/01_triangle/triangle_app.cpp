@@ -3,6 +3,9 @@
 #include "compiled/triangle_frag.spv.h"
 #include "compiled/triangle_vert.spv.h"
 
+#include <te/platform/platform.h>
+
+#include <cstdio>
 #include <cstring>
 
 using namespace te;
@@ -188,4 +191,27 @@ void TriangleApp::render(u32 width, u32 height, f32 t) {
     CommandList* lists[] = {cmd};
     dev->submit(Span<CommandList* const>(lists, 1));
     m_slot = (m_slot + 1) % kSlots;
+}
+
+bool TriangleApp::saveScreenshotPpm(const char* path) {
+    Vector<u8> rgba(systemAllocator(), MemTag::Game);
+    u32 w = 0, h = 0;
+    if (!m_dev->readbackSwapchain(rgba, w, h)) {
+        TE_LOG_ERROR("sample", "readbackSwapchain that bai");
+        return false;
+    }
+    char header[64];
+    const int hl = std::snprintf(header, sizeof(header), "P6\n%u %u\n255\n", w, h);
+    Vector<u8> file(systemAllocator(), MemTag::Game);
+    file.resize(static_cast<usize>(hl) + static_cast<usize>(w) * h * 3);
+    std::memcpy(file.data(), header, static_cast<usize>(hl));
+    u8* dst = file.data() + hl;
+    for (usize i = 0; i < static_cast<usize>(w) * h; ++i) {
+        dst[i * 3 + 0] = rgba[i * 4 + 0];
+        dst[i * 3 + 1] = rgba[i * 4 + 1];
+        dst[i * 3 + 2] = rgba[i * 4 + 2];
+    }
+    const bool ok = platform::writeFile(path, Span<const u8>(file.data(), file.size()));
+    TE_LOG_INFO("sample", "screenshot %ux%u -> %s (%s)", w, h, path, ok ? "ok" : "LOI");
+    return ok;
 }

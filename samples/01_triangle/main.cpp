@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 using namespace te;
 using namespace te::rhi;
@@ -14,8 +15,13 @@ using namespace te::rhi;
 int main(int argc, char** argv) {
     setLogLevel(LogLevel::Info);
     u64 maxFrames = 0; // 0 = chay den khi dong cua so
-    if (argc > 1) {
-        maxFrames = static_cast<u64>(std::strtoull(argv[1], nullptr, 10));
+    const char* screenshotPath = nullptr; // --screenshot <file.ppm>: chup frame 60 roi tiep tuc
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
+            screenshotPath = argv[++i];
+        } else {
+            maxFrames = static_cast<u64>(std::strtoull(argv[i], nullptr, 10));
+        }
     }
 
     platform::Window window;
@@ -63,6 +69,9 @@ int main(int argc, char** argv) {
             continue;
         }
         app.render(window.pixelWidth(), window.pixelHeight(), static_cast<f32>(clock.elapsed));
+        if (screenshotPath && clock.frameIndex == 60) {
+            app.saveScreenshotPpm(screenshotPath);
+        }
         dev->endFrame();
 
         ++framesSinceTitle;

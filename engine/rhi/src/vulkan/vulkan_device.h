@@ -211,6 +211,7 @@ public:
     void endFrame() override;
     void waitIdle() override;
     void resize(u32 width, u32 height) override;
+    bool readbackSwapchain(Vector<u8>& outRgba8, u32& outWidth, u32& outHeight) override;
 
 private:
     // init (vulkan_device.cpp)
@@ -222,6 +223,7 @@ private:
     bool createFrames();
     bool createDescriptorPool();
     bool createSwapchain();
+    bool surfaceExtentChanged(); // SUBOPTIMAL: chi tao lai khi kich thuoc surface khac swapchain
     void destroySwapchain(bool deferred);
 
     // helpers (vulkan_device.cpp)
@@ -233,6 +235,7 @@ private:
     VkFramebuffer getFramebuffer(const FramebufferKey& key);
     void invalidateFramebuffers(VkImageView view);
     void purgeFramebuffers();
+    void submitPending(VkFence fence, VkSemaphore signal); // submit m_pending (cho imageAvailable neu chua)
     VkCommandBuffer beginImmediate();
     void endImmediate(VkCommandBuffer cb);
     void setDebugName(VkObjectType type, u64 handle, const char* name);
@@ -295,6 +298,7 @@ private:
     u32 m_frameSlot = 0;
     u64 m_frameIndex = 0;
     bool m_frameOpen = false;
+    bool m_imageAcquiredPending = false; // imageAvailable chua duoc wait trong submit nao
     Vector<VkCommandBuffer> m_pending;
 };
 

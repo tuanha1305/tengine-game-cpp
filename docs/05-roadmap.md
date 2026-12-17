@@ -11,9 +11,9 @@ Mục tiêu: tam giác → mesh xoay có texture trên **Windows (Vulkan), Andro
 - [x] Repo, CMake presets, CPM, clang-format/tidy, GitHub Actions 5 platform build.
 - [x] `core/`: allocators + tag, containers, math (test doctest), handle/SlotMap, job system, log, CVar. (Tracy hook: chưa.)
 - [x] `platform/`: desktop SDL3 host (`Window`: event, input, Vulkan surface). [ ] Android GameActivity + Swappy + lifecycle surface recreate; iOS UIKit + CAMetalLayer.
-- [x] `rhi/`: interface + `null` backend + **Vulkan** backend (volk + VMA; swapchain + recreate, render pass/framebuffer cache, pipeline, bind group + dynamic offset, 2–3 frame in flight, xoá trễ theo fence, validation layer). [ ] upload ring async, pipeline cache file, Android pre-rotation. [ ] Metal backend. [ ] GLES3 backend tối thiểu (clear + draw + texture).
+- [x] `rhi/`: interface + `null` backend + **Vulkan** backend (volk + VMA; swapchain + recreate, render pass/framebuffer cache, pipeline, bind group + dynamic offset, 2–3 frame in flight, xoá trễ theo fence, validation layer). [ ] upload ring async, pipeline cache file, Android pre-rotation (hiện dùng IDENTITY preTransform, compositor xoay). [ ] Metal backend. [ ] GLES3 backend tối thiểu (clear + draw + texture).
 - [x] Shader tạm Phase 0: GLSL → SPIR-V bằng glslang (`te_add_spirv_shaders`, header commit vào `shaders/compiled/`). [ ] `shaderc`: Slang → SPIR-V → SPIRV-Cross (MSL/ESSL) + reflection JSON.
-- [x] Sample `01_triangle` chạy Windows (GCC + MSVC, RTX 3060). [ ] `01_triangle` Android. [ ] `02_textured_mesh`, `03_rhi_stress` (10k draw) chạy cả 4 platform; đo baseline CPU/GPU ms.
+- [x] Sample `01_triangle` chạy Windows (GCC + MSVC, RTX 3060) và Android (APK GameActivity, MuMu Player; chưa thử máy thật). RHI có `readbackSwapchain` để chụp ảnh/golden test. [ ] `02_textured_mesh`, `03_rhi_stress` (10k draw) chạy cả 4 platform; đo baseline CPU/GPU ms.
 
 **Deliverable:** số liệu draw call/ms trên 1 máy Low thật; quyết định cuối cùng giữ RHI tự viết hay chuyển bgfx (điểm quyết định có chủ đích, trước khi đầu tư renderer).
 

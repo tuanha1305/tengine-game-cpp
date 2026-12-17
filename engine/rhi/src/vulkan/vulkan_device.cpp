@@ -549,7 +549,15 @@ bool VulkanDevice::createSwapchain() {
     ci.imageArrayLayers = 1;
     ci.imageUsage = usage;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    ci.preTransform = sc.currentTransform; // TODO Android pre-rotation
+    // Android: man hinh xoay -> currentTransform = ROTATE_90/270. Chua pre-rotate noi dung nen yeu cau IDENTITY
+    // de compositor xoay ho (ton 1 pass blit tren may that). TODO Phase 1: pre-rotation that (swap extent + xoay clip).
+    ci.preTransform = (sc.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+                          ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+                          : sc.currentTransform;
+    if (ci.preTransform != sc.currentTransform) {
+        TE_LOG_WARN("vk", "Surface currentTransform=0x%x, dung IDENTITY (compositor xoay ho)",
+                    static_cast<unsigned>(sc.currentTransform));
+    }
     ci.compositeAlpha = alpha;
     ci.presentMode = m_presentMode;
     ci.clipped = VK_TRUE;
@@ -609,6 +617,17 @@ bool VulkanDevice::createSwapchain() {
     return true;
 }
 
+bool VulkanDevice::surfaceExtentChanged() {
+    VkSurfaceCapabilitiesKHR sc;
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_physical, m_surface, &sc) != VK_SUCCESS) {
+        return true;
+    }
+    if (sc.currentExtent.width == 0xFFFFFFFFu) {
+        return false; // surface theo swapchain (desktop): resize() da bao rieng
+    }
+    return sc.currentExtent.width != m_width || sc.currentExtent.height != m_height;
+}
+
 void VulkanDevice::destroySwapchain(bool deferred) {
     for (TextureHandle h : m_swapchainImages) {
         if (TextureRes* t = m_textures.get(h)) {
@@ -658,7 +677,8 @@ bool VulkanDevice::beginFrame() {
         return false;
     }
     if (r == VK_SUBOPTIMAL_KHR) {
-        m_swapchainDirty = true;
+        // SUBOPTIMAL cung xay ra khi preTransform != currentTransform (compositor xoay ho): khong tao lai vi the.
+        m_swapchainDirty = surfaceExtentChanged();
     } else if (r != VK_SUCCESS) {
         TE_LOG_ERROR("vk", "vkAcquireNextImageKHR: %s", resultName(r));
         return false;
@@ -669,6 +689,7 @@ bool VulkanDevice::beginFrame() {
     m_pending.clear();
     m_stats.drawCalls = m_stats.dispatches = m_stats.renderPasses = 0;
     m_frameOpen = true;
+    m_imageAcquiredPending = true;
     return true;
 }
 
@@ -719,18 +740,8 @@ void VulkanDevice::endFrame() {
         m_pending.pushBack(l->handle());
     }
 
-    const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSemaphore signal = m_renderFinished[m_imageIndex];
-    VkSubmitInfo si{};
-    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    si.waitSemaphoreCount = 1;
-    si.pWaitSemaphores = &f.imageAvailable;
-    si.pWaitDstStageMask = &waitStage;
-    si.commandBufferCount = static_cast<u32>(m_pending.size());
-    si.pCommandBuffers = m_pending.data();
-    si.signalSemaphoreCount = 1;
-    si.pSignalSemaphores = &signal;
-    TE_VK_CHECK(vkQueueSubmit(m_queue, 1, &si, f.fence));
+    submitPending(f.fence, signal);
 
     VkPresentInfoKHR pi{};
     pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -740,13 +751,14 @@ void VulkanDevice::endFrame() {
     pi.pSwapchains = &m_swapchain;
     pi.pImageIndices = &m_imageIndex;
     const VkResult r = vkQueuePresentKHR(m_queue, &pi);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         m_swapchainDirty = true;
+    } else if (r == VK_SUBOPTIMAL_KHR) {
+        m_swapchainDirty = m_swapchainDirty || surfaceExtentChanged();
     } else if (r != VK_SUCCESS) {
         TE_LOG_ERROR("vk", "vkQueuePresentKHR: %s", resultName(r));
     }
 
-    m_pending.clear();
     m_frameOpen = false;
     ++m_frameIndex;
     m_frameSlot = static_cast<u32>(m_frameIndex % m_framesInFlight);
@@ -990,6 +1002,79 @@ void VulkanDevice::purgeFramebuffers() {
             ++i;
         }
     }
+}
+
+void VulkanDevice::submitPending(VkFence fence, VkSemaphore signal) {
+    const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkSubmitInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.waitSemaphoreCount = m_imageAcquiredPending ? 1u : 0u;
+    si.pWaitSemaphores = &frame().imageAvailable;
+    si.pWaitDstStageMask = &waitStage;
+    si.commandBufferCount = static_cast<u32>(m_pending.size());
+    si.pCommandBuffers = m_pending.data();
+    si.signalSemaphoreCount = signal ? 1u : 0u;
+    si.pSignalSemaphores = &signal;
+    TE_VK_CHECK(vkQueueSubmit(m_queue, 1, &si, fence));
+    m_imageAcquiredPending = false;
+    m_pending.clear();
+}
+
+bool VulkanDevice::readbackSwapchain(Vector<u8>& out, u32& w, u32& h) {
+    TE_ASSERT(m_frameOpen, "readbackSwapchain: goi giua beginFrame/endFrame");
+    TextureRes* sw = m_textures.get(m_swapchainImages[m_imageIndex]);
+    if (!sw || !m_frameOpen) {
+        return false;
+    }
+    // 1. Day moi lenh da submit() xuong GPU va cho xong.
+    submitPending(m_uploadFence, VK_NULL_HANDLE);
+    TE_VK_CHECK(vkWaitForFences(m_device, 1, &m_uploadFence, VK_TRUE, ~0ull));
+    TE_VK_CHECK(vkResetFences(m_device, 1, &m_uploadFence));
+
+    // 2. Copy image -> staging.
+    w = sw->desc.width;
+    h = sw->desc.height;
+    const u64 bytes = static_cast<u64>(w) * h * 4;
+    VkBufferCreateInfo bci{};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size = bytes;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VmaAllocationCreateInfo aci{};
+    aci.usage = VMA_MEMORY_USAGE_AUTO;
+    aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VkBuffer staging = VK_NULL_HANDLE;
+    VmaAllocation alloc = VK_NULL_HANDLE;
+    VmaAllocationInfo info{};
+    if (vmaCreateBuffer(m_vma, &bci, &aci, &staging, &alloc, &info) != VK_SUCCESS) {
+        return false;
+    }
+    const VkImageLayout prev = sw->layout;
+    VkCommandBuffer cb = beginImmediate();
+    transitionImage(cb, *sw, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {w, h, 1};
+    vkCmdCopyImageToBuffer(cb, sw->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging, 1, &region);
+    if (prev != VK_IMAGE_LAYOUT_UNDEFINED) {
+        transitionImage(cb, *sw, prev, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT);
+    }
+    endImmediate(cb);
+    vmaInvalidateAllocation(m_vma, alloc, 0, VK_WHOLE_SIZE);
+
+    // 3. Chep ve CPU, doi BGRA -> RGBA neu can.
+    out.resize(static_cast<usize>(bytes));
+    const u8* src = static_cast<const u8*>(info.pMappedData);
+    const bool bgra = m_swapchainVkFormat == VK_FORMAT_B8G8R8A8_UNORM || m_swapchainVkFormat == VK_FORMAT_B8G8R8A8_SRGB;
+    for (usize i = 0; i < out.size(); i += 4) {
+        out[i + 0] = bgra ? src[i + 2] : src[i + 0];
+        out[i + 1] = src[i + 1];
+        out[i + 2] = bgra ? src[i + 0] : src[i + 2];
+        out[i + 3] = src[i + 3];
+    }
+    vmaDestroyBuffer(m_vma, staging, alloc);
+    return true;
 }
 
 VkCommandBuffer VulkanDevice::beginImmediate() {

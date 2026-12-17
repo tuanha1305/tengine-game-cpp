@@ -2,6 +2,7 @@
 // RHI: API kieu WebGPU/Metal, explicit render pass (load/store, memoryless) cho GPU tile-based.
 // Day la skeleton interface (docs/02 §4.3); backend Vulkan/Metal/GLES3 implement o Phase 0.
 #include <te/core/containers/span.h>
+#include <te/core/containers/vector.h>
 #include <te/core/handle.h>
 #include <te/core/types.h>
 
@@ -362,6 +363,10 @@ public:
     virtual void endFrame() = 0; // present
     virtual void waitIdle() = 0;
     virtual void resize(u32 width, u32 height) = 0;
+
+    // Debug/test: doc swapchain image cua frame hien tai ve CPU (RGBA8, tightly packed, hang tren truoc).
+    // Goi sau submit() va truoc endFrame(). Dung GPU (stall) -> chi dung cho screenshot/golden test.
+    virtual bool readbackSwapchain(Vector<u8>& outRgba8, u32& outWidth, u32& outHeight) = 0;
 };
 
 TE_API Device* createDevice(const DeviceDesc& desc);

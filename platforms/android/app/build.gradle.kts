@@ -5,8 +5,10 @@ plugins {
 
 android {
     namespace = "com.tengine.sample"
-    compileSdk = 35
-    ndkVersion = "27.2.12479018"
+    compileSdk {
+        version = release(35)
+    }
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.tengine.sample.triangle"
@@ -32,14 +34,13 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug") // chi de test; ky that khi phat hanh
         }
     }
 
     externalNativeBuild {
         cmake {
             path = file("../../../CMakeLists.txt")
-            version = "3.30.5" // cai qua SDK Manager (root CMake can >= 3.28)
+            version = "3.31.6" // cai qua SDK Manager (root CMake can >= 3.28)
         }
     }
 

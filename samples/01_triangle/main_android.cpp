@@ -8,6 +8,8 @@
 
 #include <game-activity/native_app_glue/android_native_app_glue.h>
 
+#include <cstdio>
+
 using namespace te;
 using namespace te::rhi;
 
@@ -88,6 +90,11 @@ extern "C" void android_main(android_app* androidApp) {
             continue;
         }
         st.app.render(host.width(), host.height(), static_cast<f32>(clock.elapsed));
+        if (clock.frameIndex == 60) { // debug: adb exec-out run-as <pkg> cat files/te_screenshot.ppm
+            char path[512];
+            std::snprintf(path, sizeof(path), "%s/te_screenshot.ppm", host.internalDataPath());
+            st.app.saveScreenshotPpm(path);
+        }
         st.dev->endFrame();
     }
     st.destroy();

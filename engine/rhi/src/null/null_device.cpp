@@ -257,6 +257,15 @@ public:
         m_width = w;
         m_height = h;
     }
+    bool readbackSwapchain(Vector<u8>& out, u32& w, u32& h) override {
+        w = m_width;
+        h = m_height;
+        out.resize(static_cast<usize>(w) * h * 4);
+        for (usize i = 0; i < out.size(); ++i) {
+            out[i] = (i % 4 == 3) ? 255 : 0;
+        }
+        return true;
+    }
 
 private:
     DeviceCaps m_caps;

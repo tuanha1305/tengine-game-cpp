@@ -10,6 +10,8 @@ public:
     void shutdown();
     // Ghi + submit 1 frame. Host da goi beginFrame() truoc va endFrame() sau.
     void render(te::u32 width, te::u32 height, te::f32 timeSec);
+    // Doc swapchain (sau render, truoc endFrame) va ghi file PPM (P6). Debug.
+    bool saveScreenshotPpm(const char* path);
 
 private:
     static constexpr te::u32 kObjects = 3;

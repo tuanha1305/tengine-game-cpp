@@ -38,7 +38,8 @@ loader lấy từ driver, validation layer chỉ bật được khi đã cài SD
 glslang biên dịch ra `shaders/compiled/*.spv.h` lúc build desktop (header này commit, để build Android/iOS
 không cần glslang).
 
-Android: `ANDROID_NDK_HOME=... cmake --preset android-arm64`. iOS (trên macOS): `cmake --preset ios-arm64`.
+Android: `ANDROID_NDK_HOME=... cmake --preset android-arm64` (chỉ thư viện). APK sample: xem [platforms/android](platforms/android/README.md).
+iOS (trên macOS): `cmake --preset ios-arm64`.
 
 ## Cấu trúc
 
