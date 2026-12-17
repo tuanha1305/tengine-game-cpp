@@ -397,8 +397,10 @@ private:
     // Host GL (desktop SDL): callback; Android: EGL tu quan ly.
     void (*m_hostSwap)(void*) = nullptr;
     void* m_hostUser = nullptr;
-    void* m_egl[3] = {nullptr, nullptr, nullptr}; // display, surface, context (Android)
+#ifdef TE_PLATFORM_ANDROID
+    void* m_egl[3] = {nullptr, nullptr, nullptr}; // display, surface, context
     void* m_eglLib = nullptr;                     // dlopen libGLESv3 (fallback dlsym)
+#endif
 };
 
 // Dich format
