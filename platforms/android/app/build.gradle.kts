@@ -27,12 +27,14 @@ android {
                     "-DTE_BUILD_TOOLS=OFF",
                     "-DTE_BUILD_SHADERS=OFF" // dung shaders/compiled/*.spv.h da commit
                 )
-                targets += listOf("te_sample_01_triangle", "te_sample_02_textured_mesh", "te_sample_03_rhi_stress")
+                targets += listOf("te_sample_01_triangle", "te_sample_02_textured_mesh", "te_sample_03_rhi_stress",
+                    "te_sample_10_scene_viewer")
             }
         }
     }
 
     // Moi sample = 1 flavor (khac applicationId + lib_name). ./gradlew :app:installTriangleDebug / installMeshDebug / installStressDebug
+    // / installViewerDebug (flavor viewer dong goi cooked/*.pak cua repo vao assets; pak Reference chi de dev, khong phat hanh).
     flavorDimensions += "sample"
     productFlavors {
         create("triangle") {
@@ -52,6 +54,19 @@ android {
             applicationIdSuffix = ".stress"
             manifestPlaceholders["teLibName"] = "te_sample_03_rhi_stress"
             manifestPlaceholders["teAppName"] = "TEngine Stress"
+        }
+        create("viewer") {
+            dimension = "sample"
+            applicationIdSuffix = ".viewer"
+            manifestPlaceholders["teLibName"] = "te_sample_10_scene_viewer"
+            manifestPlaceholders["teAppName"] = "TEngine Viewer"
+        }
+    }
+
+    sourceSets {
+        getByName("viewer") {
+            // Pak da cook (te_cooker --output cooked) -> APK assets/<ten>.pak. Thu muc nam trong .gitignore.
+            assets.srcDirs("../../../cooked")
         }
     }
 

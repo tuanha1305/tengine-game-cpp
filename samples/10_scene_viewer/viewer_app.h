@@ -16,6 +16,8 @@ struct ViewerInput {
 class ViewerApp {
 public:
     bool init(te::rhi::Device* dev, const char* pakPath, const char* sceneName);
+    // Android: pak doc tu APK assets (PakFile copy bytes, buffer co the huy sau khi goi).
+    bool initFromMemory(te::rhi::Device* dev, te::Span<const te::u8> pakBytes, const char* sceneName);
     void shutdown();
     // Host da goi beginFrame() truoc va endFrame() sau.
     void render(te::u32 width, te::u32 height, te::f32 dt, te::f32 timeSec, const ViewerInput& in);
@@ -25,6 +27,8 @@ public:
 
 private:
     void ensureDepth(te::u32 w, te::u32 h);
+    bool initResources();
+    bool initScene(const char* sceneName);
 
     te::rhi::Device* m_dev = nullptr;
     te::resource::ResourceSystem m_res;

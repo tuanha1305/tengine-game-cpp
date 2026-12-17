@@ -1,0 +1,149 @@
+// Sample 10 (host Android): GameActivity -> AndroidHost -> Vulkan/GLES3; nap pak tu APK assets (flavor "viewer"
+// dong goi thu muc cooked/ cua repo), camera orbit tu xoay, screenshot frame 60 vao files/te_screenshot.ppm,
+// log stats moi 120 frame (adb logcat -s sample:V renderer:V resource:V vk:V gles:V).
+#include "viewer_app.h"
+
+#include <te/platform/android_host.h>
+
+#include "sample_android.h"
+#include <te/platform/platform.h>
+
+#include <android/asset_manager.h>
+#include <game-activity/native_app_glue/android_native_app_glue.h>
+
+#include <cstdio>
+
+using namespace te;
+using namespace te::rhi;
+
+namespace {
+
+constexpr const char* kPakAsset = "008_SZ.pak";
+constexpr const char* kScene = "008_SZ";
+
+bool readAsset(AAssetManager* am, const char* name, Vector<u8>& out) {
+    AAsset* a = AAssetManager_open(am, name, AASSET_MODE_BUFFER);
+    if (!a) {
+        TE_LOG_ERROR("sample", "Khong co asset '%s' trong APK (cook 008_SZ vao cooked/ roi build lai)", name);
+        return false;
+    }
+    const off64_t len = AAsset_getLength64(a);
+    out.resize(static_cast<usize>(len));
+    const int got = AAsset_read(a, out.data(), static_cast<size_t>(len));
+    AAsset_close(a);
+    if (got < 0 || static_cast<off64_t>(got) != len) {
+        TE_LOG_ERROR("sample", "Doc asset '%s' loi (%d/%lld)", name, got, static_cast<long long>(len));
+        return false;
+    }
+    return true;
+}
+
+struct State {
+    platform::AndroidHost* host = nullptr;
+    Device* dev = nullptr;
+    ViewerApp app;
+    bool appReady = false;
+
+    void create() {
+        destroy();
+        DeviceDesc dd;
+        dd.backend = sample::androidBackend(); // setprop debug.tengine.backend gles3
+        dd.nativeWindow = host->window();
+        dd.width = host->width();
+        dd.height = host->height();
+        dd.enableValidation = false;
+        dd.vsync = true;
+        char cachePath[512];
+        std::snprintf(cachePath, sizeof(cachePath), "%s/te_pipeline_cache.bin", host->internalDataPath());
+        dd.pipelineCachePath = cachePath;
+        dd.androidJniEnv = host->jniEnv();
+        dd.androidActivity = host->javaActivity();
+        dev = createDevice(dd);
+        if (!dev) {
+            TE_LOG_ERROR("sample", "Khong tao duoc device");
+            return;
+        }
+        TE_LOG_INFO("sample", "GPU: %s | %s | astc=%d", dev->caps().gpuName, dev->caps().driverInfo,
+                    dev->caps().astc ? 1 : 0);
+        Vector<u8> pak(systemAllocator(), MemTag::Game);
+        Stopwatch sw;
+        if (!readAsset(host->app()->activity->assetManager, kPakAsset, pak)) {
+            return;
+        }
+        TE_LOG_INFO("sample", "asset %s: %.1f MB, doc %.0f ms", kPakAsset, static_cast<double>(pak.size()) / 1e6,
+                    sw.elapsedMs());
+        appReady = app.initFromMemory(dev, pak.span(), kScene);
+        TE_LOG_INFO("sample", "nap scene + GPU: %.0f ms", sw.elapsedMs());
+    }
+    void destroy() {
+        if (appReady) {
+            app.shutdown();
+            appReady = false;
+        }
+        if (dev) {
+            destroyDevice(dev);
+            dev = nullptr;
+        }
+    }
+    static void onEvent(void* user, platform::AndroidEvent e) {
+        State& st = *static_cast<State*>(user);
+        switch (e) {
+        case platform::AndroidEvent::SurfaceReady: st.create(); break;
+        case platform::AndroidEvent::SurfaceLost: st.destroy(); break;
+        case platform::AndroidEvent::SurfaceResized:
+            if (st.dev) {
+                st.dev->resize(st.host->width(), st.host->height());
+            }
+            break;
+        case platform::AndroidEvent::LowMemory: TE_LOG_WARN("sample", "low memory"); break;
+        case platform::AndroidEvent::Destroy: st.destroy(); break;
+        default: break;
+        }
+    }
+};
+
+} // namespace
+
+extern "C" void android_main(android_app* androidApp) {
+    setLogLevel(LogLevel::Info);
+    platform::AndroidHost host(androidApp);
+    State st;
+    st.host = &host;
+    host.setEventHandler(&State::onEvent, &st);
+    FrameClock clock;
+    clock.start();
+    f64 lastT = 0.0;
+    Stopwatch statSw;
+    u32 statFrames = 0;
+
+    for (;;) {
+        const bool idle = !host.hasSurface() || !host.isResumed() || !st.appReady;
+        if (!host.pollEvents(idle)) {
+            break;
+        }
+        if (!st.appReady || !host.hasSurface() || !host.isResumed()) {
+            continue;
+        }
+        clock.tick();
+        const f32 dt = static_cast<f32>(clock.elapsed - lastT);
+        lastT = clock.elapsed;
+        if (!st.dev->beginFrame()) {
+            continue;
+        }
+        st.app.render(host.width(), host.height(), dt, static_cast<f32>(clock.elapsed), ViewerInput{});
+        if (clock.frameIndex == 60) {
+            char path[512];
+            std::snprintf(path, sizeof(path), "%s/te_screenshot.ppm", host.internalDataPath());
+            st.app.saveScreenshotPpm(path);
+        }
+        st.dev->endFrame();
+        if (++statFrames == 120) {
+            TE_LOG_INFO("sample", "%.2f ms/frame", statSw.elapsedMs() / 120.0);
+            st.app.logStats();
+            statSw.reset();
+            statFrames = 0;
+        }
+    }
+    st.destroy();
+    TE_LOG_INFO("sample", "android_main ket thuc sau %llu frame", static_cast<unsigned long long>(clock.frameIndex));
+}

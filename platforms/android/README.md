@@ -14,6 +14,7 @@ Yêu cầu (đã chạy thật): Android Studio 2026.2 với **AGP 9.5**, **Grad
 cd platforms/android
 gradle wrapper --gradle-version 9.6.0    # lần đầu (repo không commit gradle-wrapper.jar; Studio tự tạo)
 ./gradlew :app:installTriangleDebug      # sample 01 (flavor triangle); installMeshDebug = 02; installStressDebug = 03
+./gradlew :app:installViewerDebug        # sample 10 scene viewer: dong goi cooked/*.pak cua repo vao APK assets (cook truoc)
 adb logcat -s vk:V sample:V stress:V android:V   # log engine theo channel; "stress" = ket qua benchmark moi 300 frame
 adb exec-out run-as com.tengine.sample.triangle cat files/te_screenshot.ppm > shot.ppm   # readback GPU frame 60 (.mesh/.stress cho 02/03)
 ```
@@ -51,6 +52,11 @@ shared nên APK sample dùng `c++_shared` (thêm `libc++_shared.so`). `vsync = f
 
 Kéo file nhị phân từ máy phải dùng `adb exec-out run-as <pkg> cat files/x.ppm > x.ppm` (`adb shell` trên
 Windows đổi LF→CRLF, ảnh bị lệch kênh màu theo dải).
+
+Sample 10 (`viewer`, 2026-12-17, MuMu): pak `008_SZ` ASTC 6×6 9,0 MB đọc từ `AAssetManager` 51 ms, nạp scene + upload GPU
+618 ms (Vulkan) / 314 ms (GLES3), 16,7 ms/frame cả hai backend (vsync 60; cull 0,3–0,5 ms, record 0,3 ms Vulkan / 1,2 ms
+GLES3), 185 draw call, 7,3 MB texture ASTC nạp thẳng (`caps.astc = 1`). Lớp dịch Vulkan của MuMu báo `dev tex 117 MB` vì
+giải nén ASTC trên host; GLES3 báo 15,6 MB (số thật của máy ARM). Chưa có touch: camera tự xoay.
 
 Lưu ý: CI job Android chỉ build thư viện engine bằng CMake thuần (không Gradle, không prefab) → host
 GameActivity và APK chưa được build trên CI. Chưa chạy trên điện thoại thật.

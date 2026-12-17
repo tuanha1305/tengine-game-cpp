@@ -43,7 +43,7 @@ macOS, Vulkan nơi khác (`te::rhi::defaultBackend()`); đặt biến môi trư�
 backend khác (GLES3 trên desktop chạy qua context ES 3.0 của SDL, driver NVIDIA/Mesa/ANGLE đều hỗ trợ). Pipeline cache
 Vulkan lưu `te_pipeline_cache.bin` cạnh file chạy.
 
-Android: `ANDROID_NDK_HOME=... cmake --preset android-arm64` (chỉ thư viện). APK sample: xem [platforms/android](platforms/android/README.md).
+Android: `ANDROID_NDK_HOME=... cmake --preset android-arm64` (chỉ thư viện). APK sample (01/02/03 và scene viewer 10 với pak trong assets): xem [platforms/android](platforms/android/README.md).
 iOS (trên macOS): `cmake --preset ios-arm64`.
 
 ### Cook asset & xem cảnh (Phase 1)

@@ -8,16 +8,30 @@
 using namespace te;
 using namespace te::rhi;
 
-bool ViewerApp::init(Device* dev, const char* pakPath, const char* sceneName) {
-    m_dev = dev;
+bool ViewerApp::initResources() {
     resource::ResourceConfig rc;
     rc.allowReferenceAssets = true; // sample dev; build ship tat qua TE_ALLOW_REFERENCE_ASSETS=OFF
-    if (!m_res.init(rc)) {
+    return m_res.init(rc);
+}
+
+bool ViewerApp::init(Device* dev, const char* pakPath, const char* sceneName) {
+    m_dev = dev;
+    if (!initResources() || m_res.mountPak(pakPath) < 0) {
         return false;
     }
-    if (m_res.mountPak(pakPath) < 0) {
+    return initScene(sceneName);
+}
+
+bool ViewerApp::initFromMemory(Device* dev, Span<const u8> pakBytes, const char* sceneName) {
+    m_dev = dev;
+    if (!initResources() || m_res.mountPakFromMemory(pakBytes) < 0) {
         return false;
     }
+    return initScene(sceneName);
+}
+
+bool ViewerApp::initScene(const char* sceneName) {
+    Device* dev = m_dev;
     renderer::SceneRendererConfig cfg;
     cfg.framesInFlight = 3;
     cfg.maxInstancesPerFrame = 16384;
