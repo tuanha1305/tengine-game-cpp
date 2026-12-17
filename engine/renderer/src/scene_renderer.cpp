@@ -11,7 +11,9 @@
 #include "compiled/scene_vert.spv.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <utility>
 
 namespace te::renderer {
 
@@ -214,63 +216,56 @@ void SceneRenderer::shutdown() {
 }
 
 // ---------------------------------------------------------------------------
-// Nap tai nguyen
+// Nap tai nguyen: tao GPU tu blob (main thread)
 // ---------------------------------------------------------------------------
-u32 SceneRenderer::getOrLoadTexture(AssetId id) {
-    if (const u32* i = m_textureIndex.find(id)) {
-        return *i;
+struct SceneRenderer::TextureDecode {
+    std::atomic<u32> state{0}; // 0 dang giai nen, 1 xong, 2 loi
+    AssetId id = kInvalidAssetId;
+    Vector<u8> blob{systemAllocator(), MemTag::Renderer}; // blob texture goc (mip ASTC)
+    Vector<u8> rgba{systemAllocator(), MemTag::Renderer}; // RGBA8 moi mip tai mipOffset[m] (16 B align)
+    u32 mipOffset[kTextureMaxMips] = {};
+    u32 total = 0;
+    u32 bw = 0, bh = 0;
+    bool srgb = false;
+
+    static void job(void* data, u32 index) {
+        TE_UNUSED(index);
+        TextureDecode* d = static_cast<TextureDecode*>(data);
+        const TextureView tv = TextureView::parse(d->blob.span());
+        bool ok = tv.valid();
+        for (u32 m = 0; ok && m < tv.header->mipCount; ++m) {
+            const u32 w = tv.header->width >> m ? tv.header->width >> m : 1u;
+            const u32 h = tv.header->height >> m ? tv.header->height >> m : 1u;
+            const Span<const u8> mip = tv.mip(m);
+            ok = resource::decodeAstcMip(d->bw, d->bh, d->srgb, mip.data(), mip.size(), w, h,
+                                         d->rgba.data() + d->mipOffset[m]);
+        }
+        d->state.store(ok ? 1u : 2u, std::memory_order_release);
     }
-    Vector<u8> blob(systemAllocator(), MemTag::Renderer);
-    if (!m_res->loadBlob(id, blob, AssetType::Texture)) {
-        return ~0u;
-    }
-    const TextureView tv = TextureView::parse(blob.span());
-    if (!tv.valid()) {
-        TE_LOG_WARN("renderer", "texture %016llx hong", static_cast<unsigned long long>(id));
-        return ~0u;
-    }
+};
+
+u32 SceneRenderer::createTexture(AssetId id, const TextureView& tv, TextureDecode* decode) {
     const TextureHeader& h = *tv.header;
     Format fmt = static_cast<Format>(h.format);
-    // Nguon upload: blob goc (mip lien tiep tu mipOffset[0]) hoac RGBA8 giai nen phan mem khi GPU khong co ASTC.
-    const u8* srcData = blob.data() + h.mipOffset[0];
+    // Nguon upload: blob goc (mip lien tiep tu mipOffset[0]) hoac RGBA8 da giai nen phan mem.
+    const u8* srcData = tv.blob.data() + h.mipOffset[0];
     u32 srcMipOffset[kTextureMaxMips];
     u32 srcBytes = h.mipOffset[h.mipCount - 1] + h.mipSize[h.mipCount - 1] - h.mipOffset[0];
     for (u32 m = 0; m < h.mipCount; ++m) {
         srcMipOffset[m] = h.mipOffset[m] - h.mipOffset[0];
     }
-    Vector<u8> decoded(systemAllocator(), MemTag::Renderer);
-    if (isCompressedFormat(fmt) && !deviceSupportsFormat(m_dev->caps(), fmt)) {
-        const bool astc = fmt >= Format::ASTC_4x4_UNORM && fmt <= Format::ASTC_8x8_SRGB;
-        if (!astc || !resource::hasAstcDecoder()) {
-            TE_LOG_WARN("renderer", "texture %016llx format %u: GPU khong ho tro, khong co decoder -> bo",
-                        static_cast<unsigned long long>(id), static_cast<unsigned>(fmt));
-            return ~0u;
-        }
-        u32 bw, bh, bb;
-        formatBlockInfo(fmt, bw, bh, bb);
-        const bool srgb = isSrgbFormat(fmt);
-        u32 total = 0;
-        for (u32 m = 0; m < h.mipCount; ++m) {
-            const u32 w = h.width >> m ? h.width >> m : 1u, hh = h.height >> m ? h.height >> m : 1u;
-            srcMipOffset[m] = total;
-            total = alignUp(total + w * hh * 4u, 16u);
-        }
-        decoded.resize(total);
-        for (u32 m = 0; m < h.mipCount; ++m) {
-            const u32 w = h.width >> m ? h.width >> m : 1u, hh = h.height >> m ? h.height >> m : 1u;
-            const Span<const u8> mip = tv.mip(m);
-            if (!resource::decodeAstcMip(bw, bh, srgb, mip.data(), mip.size(), w, hh, decoded.data() + srcMipOffset[m])) {
-                TE_LOG_WARN("renderer", "texture %016llx: giai nen ASTC mip %u loi", static_cast<unsigned long long>(id), m);
-                return ~0u;
-            }
-        }
+    if (decode) {
         if (m_stats.texturesDecoded == 0) {
-            TE_LOG_INFO("renderer", "GPU khong ho tro ASTC -> giai nen phan mem sang RGBA8 (desktop dev; VRAM x%u)", bw * bh * 4 / 16);
+            TE_LOG_INFO("renderer", "GPU khong ho tro ASTC -> giai nen phan mem sang RGBA8 (desktop dev; VRAM x%u)",
+                        decode->bw * decode->bh * 4 / 16);
         }
         ++m_stats.texturesDecoded;
-        fmt = srgb ? Format::RGBA8_SRGB : Format::RGBA8_UNORM;
-        srcData = decoded.data();
-        srcBytes = total;
+        fmt = decode->srgb ? Format::RGBA8_SRGB : Format::RGBA8_UNORM;
+        srcData = decode->rgba.data();
+        srcBytes = decode->total;
+        for (u32 m = 0; m < h.mipCount; ++m) {
+            srcMipOffset[m] = decode->mipOffset[m];
+        }
     }
     TextureDesc td;
     td.width = h.width;
@@ -287,7 +282,7 @@ u32 SceneRenderer::getOrLoadTexture(AssetId id) {
     if (!gt.tex.isValid()) {
         return ~0u;
     }
-    // staging: copy toan bo vung mip (lien tiep) de giu offset tuong doi
+    // staging: copy toan bo vung mip (lien tiep) de giu offset tuong doi; ghi lenh copy o render() ke tiep
     BufferDesc bd;
     bd.size = srcBytes;
     bd.usage = BufferUsage::TransferSrc;
@@ -305,22 +300,11 @@ u32 SceneRenderer::getOrLoadTexture(AssetId id) {
     const u32 idx = static_cast<u32>(m_textures.size() - 1);
     m_textureIndex.insert(id, idx);
     m_stats.gpuTextureBytes += srcBytes;
+    m_stats.textures = static_cast<u32>(m_textures.size());
     return idx;
 }
 
-u32 SceneRenderer::getOrLoadMesh(AssetId id) {
-    if (const u32* i = m_meshIndex.find(id)) {
-        return *i;
-    }
-    Vector<u8> blob(systemAllocator(), MemTag::Renderer);
-    if (!m_res->loadBlob(id, blob, AssetType::Mesh)) {
-        return ~0u;
-    }
-    const MeshView mv = MeshView::parse(blob.span());
-    if (!mv.valid()) {
-        TE_LOG_WARN("renderer", "mesh %016llx hong", static_cast<unsigned long long>(id));
-        return ~0u;
-    }
+u32 SceneRenderer::createMesh(AssetId id, const MeshView& mv) {
     const MeshHeader& h = *mv.header;
     GpuMesh gm;
     BufferDesc bd;
@@ -346,40 +330,38 @@ u32 SceneRenderer::getOrLoadMesh(AssetId id) {
     m_meshIndex.insert(id, idx);
     m_stats.gpuVertexBytes += mv.vertexData().size();
     m_stats.gpuIndexBytes += mv.indexData().size();
+    m_stats.meshes = static_cast<u32>(m_meshes.size());
     return idx;
 }
 
-u32 SceneRenderer::getOrLoadMaterial(AssetId id) {
-    if (const u32* i = m_materialIndex.find(id)) {
-        return *i;
+u32 SceneRenderer::textureOrWhite(AssetId id) const noexcept {
+    if (id == kInvalidAssetId) {
+        return ~0u;
     }
-    Vector<u8> blob(systemAllocator(), MemTag::Renderer);
-    MaterialHeader mh; // mac dinh neu thieu
-    mh.header.type = static_cast<u16>(AssetType::Material);
-    if (m_res->loadBlob(id, blob, AssetType::Material)) {
-        const MaterialView v = MaterialView::parse(blob.span());
-        if (v.valid()) {
-            mh = *v.header;
-        }
-    } else {
-        TE_LOG_WARN("renderer", "material %016llx thieu -> mac dinh", static_cast<unsigned long long>(id));
+    const u32* i = m_textureIndex.find(id);
+    return i ? *i : ~0u;
+}
+
+bool SceneRenderer::textureResolved(AssetId id) const noexcept {
+    if (id == kInvalidAssetId || m_textureIndex.contains(id)) {
+        return true;
     }
+    const u8* st = m_requested.find(id);
+    return st && *st == 2;
+}
+
+u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
     GpuMaterial gm;
     gm.tmpl = static_cast<MaterialTemplate>(mh.templateId);
     gm.doubleSided = (mh.header.flags & MaterialFlag_DoubleSided) != 0;
     gm.depthWrite = (mh.header.flags & MaterialFlag_NoDepthWrite) == 0;
     gm.sortClass = sortClassOf(gm.tmpl);
-    u32 texIdx = ~0u;
-    if (mh.baseColorTexture != kInvalidAssetId) {
-        texIdx = getOrLoadTexture(mh.baseColorTexture);
-    }
+    const u32 texIdx = textureOrWhite(mh.baseColorTexture);
     const bool splat = (mh.header.flags & MaterialFlag_Splat) != 0 && texIdx != ~0u;
     u32 layerIdx[kMaterialMaxLayers] = {~0u, ~0u, ~0u, ~0u};
     if (splat) {
         for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
-            if (mh.layerTextures[k] != kInvalidAssetId) {
-                layerIdx[k] = getOrLoadTexture(mh.layerTextures[k]);
-            }
+            layerIdx[k] = textureOrWhite(mh.layerTextures[k]);
         }
     }
     const bool alphaTest = gm.tmpl == MaterialTemplate::AlphaTest || (mh.header.flags & MaterialFlag_AlphaTest) != 0;
@@ -414,7 +396,426 @@ u32 SceneRenderer::getOrLoadMaterial(AssetId id) {
     m_materials.pushBack(gm);
     const u32 idx = static_cast<u32>(m_materials.size() - 1);
     m_materialIndex.insert(id, idx);
+    m_stats.materials = static_cast<u32>(m_materials.size());
     return idx;
+}
+
+// ---------------------------------------------------------------------------
+// Nap scene async
+// ---------------------------------------------------------------------------
+bool SceneRenderer::parseScene(AssetId sceneId) {
+    Vector<u8> blob(systemAllocator(), MemTag::Renderer);
+    if (!m_res->loadBlob(sceneId, blob, AssetType::Scene)) {
+        return false;
+    }
+    const SceneView sv = SceneView::parse(blob.span());
+    if (!sv.valid()) {
+        TE_LOG_ERROR("renderer", "scene %016llx hong", static_cast<unsigned long long>(sceneId));
+        return false;
+    }
+    const Span<const SceneNode> nodes = sv.nodes();
+    m_nodeWorld.resize(nodes.size());
+    for (usize i = 0; i < nodes.size(); ++i) {
+        const SceneNode& n = nodes[i];
+        m_nodeWorld[i] = (n.parent == kSceneNoParent || n.parent >= i) ? n.local : m_nodeWorld[n.parent] * n.local;
+    }
+    const Span<const SceneRenderable> rends = sv.renderables();
+    m_pendingRenderables.reserve(rends.size());
+    m_renderables.reserve(rends.size());
+    for (usize i = 0; i < rends.size(); ++i) {
+        const SceneRenderable& r = rends[i];
+        if (r.node >= nodes.size()) {
+            ++m_missingRenderables;
+            continue;
+        }
+        PendingRenderable p;
+        p.node = r.node;
+        p.flags = r.flags;
+        p.mesh = r.mesh;
+        p.material = r.material;
+        p.bounds = r.worldBounds;
+        m_pendingRenderables.pushBack(p);
+        enqueueLoad(r.mesh, AssetType::Mesh);
+    }
+    // material sau mesh: mesh len truoc de renderable hien som (material thieu texture van cho)
+    for (usize i = 0; i < m_pendingRenderables.size(); ++i) {
+        enqueueLoad(m_pendingRenderables[i].material, AssetType::Material);
+    }
+    m_sceneBounds = sv.header->bounds;
+    if (!m_sceneBounds.isValid()) {
+        m_sceneBounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
+    }
+    return true;
+}
+
+void SceneRenderer::enqueueLoad(AssetId id, AssetType type) {
+    if (m_requested.contains(id)) {
+        return;
+    }
+    m_requested.insert(id, u8{1});
+    ++m_stats.loadTotal;
+    m_loadQueue.pushBack(QueuedLoad{id, type});
+}
+
+void SceneRenderer::onLoadFailed(AssetId id, AssetType type) {
+    if (u8* st = m_requested.find(id)) {
+        *st = 2;
+    }
+    ++m_stats.loadFailed;
+    if (type == AssetType::Material) {
+        // material thieu/hong -> material mac dinh (van ve duoc); dem "done" khi tao
+        TE_LOG_WARN("renderer", "material %016llx thieu -> mac dinh", static_cast<unsigned long long>(id));
+        PendingMaterial pm;
+        pm.id = id;
+        pm.header.header.type = static_cast<u16>(AssetType::Material);
+        m_pendingMaterials.pushBack(pm);
+        return;
+    }
+    ++m_stats.loadDone;
+}
+
+void SceneRenderer::pumpRequests() {
+    usize taken = 0;
+    while (taken < m_loadQueue.size() && m_loads.size() < m_cfg.maxLoadsInFlight) {
+        const QueuedLoad& q = m_loadQueue[taken];
+        LoadHandle h;
+        const LoadRequestResult r = m_res->requestLoad(q.id, h, q.type);
+        if (r == LoadRequestResult::Busy) {
+            break;
+        }
+        if (r == LoadRequestResult::Ok) {
+            m_loads.pushBack(PendingLoad{h, q.id, q.type});
+        } else {
+            onLoadFailed(q.id, q.type);
+        }
+        ++taken;
+    }
+    if (taken) {
+        for (usize i = taken; i < m_loadQueue.size(); ++i) {
+            m_loadQueue[i - taken] = m_loadQueue[i];
+        }
+        m_loadQueue.resize(m_loadQueue.size() - taken);
+    }
+}
+
+void SceneRenderer::pollLoads() {
+    for (usize i = 0; i < m_loads.size();) {
+        const PendingLoad& pl = m_loads[i];
+        const LoadState st = m_res->loadState(pl.handle);
+        if (st == LoadState::Loading) {
+            ++i;
+            continue;
+        }
+        ReadyAsset a;
+        a.id = pl.id;
+        a.type = pl.type;
+        a.blob = Vector<u8>(systemAllocator(), MemTag::Renderer);
+        const bool ok = m_res->takeBlob(pl.handle, a.blob);
+        m_loads.eraseSwap(i);
+        if (ok) {
+            onBlobLoaded(std::move(a));
+        } else {
+            onLoadFailed(a.id, a.type);
+        }
+    }
+    // giai nen ASTC xong -> hang cho tao GPU
+    for (usize i = 0; i < m_decodes.size();) {
+        TextureDecode* d = m_decodes[i];
+        const u32 st = d->state.load(std::memory_order_acquire);
+        if (st == 0) {
+            ++i;
+            continue;
+        }
+        m_decodes.eraseSwap(i);
+        if (st == 1) {
+            ReadyAsset a;
+            a.id = d->id;
+            a.type = AssetType::Texture;
+            a.blob = Vector<u8>(systemAllocator(), MemTag::Renderer);
+            a.decode = d;
+            m_ready.pushBack(std::move(a));
+        } else {
+            const AssetId id = d->id;
+            TE_LOG_WARN("renderer", "texture %016llx: giai nen ASTC loi", static_cast<unsigned long long>(id));
+            systemAllocator().destroy(d, MemTag::Renderer);
+            onLoadFailed(id, AssetType::Texture);
+        }
+    }
+}
+
+void SceneRenderer::onBlobLoaded(ReadyAsset&& a) {
+    switch (a.type) {
+    case AssetType::Material: {
+        const MaterialView v = MaterialView::parse(a.blob.span());
+        if (!v.valid()) {
+            onLoadFailed(a.id, AssetType::Material);
+            return;
+        }
+        PendingMaterial pm;
+        pm.id = a.id;
+        pm.header = *v.header;
+        if (pm.header.baseColorTexture != kInvalidAssetId) {
+            enqueueLoad(pm.header.baseColorTexture, AssetType::Texture);
+            if (pm.header.header.flags & MaterialFlag_Splat) {
+                for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
+                    if (pm.header.layerTextures[k] != kInvalidAssetId) {
+                        enqueueLoad(pm.header.layerTextures[k], AssetType::Texture);
+                    }
+                }
+            }
+        }
+        m_pendingMaterials.pushBack(pm);
+        return;
+    }
+    case AssetType::Texture: {
+        const TextureView tv = TextureView::parse(a.blob.span());
+        if (!tv.valid()) {
+            TE_LOG_WARN("renderer", "texture %016llx hong", static_cast<unsigned long long>(a.id));
+            onLoadFailed(a.id, AssetType::Texture);
+            return;
+        }
+        const Format fmt = static_cast<Format>(tv.header->format);
+        if (isCompressedFormat(fmt) && !deviceSupportsFormat(m_dev->caps(), fmt)) {
+            const bool astc = fmt >= Format::ASTC_4x4_UNORM && fmt <= Format::ASTC_8x8_SRGB;
+            if (!astc || !resource::hasAstcDecoder()) {
+                TE_LOG_WARN("renderer", "texture %016llx format %u: GPU khong ho tro, khong co decoder -> bo",
+                            static_cast<unsigned long long>(a.id), static_cast<unsigned>(fmt));
+                onLoadFailed(a.id, AssetType::Texture);
+                return;
+            }
+            TextureDecode* d = systemAllocator().create<TextureDecode>(MemTag::Renderer);
+            d->id = a.id;
+            u32 blockBytes;
+            formatBlockInfo(fmt, d->bw, d->bh, blockBytes);
+            d->srgb = isSrgbFormat(fmt);
+            const TextureHeader& h = *tv.header;
+            u32 total = 0;
+            for (u32 m = 0; m < h.mipCount; ++m) {
+                const u32 w = h.width >> m ? h.width >> m : 1u, hh = h.height >> m ? h.height >> m : 1u;
+                d->mipOffset[m] = total;
+                total = alignUp(total + w * hh * 4u, 16u);
+            }
+            d->total = total;
+            d->rgba.resize(total);
+            d->blob = std::move(a.blob);
+            m_decodes.pushBack(d);
+            if (JobSystem* jobs = m_res->jobs()) {
+                jobs->run(&TextureDecode::job, d, &m_decodeCounter);
+            } else {
+                TextureDecode::job(d, 0);
+            }
+            return;
+        }
+        m_ready.pushBack(std::move(a));
+        return;
+    }
+    case AssetType::Mesh: m_ready.pushBack(std::move(a)); return;
+    default: onLoadFailed(a.id, a.type); return;
+    }
+}
+
+void SceneRenderer::createReadyAssets(bool unlimited) {
+    const u64 budget = (unlimited || m_cfg.uploadBudgetBytesPerFrame == 0) ? ~0ull : m_cfg.uploadBudgetBytesPerFrame;
+    u64 used = 0;
+    usize done = 0;
+    while (done < m_ready.size()) {
+        ReadyAsset& a = m_ready[done];
+        u64 cost = 0;
+        if (a.type == AssetType::Mesh) {
+            cost = a.blob.size();
+        } else if (a.decode) {
+            cost = a.decode->total;
+        } else {
+            const TextureView tv = TextureView::parse(a.blob.span());
+            cost = tv.valid() ? tv.header->dataSize : a.blob.size();
+        }
+        if (used > 0 && used + cost > budget) {
+            break; // het ngan sach frame nay (luon tao it nhat 1 muc)
+        }
+        used += cost;
+        if (a.type == AssetType::Mesh) {
+            const MeshView mv = MeshView::parse(a.blob.span());
+            if (!mv.valid()) {
+                TE_LOG_WARN("renderer", "mesh %016llx hong", static_cast<unsigned long long>(a.id));
+                onLoadFailed(a.id, AssetType::Mesh);
+            } else {
+                createMesh(a.id, mv);
+                ++m_stats.loadDone;
+            }
+        } else {
+            const TextureView tv = TextureView::parse(a.decode ? a.decode->blob.span() : a.blob.span());
+            if (!tv.valid() || createTexture(a.id, tv, a.decode) == ~0u) {
+                onLoadFailed(a.id, AssetType::Texture);
+            } else {
+                ++m_stats.loadDone;
+            }
+            if (a.decode) {
+                systemAllocator().destroy(a.decode, MemTag::Renderer);
+                a.decode = nullptr;
+            }
+        }
+        ++done;
+    }
+    if (done) {
+        for (usize i = done; i < m_ready.size(); ++i) {
+            m_ready[i - done] = std::move(m_ready[i]);
+        }
+        m_ready.resize(m_ready.size() - done);
+        ++m_stats.loadFrames;
+    }
+    m_stats.loadBytesLastUpdate = used;
+}
+
+void SceneRenderer::resolveMaterials() {
+    for (usize i = 0; i < m_pendingMaterials.size();) {
+        const PendingMaterial& pm = m_pendingMaterials[i];
+        const MaterialHeader& mh = pm.header;
+        bool ready = textureResolved(mh.baseColorTexture);
+        if (ready && (mh.header.flags & MaterialFlag_Splat) && mh.baseColorTexture != kInvalidAssetId) {
+            for (u32 k = 0; ready && k < kMaterialMaxLayers; ++k) {
+                ready = textureResolved(mh.layerTextures[k]);
+            }
+        }
+        if (!ready) {
+            ++i;
+            continue;
+        }
+        createMaterial(pm.id, mh);
+        ++m_stats.loadDone;
+        m_pendingMaterials.eraseSwap(i);
+    }
+}
+
+void SceneRenderer::activateRenderables() {
+    for (usize i = 0; i < m_pendingRenderables.size();) {
+        const PendingRenderable& p = m_pendingRenderables[i];
+        const u32* mesh = m_meshIndex.find(p.mesh);
+        if (!mesh) {
+            const u8* st = m_requested.find(p.mesh);
+            if (st && *st == 2) { // mesh hong/thieu -> bo renderable
+                ++m_missingRenderables;
+                m_pendingRenderables.eraseSwap(i);
+                continue;
+            }
+            ++i;
+            continue;
+        }
+        const u32* mat = m_materialIndex.find(p.material);
+        if (!mat) {
+            ++i;
+            continue;
+        }
+        const GpuMesh& gm = m_meshes[*mesh];
+        Renderable out;
+        out.mesh = *mesh;
+        out.material = *mat;
+        // world * dequant: dequant = translate(posOffset) * scale(posScale)
+        const float3x4 dequant{{gm.posScale.x, 0, 0, gm.posOffset.x},
+                               {0, gm.posScale.y, 0, gm.posOffset.y},
+                               {0, 0, gm.posScale.z, gm.posOffset.z}};
+        out.world = m_nodeWorld[p.node] * dequant;
+        out.normal = normalMatrix(m_nodeWorld[p.node]);
+        out.bounds = p.bounds;
+        out.sky = (p.flags & SceneRenderableFlag_Sky) != 0;
+        m_renderables.pushBack(out);
+        m_pendingRenderables.eraseSwap(i);
+    }
+    m_stats.renderables = static_cast<u32>(m_renderables.size());
+}
+
+void SceneRenderer::finishLoadIfDone() {
+    if (m_sceneLoaded || !m_loadQueue.empty() || !m_loads.empty() || !m_decodes.empty() || !m_ready.empty() ||
+        !m_pendingMaterials.empty() || !m_pendingRenderables.empty()) {
+        return;
+    }
+    m_sceneLoaded = true;
+    m_stats.loadMs = m_loadSw.elapsedMs();
+    m_nodeWorld = Vector<float3x4>(systemAllocator(), MemTag::Renderer);
+    m_requested.clear();
+    TE_LOG_INFO("renderer",
+                "scene san sang: %u renderable (%u thieu mesh), %u mesh, %u material, %u texture (%u that bai), vb %.1f "
+                "MB ib %.1f MB tex %.1f MB, %.0f ms, %u frame tao GPU",
+                m_stats.renderables, m_missingRenderables, m_stats.meshes, m_stats.materials, m_stats.textures,
+                m_stats.loadFailed, static_cast<double>(m_stats.gpuVertexBytes) / 1e6,
+                static_cast<double>(m_stats.gpuIndexBytes) / 1e6, static_cast<double>(m_stats.gpuTextureBytes) / 1e6,
+                m_stats.loadMs, m_stats.loadFrames);
+}
+
+void SceneRenderer::cancelLoads() {
+    for (usize i = 0; i < m_loads.size(); ++i) {
+        m_res->releaseLoad(m_loads[i].handle);
+    }
+    m_loads.clear();
+    if (JobSystem* jobs = m_res->jobs()) {
+        jobs->wait(m_decodeCounter);
+    }
+    for (usize i = 0; i < m_decodes.size(); ++i) {
+        systemAllocator().destroy(m_decodes[i], MemTag::Renderer);
+    }
+    m_decodes.clear();
+    for (usize i = 0; i < m_ready.size(); ++i) {
+        if (m_ready[i].decode) {
+            systemAllocator().destroy(m_ready[i].decode, MemTag::Renderer);
+        }
+    }
+    m_ready.clear();
+    m_loadQueue.clear();
+    m_pendingMaterials.clear();
+    m_pendingRenderables.clear();
+    m_nodeWorld.clear();
+    m_requested.clear();
+    m_missingRenderables = 0;
+}
+
+bool SceneRenderer::requestScene(AssetId sceneId) {
+    TE_ASSERT(m_initialized);
+    unloadScene();
+    m_loadSw.reset();
+    if (!parseScene(sceneId)) {
+        cancelLoads();
+        return false;
+    }
+    m_sceneRequested = true;
+    TE_LOG_INFO("renderer", "scene %016llx: %u node, %u renderable, yeu cau %u asset (async, ngan sach %u KB/frame)",
+                static_cast<unsigned long long>(sceneId), static_cast<u32>(m_nodeWorld.size()),
+                static_cast<u32>(m_pendingRenderables.size()), m_stats.loadTotal, m_cfg.uploadBudgetBytesPerFrame >> 10);
+    return true;
+}
+
+void SceneRenderer::update() {
+    if (!m_sceneRequested || m_sceneLoaded) {
+        return;
+    }
+    pollLoads();
+    pumpRequests();
+    createReadyAssets(false);
+    resolveMaterials();
+    activateRenderables();
+    finishLoadIfDone();
+}
+
+void SceneRenderer::waitScene() {
+    JobSystem* jobs = m_res->jobs();
+    while (m_sceneRequested && !m_sceneLoaded) {
+        pumpRequests();
+        m_res->waitLoads();
+        if (jobs) {
+            jobs->wait(m_decodeCounter);
+        }
+        pollLoads();
+        createReadyAssets(true);
+        resolveMaterials();
+        activateRenderables();
+        finishLoadIfDone();
+    }
+}
+
+bool SceneRenderer::loadScene(AssetId sceneId) {
+    if (!requestScene(sceneId)) {
+        return false;
+    }
+    waitScene();
+    return true;
 }
 
 PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky) {
@@ -479,69 +880,6 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     return pso;
 }
 
-bool SceneRenderer::loadScene(AssetId sceneId) {
-    TE_ASSERT(m_initialized);
-    unloadScene();
-    Stopwatch sw;
-    Vector<u8> blob(systemAllocator(), MemTag::Renderer);
-    if (!m_res->loadBlob(sceneId, blob, AssetType::Scene)) {
-        return false;
-    }
-    const SceneView sv = SceneView::parse(blob.span());
-    if (!sv.valid()) {
-        TE_LOG_ERROR("renderer", "scene %016llx hong", static_cast<unsigned long long>(sceneId));
-        return false;
-    }
-    const Span<const SceneNode> nodes = sv.nodes();
-    Vector<float3x4> world(systemAllocator(), MemTag::Renderer);
-    world.resize(nodes.size());
-    for (usize i = 0; i < nodes.size(); ++i) {
-        const SceneNode& n = nodes[i];
-        world[i] = (n.parent == kSceneNoParent || n.parent >= i) ? n.local : world[n.parent] * n.local;
-    }
-    const Span<const SceneRenderable> rends = sv.renderables();
-    m_renderables.reserve(rends.size());
-    u32 missing = 0;
-    for (usize i = 0; i < rends.size(); ++i) {
-        const SceneRenderable& r = rends[i];
-        const u32 mesh = getOrLoadMesh(r.mesh);
-        if (mesh == ~0u || r.node >= nodes.size()) {
-            ++missing;
-            continue;
-        }
-        const u32 mat = getOrLoadMaterial(r.material);
-        const GpuMesh& gm = m_meshes[mesh];
-        Renderable out;
-        out.mesh = mesh;
-        out.material = mat;
-        // world * dequant: dequant = translate(posOffset) * scale(posScale)
-        const float3x4 dequant{{gm.posScale.x, 0, 0, gm.posOffset.x},
-                               {0, gm.posScale.y, 0, gm.posOffset.y},
-                               {0, 0, gm.posScale.z, gm.posOffset.z}};
-        out.world = world[r.node] * dequant;
-        out.normal = normalMatrix(world[r.node]);
-        out.bounds = r.worldBounds;
-        out.sky = (r.flags & SceneRenderableFlag_Sky) != 0;
-        m_renderables.pushBack(out);
-    }
-    m_sceneBounds = sv.header->bounds;
-    if (!m_sceneBounds.isValid()) {
-        m_sceneBounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
-    }
-    m_sceneLoaded = true;
-    m_stats.renderables = static_cast<u32>(m_renderables.size());
-    m_stats.meshes = static_cast<u32>(m_meshes.size());
-    m_stats.textures = static_cast<u32>(m_textures.size());
-    m_stats.materials = static_cast<u32>(m_materials.size());
-    TE_LOG_INFO("renderer",
-                "scene: %u renderable (%u thieu mesh), %u mesh, %u material, %u texture, vb %.1f MB ib %.1f MB tex "
-                "%.1f MB, %.0f ms",
-                m_stats.renderables, missing, m_stats.meshes, m_stats.materials, m_stats.textures,
-                static_cast<double>(m_stats.gpuVertexBytes) / 1e6, static_cast<double>(m_stats.gpuIndexBytes) / 1e6,
-                static_cast<double>(m_stats.gpuTextureBytes) / 1e6, sw.elapsedMs());
-    return true;
-}
-
 void SceneRenderer::destroyGpuResources() {
     for (usize i = 0; i < m_uploads.size(); ++i) {
         m_dev->destroyBuffer(m_uploads[i].staging);
@@ -572,14 +910,16 @@ void SceneRenderer::destroyGpuResources() {
 }
 
 void SceneRenderer::unloadScene() {
-    if (!m_sceneLoaded && m_renderables.empty()) {
+    if (!m_sceneRequested && m_renderables.empty()) {
         return;
     }
+    cancelLoads();
     m_dev->waitIdle();
     destroyGpuResources();
     m_renderables.clear();
     m_items.clear();
     m_sceneBounds = AABB();
+    m_sceneRequested = false;
     m_sceneLoaded = false;
     m_stats = SceneRenderStats{};
 }
@@ -645,6 +985,7 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
 void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, const SceneLighting& light,
                            f32 timeSec) {
     TE_ASSERT(m_initialized);
+    update(); // bom loader async: tao GPU theo ngan sach, renderable moi hien tu frame nay
     Device* dev = m_dev;
     FrameSlot& slot = m_slots[m_slot];
     const float4x4 viewProj = rt.preRotation * cam.proj * cam.view;

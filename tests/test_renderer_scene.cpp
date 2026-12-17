@@ -1,0 +1,249 @@
+#include <doctest/doctest.h>
+#include <te/renderer/scene_renderer.h>
+#include <te/resource/asset_views.h>
+#include <te/resource/pak.h>
+#include <te/resource/resource.h>
+#include <te/rhi/rhi.h>
+
+#include <cstring>
+#include <thread>
+
+using namespace te;
+using namespace te::resource;
+using namespace te::rhi;
+
+namespace {
+
+void putHeader(Vector<u8>& b, const void* hdr, usize hdrSize, usize total) {
+    b.resize(total);
+    std::memset(b.data(), 0, total);
+    std::memcpy(b.data(), hdr, hdrSize);
+}
+
+Vector<u8> makeTextureBlob(u32 w, u32 h) {
+    TextureHeader t;
+    t.header.type = static_cast<u16>(AssetType::Texture);
+    t.header.flags = TextureFlag_Srgb;
+    t.width = static_cast<u16>(w);
+    t.height = static_cast<u16>(h);
+    t.mipCount = 1;
+    t.format = static_cast<u8>(Format::RGBA8_SRGB);
+    t.mipOffset[0] = alignUp(static_cast<u32>(sizeof(TextureHeader)), 16u);
+    t.mipSize[0] = w * h * 4;
+    t.dataSize = t.mipSize[0];
+    t.header.size = t.mipOffset[0] + t.mipSize[0];
+    Vector<u8> b;
+    putHeader(b, &t, sizeof(t), t.header.size);
+    for (u32 i = 0; i < t.mipSize[0]; ++i) {
+        b[t.mipOffset[0] + i] = static_cast<u8>(i * 7);
+    }
+    return b;
+}
+
+Vector<u8> makeMeshBlob(u32 quads) {
+    MeshHeader m;
+    m.header.type = static_cast<u16>(AssetType::Mesh);
+    m.header.flags = MeshFlag_HasNormal | MeshFlag_HasUv0;
+    m.posOffset = float3(0, 0, 0);
+    m.posScale = float3(1, 1, 1);
+    m.bounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
+    m.vertexCount = quads * 4;
+    m.indexCount = quads * 6;
+    m.vertexStride = static_cast<u16>(kMeshBaseStride);
+    m.lodCount = 1;
+    m.vertexDataOffset = alignUp(static_cast<u32>(sizeof(MeshHeader)), 16u);
+    m.indexDataOffset = alignUp(m.vertexDataOffset + m.vertexCount * m.vertexStride, 16u);
+    m.lods[0].indexOffset = 0;
+    m.lods[0].indexCount = m.indexCount;
+    m.header.size = alignUp(m.indexDataOffset + m.indexCount * 2u, 16u);
+    Vector<u8> b;
+    putHeader(b, &m, sizeof(m), m.header.size);
+    auto* idx = reinterpret_cast<u16*>(b.data() + m.indexDataOffset);
+    for (u32 q = 0; q < quads; ++q) {
+        const u16 base = static_cast<u16>(q * 4);
+        const u16 tri[6] = {base, static_cast<u16>(base + 1), static_cast<u16>(base + 2),
+                            base, static_cast<u16>(base + 2), static_cast<u16>(base + 3)};
+        std::memcpy(idx + q * 6, tri, sizeof(tri));
+    }
+    return b;
+}
+
+Vector<u8> makeMaterialBlob(const char* name, MaterialTemplate t, AssetId tex) {
+    MaterialHeader m;
+    m.header.type = static_cast<u16>(AssetType::Material);
+    m.header.size = sizeof(MaterialHeader);
+    m.templateId = static_cast<u8>(t);
+    m.baseColorTexture = tex;
+    std::strncpy(m.name, name, sizeof(m.name) - 1);
+    Vector<u8> b;
+    putHeader(b, &m, sizeof(m), sizeof(m));
+    return b;
+}
+
+// 2 node (root + con), 4 renderable: 2 mesh A (mat A co texture, mat B khong), 1 mesh B, 1 mesh thieu.
+Vector<u8> makeSceneBlob(AssetId meshA, AssetId meshB, AssetId meshMissing, AssetId matA, AssetId matB) {
+    SceneHeader h;
+    h.header.type = static_cast<u16>(AssetType::Scene);
+    h.bounds = AABB(float3(-10, -1, -10), float3(10, 5, 10));
+    h.nodeCount = 2;
+    h.renderableCount = 4;
+    h.nodesOffset = alignUp(static_cast<u32>(sizeof(SceneHeader)), 16u);
+    h.renderablesOffset = h.nodesOffset + h.nodeCount * static_cast<u32>(sizeof(SceneNode));
+    h.stringsOffset = h.renderablesOffset + h.renderableCount * static_cast<u32>(sizeof(SceneRenderable));
+    const char strings[] = "root\0child";
+    h.stringsSize = sizeof(strings);
+    h.header.size = h.stringsOffset + h.stringsSize;
+    Vector<u8> b;
+    putHeader(b, &h, sizeof(h), h.header.size);
+    SceneNode nodes[2];
+    nodes[0].local = float3x4::identity();
+    nodes[1].local = float3x4::identity();
+    nodes[1].local.r[0].w = 3.0f;
+    nodes[1].parent = 0;
+    nodes[1].nameOffset = 5;
+    std::memcpy(b.data() + h.nodesOffset, nodes, sizeof(nodes));
+    SceneRenderable r[4];
+    r[0].node = 0; r[0].mesh = meshA; r[0].material = matA;
+    r[1].node = 1; r[1].mesh = meshA; r[1].material = matB;
+    r[2].node = 1; r[2].mesh = meshB; r[2].material = matA;
+    r[3].node = 0; r[3].mesh = meshMissing; r[3].material = matA;
+    for (SceneRenderable& x : r) {
+        x.worldBounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
+    }
+    std::memcpy(b.data() + h.renderablesOffset, r, sizeof(r));
+    std::memcpy(b.data() + h.stringsOffset, strings, sizeof(strings));
+    return b;
+}
+
+struct Fixture {
+    Vector<u8> pakBytes;
+    Device* dev = nullptr;
+    TextureHandle depth;
+
+    Fixture() {
+        PakWriter w;
+        w.setSourceClass(SourceClass::Production);
+        const AssetId tex = makeAssetId("textures/t");
+        REQUIRE(w.add("textures/t", AssetType::Texture, makeTextureBlob(8, 8).span()));
+        REQUIRE(w.add("meshes/a", AssetType::Mesh, makeMeshBlob(2).span()));
+        REQUIRE(w.add("meshes/b", AssetType::Mesh, makeMeshBlob(5).span()));
+        REQUIRE(w.add("materials/a", AssetType::Material, makeMaterialBlob("a", MaterialTemplate::Opaque, tex).span()));
+        REQUIRE(w.add("materials/b", AssetType::Material,
+                      makeMaterialBlob("b", MaterialTemplate::AlphaTest, kInvalidAssetId).span()));
+        REQUIRE(w.add("scenes/s", AssetType::Scene,
+                      makeSceneBlob(makeAssetId("meshes/a"), makeAssetId("meshes/b"), makeAssetId("meshes/missing"),
+                                    makeAssetId("materials/a"), makeAssetId("materials/b"))
+                          .span()));
+        REQUIRE(w.build(pakBytes));
+        DeviceDesc dd;
+        dd.backend = Backend::Null;
+        dev = createDevice(dd);
+        REQUIRE(dev);
+        TextureDesc td;
+        td.format = Format::D32_FLOAT;
+        td.width = td.height = 64;
+        td.usage = TextureUsage::DepthStencil | TextureUsage::Transient;
+        depth = dev->createTexture(td);
+    }
+    ~Fixture() {
+        dev->destroyTexture(depth);
+        destroyDevice(dev);
+    }
+    void renderFrame(renderer::SceneRenderer& r) {
+        REQUIRE(dev->beginFrame());
+        renderer::SceneRenderTarget rt;
+        rt.color = dev->swapchainTexture();
+        rt.depth = depth;
+        rt.width = rt.height = 64;
+        rt.preRotation = float4x4::identity();
+        renderer::SceneCamera cam;
+        cam.view = float4x4::lookAt(float3(0, 2, 12), float3(0, 0, 0), float3(0, 1, 0));
+        cam.proj = float4x4::perspectiveReverseZInfinite(radians(60.0f), 1.0f, 0.1f);
+        cam.position = float3(0, 2, 12);
+        r.render(rt, cam, r.defaultLighting(), 0.0f);
+        dev->endFrame();
+    }
+    static void checkLoaded(const renderer::SceneRenderStats& s) {
+        CHECK(s.renderables == 3); // 1 renderable thieu mesh bi bo
+        CHECK(s.meshes == 2);
+        CHECK(s.materials == 2);
+        CHECK(s.textures == 1);
+        CHECK(s.loadTotal == 6); // mesh a, b, missing + mat a, b + tex
+        CHECK(s.loadDone == 6);
+        CHECK(s.loadFailed == 1);
+    }
+};
+
+} // namespace
+
+TEST_CASE("renderer: nap scene dong bo va async (null device)") {
+    Fixture f;
+    renderer::SceneRendererConfig cfg;
+    cfg.framesInFlight = 2;
+
+    SUBCASE("dong bo, khong job") {
+        ResourceSystem res;
+        ResourceConfig rc;
+        REQUIRE(res.init(rc));
+        REQUIRE(res.mountPakFromMemory(f.pakBytes.span()) == 0);
+        renderer::SceneRenderer r;
+        REQUIRE(r.init(f.dev, &res, cfg));
+        REQUIRE(r.loadScene(makeAssetId("scenes/s")));
+        CHECK(r.isSceneReady());
+        Fixture::checkLoaded(r.stats());
+        CHECK(r.sceneBounds().max.x == doctest::Approx(10.0f));
+        f.renderFrame(r);
+        CHECK(r.stats().visible == 3);
+        CHECK(r.stats().drawCalls == 3); // (meshA,matA) (meshA,matB) (meshB,matA)
+        CHECK(!r.loadScene(makeAssetId("scenes/khong_co")));
+        CHECK(!r.hasScene());
+        r.shutdown();
+        res.shutdown();
+    }
+    SUBCASE("async, ngan sach 1 byte/frame -> nhieu frame, renderable hien dan") {
+        JobSystem jobs;
+        JobSystem::Config jc;
+        jc.workerCount = 2;
+        REQUIRE(jobs.init(jc));
+        ResourceSystem res;
+        ResourceConfig rc;
+        rc.jobs = &jobs;
+        REQUIRE(res.init(rc));
+        REQUIRE(res.mountPakFromMemory(f.pakBytes.span()) == 0);
+        renderer::SceneRenderer r;
+        cfg.uploadBudgetBytesPerFrame = 1;
+        cfg.maxLoadsInFlight = 2;
+        REQUIRE(r.init(f.dev, &res, cfg));
+        REQUIRE(r.requestScene(makeAssetId("scenes/s")));
+        CHECK(r.hasScene());
+        CHECK(r.sceneBounds().max.x == doctest::Approx(10.0f)); // bounds co ngay
+        u32 frames = 0;
+        for (; frames < 100000 && !r.isSceneReady(); ++frames) {
+            f.renderFrame(r); // render() goi update()
+            CHECK(r.stats().renderables <= 3);
+            if (!r.isSceneReady()) {
+                std::this_thread::yield();
+            }
+        }
+        REQUIRE(r.isSceneReady());
+        Fixture::checkLoaded(r.stats());
+        CHECK(r.stats().loadFrames >= 3); // moi frame 1 muc GPU (2 mesh + 1 texture)
+        CHECK(res.asyncInFlight() == 0);
+        f.renderFrame(r);
+        CHECK(r.stats().drawCalls == 3);
+
+        // nap lai khi dang bay: unloadScene huy yeu cau an toan
+        REQUIRE(r.requestScene(makeAssetId("scenes/s")));
+        r.unloadScene();
+        CHECK(!r.hasScene());
+        res.waitLoads();
+        CHECK(res.asyncInFlight() == 0);
+        // waitScene hoan tat dong bo tren pipeline async
+        REQUIRE(r.requestScene(makeAssetId("scenes/s")));
+        r.waitScene();
+        Fixture::checkLoaded(r.stats());
+        r.shutdown();
+        res.shutdown();
+        jobs.shutdown();
+    }
+}

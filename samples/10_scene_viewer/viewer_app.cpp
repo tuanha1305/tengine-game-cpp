@@ -9,8 +9,14 @@ using namespace te;
 using namespace te::rhi;
 
 bool ViewerApp::initResources() {
+    JobSystem::Config jc; // auto: hardware_concurrency - 2, toi da 6
+    if (!m_jobs.init(jc)) {
+        return false;
+    }
     resource::ResourceConfig rc;
     rc.allowReferenceAssets = true; // sample dev; build ship tat qua TE_ALLOW_REFERENCE_ASSETS=OFF
+    rc.jobs = &m_jobs;
+    TE_LOG_INFO("sample", "job system: %u worker; nap scene %s", m_jobs.workerCount(), m_syncLoad ? "dong bo" : "async");
     return m_res.init(rc);
 }
 
@@ -40,9 +46,16 @@ bool ViewerApp::initScene(const char* sceneName) {
     }
     char path[256];
     std::snprintf(path, sizeof(path), "scenes/%s", sceneName);
-    if (!m_renderer.loadScene(resource::makeAssetId(path))) {
+    m_loadSw.reset();
+    const bool ok = m_syncLoad ? m_renderer.loadScene(resource::makeAssetId(path))
+                               : m_renderer.requestScene(resource::makeAssetId(path));
+    if (!ok) {
         TE_LOG_ERROR("sample", "Khong nap duoc scene '%s'", path);
         return false;
+    }
+    if (m_syncLoad) {
+        TE_LOG_INFO("sample", "nap dong bo: %.0f ms", m_loadSw.elapsedMs());
+        m_readyLogged = true;
     }
     const AABB& b = m_renderer.sceneBounds();
     m_target = b.center();
@@ -66,6 +79,7 @@ void ViewerApp::shutdown() {
         m_dev->destroyTexture(m_depth);
     }
     m_res.shutdown();
+    m_jobs.shutdown();
     m_dev = nullptr;
 }
 
@@ -135,6 +149,12 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
     rt.height = height;
     rt.preRotation = surfaceRotationMatrix(m_dev->surfaceTransform());
     m_renderer.render(rt, cam, m_renderer.defaultLighting(), timeSec);
+    ++m_framesSinceRequest;
+    if (!m_readyLogged && m_renderer.isSceneReady()) {
+        m_readyLogged = true;
+        TE_LOG_INFO("sample", "nap async: san sang sau %u frame, %.0f ms (renderer %.0f ms)", m_framesSinceRequest,
+                    m_loadSw.elapsedMs(), m_renderer.stats().loadMs);
+    }
 }
 
 void ViewerApp::logStats() const {
@@ -142,12 +162,13 @@ void ViewerApp::logStats() const {
     const DeviceStats& d = m_dev->stats();
     TE_LOG_INFO("sample",
                 "visible %u/%u | draw %u | instance %u | tri %llu | lod %u/%u/%u/%u | cull %.2f ms record %.2f ms | "
-                "GPU vb %.1f ib %.1f tex %.1f MB | pipelines %u | dev buf %.1f tex %.1f MB",
+                "GPU vb %.1f ib %.1f tex %.1f MB | pipelines %u | dev buf %.1f tex %.1f MB | load %u/%u%s",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
                 static_cast<double>(s.gpuTextureBytes) / 1e6, s.pipelines, static_cast<double>(d.bufferBytes) / 1e6,
-                static_cast<double>(d.textureBytes) / 1e6);
+                static_cast<double>(d.textureBytes) / 1e6, s.loadDone, s.loadTotal,
+                m_renderer.isSceneReady() ? "" : " (dang nap)");
 }
 
 bool ViewerApp::saveScreenshotPpm(const char* path) {

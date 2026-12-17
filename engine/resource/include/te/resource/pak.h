@@ -27,6 +27,12 @@ public:
     TE_API const char* entryPath(const PakEntry& e) const noexcept;
     // Giai nen entry vao out (resize ve rawSize). false neu hong.
     TE_API bool read(const PakEntry& e, Vector<u8>& out) const;
+    // Vung byte nen cua entry (on dinh khi pak con mo; worker giu con tro nay de giai nen ngoai main thread).
+    Span<const u8> entryBytes(const PakEntry& e) const noexcept {
+        return Span<const u8>(m_bytes.data() + e.offset, e.compressedSize);
+    }
+    // Giai nen tu vung byte da lay bang entryBytes (thread-safe, khong dung trang thai PakFile). debugName de log.
+    TE_API static bool decodeEntry(const PakEntry& e, Span<const u8> src, Vector<u8>& out, const char* debugName);
     const char* path() const noexcept { return m_path; }
 
 private:

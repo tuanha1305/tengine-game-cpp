@@ -96,21 +96,27 @@ const char* PakFile::entryPath(const PakEntry& e) const noexcept {
 }
 
 bool PakFile::read(const PakEntry& e, Vector<u8>& out) const {
+    return decodeEntry(e, entryBytes(e), out, entryPath(e));
+}
+
+bool PakFile::decodeEntry(const PakEntry& e, Span<const u8> src, Vector<u8>& out, const char* debugName) {
     out.resize(e.rawSize);
-    const u8* src = m_bytes.data() + e.offset;
+    if (src.size() != e.compressedSize) {
+        return false;
+    }
     switch (static_cast<PakCompression>(e.compression)) {
     case PakCompression::None:
         if (e.compressedSize != e.rawSize) {
             return false;
         }
         if (e.rawSize) {
-            std::memcpy(out.data(), src, e.rawSize);
+            std::memcpy(out.data(), src.data(), e.rawSize);
         }
         return true;
     case PakCompression::Zstd: {
-        const usize n = ZSTD_decompress(out.data(), e.rawSize, src, e.compressedSize);
+        const usize n = ZSTD_decompress(out.data(), e.rawSize, src.data(), e.compressedSize);
         if (ZSTD_isError(n) || n != e.rawSize) {
-            TE_LOG_ERROR("pak", "'%s': zstd loi '%s' (%s)", m_path, entryPath(e),
+            TE_LOG_ERROR("pak", "'%s': zstd loi '%s'", debugName ? debugName : "?",
                          ZSTD_isError(n) ? ZSTD_getErrorName(n) : "size");
             return false;
         }

@@ -1,26 +1,46 @@
 #pragma once
 // Module resource: AssetRegistry, VFS/pak, loader, source class (docs/02 §4.5).
-// Phase 1 lat 1: mount nhieu pak, tra cuu AssetId, nap blob dong bo. Async/job + budget/LRU: lat sau.
+// Phase 1: mount nhieu pak, tra cuu AssetId, nap blob dong bo (loadBlob) hoac async theo job
+// (requestLoad -> worker giai nen zstd -> takeBlob tren main thread). Refcount/budget/LRU, mmap: lat sau.
 #include <te/core/containers/hash_map.h>
 #include <te/core/containers/vector.h>
+#include <te/core/jobs/job_system.h>
 #include <te/core/types.h>
 #include <te/resource/asset_format.h>
 #include <te/resource/pak.h>
+
+#include <atomic>
 
 namespace te::resource {
 
 struct ResourceConfig {
     // Cho phep mount pak Reference (docs/06 §0). Mac dinh: chi build debug/dev. Build Release: luon false.
     bool allowReferenceAssets = true;
+    // Job system cho requestLoad (giai nen tren worker). nullptr -> requestLoad hoan tat ngay tren thread goi.
+    JobSystem* jobs = nullptr;
+    // So yeu cau async dang song toi da (slot co dinh, khong cap phat khi chay). Vuot -> LoadRequestResult::Busy.
+    u32 maxAsyncLoads = 256;
 };
 
 struct ResourceStats {
     u64 updates = 0;
     u32 paksMounted = 0;
     u32 assetsRegistered = 0;
-    u64 bytesLoaded = 0; // raw (sau giai nen)
-    u32 loads = 0;
+    u64 bytesLoaded = 0; // raw (sau giai nen), ca dong bo lan async
+    u32 loads = 0;       // loadBlob dong bo
+    u32 asyncRequests = 0;
+    u32 asyncInFlight = 0; // slot dang chiem (dang giai nen hoac cho takeBlob)
+    u32 asyncFailed = 0;
 };
+
+// Yeu cau nap async. Handle 0 = khong hop le.
+struct LoadHandle {
+    u32 value = 0;
+    bool isValid() const noexcept { return value != 0; }
+    bool operator==(const LoadHandle&) const noexcept = default;
+};
+enum class LoadState : u8 { Invalid = 0, Loading, Done, Failed };
+enum class LoadRequestResult : u8 { Ok = 0, NotFound, WrongType, Busy };
 
 struct AssetInfo {
     AssetId id = kInvalidAssetId;
@@ -55,6 +75,20 @@ public:
     bool loadBlob(const char* logicalPath, Vector<u8>& out, AssetType expected = AssetType::Unknown) {
         return loadBlob(makeAssetId(logicalPath), out, expected);
     }
+
+    // --- Nap async ---
+    // Dua yeu cau vao job system (giai nen tren worker). Ok -> out hop le; NotFound/WrongType -> that bai ngay
+    // (khong chiem slot); Busy -> het slot, goi lai frame sau. Khong co JobSystem: giai nen ngay, state = Done/Failed.
+    TE_API LoadRequestResult requestLoad(AssetId id, LoadHandle& out, AssetType expected = AssetType::Unknown);
+    TE_API LoadState loadState(LoadHandle h) const noexcept;
+    // Done -> chuyen blob sang out, tra slot, true. Failed -> tra slot, false. Loading -> false, slot giu nguyen.
+    TE_API bool takeBlob(LoadHandle h, Vector<u8>& out);
+    // Bo yeu cau (ket qua bi huy). Dang giai nen thi slot tu tra lai khi job xong.
+    TE_API void releaseLoad(LoadHandle h);
+    // Cho moi job giai nen dang chay xong (thread goi cung chay job). Khong thay doi trang thai slot.
+    TE_API void waitLoads();
+    u32 asyncInFlight() const noexcept { return m_stats.asyncInFlight; }
+    JobSystem* jobs() const noexcept { return m_config.jobs; }
     // Duyet registry: f(const AssetInfo&)
     template <typename F>
     void forEachAsset(F&& f) const {
@@ -70,13 +104,33 @@ private:
         u32 pak;
         u32 entry;
     };
+    struct LoadSlot {
+        std::atomic<u32> state{0}; // LoadState; worker ghi Done/Failed (release), main doc (acquire)
+        u32 gen = 1;
+        AssetId id = kInvalidAssetId;
+        PakEntry entry{};
+        Span<const u8> src;       // byte nen trong PakFile (on dinh khi pak con mount)
+        const char* debugName = "";
+        bool used = false;
+        bool released = false;    // caller da bo; tra slot khi job xong
+        Vector<u8> blob;
+    };
+    static void loadJob(void* data, u32 index);
     void registerPak(u32 pakIndex);
     void fill(const Entry& e, AssetInfo& out) const noexcept;
+    LoadSlot* slotOf(LoadHandle h) const noexcept;
+    void freeSlot(u32 index);
+    void reclaimReleased();
 
     ResourceConfig m_config;
     ResourceStats m_stats;
     Vector<PakFile> m_paks;
     HashMap<AssetId, Entry> m_registry;
+    LoadSlot* m_slots = nullptr;
+    u32 m_slotCount = 0;
+    Vector<u32> m_freeSlots;
+    Vector<u32> m_releasedSlots;
+    JobCounter m_loadCounter;
     bool m_initialized = false;
 };
 

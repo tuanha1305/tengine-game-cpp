@@ -1,5 +1,5 @@
 // Sample 10 (host desktop): xem scene da cook. te_cooker --input <glb> --output cooked --source-class reference
-// roi: sample_10_scene_viewer --pak cooked/008_SZ.pak --scene 008_SZ
+// roi: sample_10_scene_viewer --pak cooked/008_SZ.pak --scene 008_SZ [--sync] [--walk] [--frames N] [--screenshot x.ppm]
 // Phim: chuot trai keo = xoay, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo.
 #include "sample_util.h"
 #include "viewer_app.h"
@@ -22,6 +22,7 @@ int main(int argc, char** argv) {
     const char* sceneName = "008_SZ";
     bool vsync = true;
     bool startWalk = false;
+    bool syncLoad = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
             screenshotPath = argv[++i];
@@ -33,6 +34,8 @@ int main(int argc, char** argv) {
             maxFrames = static_cast<u64>(std::strtoull(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--no-vsync") == 0) {
             vsync = false;
+        } else if (std::strcmp(argv[i], "--sync") == 0) {
+            syncLoad = true;
         } else if (std::strcmp(argv[i], "--walk") == 0) {
             startWalk = true;
         } else {
@@ -48,6 +51,7 @@ int main(int argc, char** argv) {
     Device* dev = host.dev;
 
     ViewerApp app;
+    app.setSyncLoad(syncLoad);
     if (!app.init(dev, pakPath, sceneName)) {
         host.shutdown();
         return 1;

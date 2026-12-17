@@ -52,7 +52,7 @@ iOS (trên macOS): `cmake --preset ios-arm64`.
 # glTF/GLB -> pak (texture ASTC 6x6 + mip, mesh quantize + LOD, material theo tên, zstd). Asset tham chiếu: --source-class reference
 build/windows-gcc-debug/tools/cooker/te_cooker --input <file.glb|thu muc> --output cooked --source-class reference \
     [--overrides tools/cooker/overrides/<ten>.txt]   # terrain splat / nước / bỏ node, khi GLB thiếu material
-build/windows-gcc-debug/samples/10_scene_viewer/sample_10_scene_viewer --pak cooked/<ten>.pak --scene <ten>
+build/windows-gcc-debug/samples/10_scene_viewer/sample_10_scene_viewer --pak cooked/<ten>.pak --scene <ten>   # --walk, --sync (nạp đồng bộ), --frames N, --screenshot x.ppm
 ```
 
 Định dạng asset runtime: `engine/resource/include/te/resource/asset_format.h`; pipeline cooker: [tools/cooker](tools/cooker/README.md).

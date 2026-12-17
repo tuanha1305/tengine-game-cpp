@@ -3,6 +3,9 @@
 #include <te/core/assert.h>
 #include <te/core/log.h>
 
+#include <new>
+#include <utility>
+
 namespace te::resource {
 
 ResourceSystem::~ResourceSystem() {
@@ -18,8 +21,21 @@ bool ResourceSystem::init(const ResourceConfig& cfg) {
     // Build ship (TE_ALLOW_REFERENCE_ASSETS=OFF): khong bao gio nap asset tham chieu (docs/06 §0), bat ke config.
     m_config.allowReferenceAssets = false;
 #endif
+    if (m_config.maxAsyncLoads == 0 || m_config.maxAsyncLoads > 0xFFFFu) {
+        m_config.maxAsyncLoads = m_config.maxAsyncLoads == 0 ? 1u : 0xFFFFu;
+    }
+    m_slotCount = m_config.maxAsyncLoads;
+    m_slots = static_cast<LoadSlot*>(
+        systemAllocator().alloc(sizeof(LoadSlot) * m_slotCount, alignof(LoadSlot), MemTag::Resource));
+    m_freeSlots.reserve(m_slotCount);
+    for (u32 i = 0; i < m_slotCount; ++i) {
+        new (m_slots + i) LoadSlot();
+        m_slots[i].blob = Vector<u8>(systemAllocator(), MemTag::Resource);
+        m_freeSlots.pushBack(m_slotCount - 1 - i); // cap phat tu slot 0
+    }
     m_initialized = true;
-    TE_LOG_DEBUG("resource", "init (reference assets: %s)", m_config.allowReferenceAssets ? "cho phep" : "chan");
+    TE_LOG_DEBUG("resource", "init (reference assets: %s, async: %s, %u slot)",
+                 m_config.allowReferenceAssets ? "cho phep" : "chan", m_config.jobs ? "job" : "dong bo", m_slotCount);
     return true;
 }
 
@@ -27,6 +43,16 @@ void ResourceSystem::shutdown() {
     if (!m_initialized) {
         return;
     }
+    waitLoads(); // job dang giai nen giu con tro vao pak -> phai xong truoc khi dong pak
+    for (u32 i = 0; i < m_slotCount; ++i) {
+        m_slots[i].~LoadSlot();
+    }
+    systemAllocator().free(m_slots, sizeof(LoadSlot) * m_slotCount, MemTag::Resource);
+    m_slots = nullptr;
+    m_slotCount = 0;
+    m_freeSlots.clear();
+    m_releasedSlots.clear();
+    m_stats.asyncInFlight = 0;
     m_registry.clear();
     m_paks.clear();
     m_initialized = false;
@@ -38,6 +64,7 @@ void ResourceSystem::shutdown() {
 void ResourceSystem::update(f32 dt) {
     TE_UNUSED(dt);
     ++m_stats.updates;
+    reclaimReleased();
 }
 
 i32 ResourceSystem::mountPak(const char* path) {
@@ -113,6 +140,149 @@ bool ResourceSystem::loadBlob(AssetId id, Vector<u8>& out, AssetType expected) {
     ++m_stats.loads;
     m_stats.bytesLoaded += pe.rawSize;
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Async
+// ---------------------------------------------------------------------------
+void ResourceSystem::loadJob(void* data, u32 index) {
+    TE_UNUSED(index);
+    LoadSlot* s = static_cast<LoadSlot*>(data);
+    const bool ok = PakFile::decodeEntry(s->entry, s->src, s->blob, s->debugName);
+    s->state.store(static_cast<u32>(ok ? LoadState::Done : LoadState::Failed), std::memory_order_release);
+}
+
+ResourceSystem::LoadSlot* ResourceSystem::slotOf(LoadHandle h) const noexcept {
+    if (!h.isValid()) {
+        return nullptr;
+    }
+    const u32 index = (h.value & 0xFFFFu) - 1u;
+    const u32 gen = h.value >> 16;
+    if (index >= m_slotCount) {
+        return nullptr;
+    }
+    LoadSlot* s = m_slots + index;
+    return (s->used && !s->released && s->gen == gen) ? s : nullptr;
+}
+
+void ResourceSystem::freeSlot(u32 index) {
+    LoadSlot& s = m_slots[index];
+    TE_ASSERT(s.used);
+    s.used = false;
+    s.released = false;
+    s.gen = (s.gen + 1u) & 0xFFFFu;
+    if (s.gen == 0) {
+        s.gen = 1;
+    }
+    s.blob = Vector<u8>(systemAllocator(), MemTag::Resource); // tra bo nho (khong giu capacity)
+    s.src = Span<const u8>();
+    s.id = kInvalidAssetId;
+    s.state.store(0, std::memory_order_relaxed);
+    m_freeSlots.pushBack(index);
+    --m_stats.asyncInFlight;
+}
+
+void ResourceSystem::reclaimReleased() {
+    for (usize i = 0; i < m_releasedSlots.size();) {
+        const u32 idx = m_releasedSlots[i];
+        if (m_slots[idx].state.load(std::memory_order_acquire) != static_cast<u32>(LoadState::Loading)) {
+            freeSlot(idx);
+            m_releasedSlots[i] = m_releasedSlots[m_releasedSlots.size() - 1];
+            m_releasedSlots.popBack();
+        } else {
+            ++i;
+        }
+    }
+}
+
+LoadRequestResult ResourceSystem::requestLoad(AssetId id, LoadHandle& out, AssetType expected) {
+    TE_ASSERT(m_initialized);
+    out = LoadHandle{};
+    const Entry* e = m_registry.find(id);
+    if (!e) {
+        TE_LOG_WARN("resource", "Khong co asset %016llx", static_cast<unsigned long long>(id));
+        return LoadRequestResult::NotFound;
+    }
+    const PakFile& pak = m_paks[e->pak];
+    const PakEntry& pe = pak.entries()[e->entry];
+    if (expected != AssetType::Unknown && pe.type != static_cast<u16>(expected)) {
+        TE_LOG_WARN("resource", "'%s': loai %s, can %s", pak.entryPath(pe),
+                    assetTypeName(static_cast<AssetType>(pe.type)), assetTypeName(expected));
+        return LoadRequestResult::WrongType;
+    }
+    if (m_freeSlots.empty()) {
+        reclaimReleased();
+        if (m_freeSlots.empty()) {
+            return LoadRequestResult::Busy;
+        }
+    }
+    const u32 idx = m_freeSlots[m_freeSlots.size() - 1];
+    m_freeSlots.popBack();
+    LoadSlot& s = m_slots[idx];
+    s.used = true;
+    s.released = false;
+    s.id = id;
+    s.entry = pe;
+    s.src = pak.entryBytes(pe);
+    s.debugName = pak.entryPath(pe);
+    s.state.store(static_cast<u32>(LoadState::Loading), std::memory_order_release);
+    ++m_stats.asyncRequests;
+    ++m_stats.asyncInFlight;
+    out.value = (s.gen << 16) | (idx + 1u);
+    if (m_config.jobs) {
+        m_config.jobs->run(&loadJob, &s, &m_loadCounter);
+    } else {
+        loadJob(&s, 0);
+    }
+    return LoadRequestResult::Ok;
+}
+
+LoadState ResourceSystem::loadState(LoadHandle h) const noexcept {
+    const LoadSlot* s = slotOf(h);
+    return s ? static_cast<LoadState>(s->state.load(std::memory_order_acquire)) : LoadState::Invalid;
+}
+
+bool ResourceSystem::takeBlob(LoadHandle h, Vector<u8>& out) {
+    LoadSlot* s = slotOf(h);
+    if (!s) {
+        return false;
+    }
+    const LoadState st = static_cast<LoadState>(s->state.load(std::memory_order_acquire));
+    if (st == LoadState::Loading) {
+        return false;
+    }
+    const u32 idx = static_cast<u32>(s - m_slots);
+    if (st == LoadState::Failed) {
+        ++m_stats.asyncFailed;
+        freeSlot(idx);
+        return false;
+    }
+    out = std::move(s->blob);
+    s->blob = Vector<u8>(systemAllocator(), MemTag::Resource);
+    m_stats.bytesLoaded += s->entry.rawSize;
+    freeSlot(idx);
+    return true;
+}
+
+void ResourceSystem::releaseLoad(LoadHandle h) {
+    LoadSlot* s = slotOf(h);
+    if (!s) {
+        return;
+    }
+    const u32 idx = static_cast<u32>(s - m_slots);
+    if (s->state.load(std::memory_order_acquire) == static_cast<u32>(LoadState::Loading)) {
+        s->released = true; // worker con ghi vao blob: giu slot, tra sau
+        m_releasedSlots.pushBack(idx);
+        return;
+    }
+    freeSlot(idx);
+}
+
+void ResourceSystem::waitLoads() {
+    if (m_config.jobs) {
+        m_config.jobs->wait(m_loadCounter);
+    }
+    reclaimReleased();
 }
 
 } // namespace te::resource

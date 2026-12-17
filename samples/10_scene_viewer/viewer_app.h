@@ -15,6 +15,8 @@ struct ViewerInput {
 
 class ViewerApp {
 public:
+    // Goi truoc init: true = nap dong bo (loadScene, do thoi gian); false (mac dinh) = async, renderable hien dan.
+    void setSyncLoad(bool sync) { m_syncLoad = sync; }
     bool init(te::rhi::Device* dev, const char* pakPath, const char* sceneName);
     // Android: pak doc tu APK assets (PakFile copy bytes, buffer co the huy sau khi goi).
     bool initFromMemory(te::rhi::Device* dev, te::Span<const te::u8> pakBytes, const char* sceneName);
@@ -31,8 +33,13 @@ private:
     bool initScene(const char* sceneName);
 
     te::rhi::Device* m_dev = nullptr;
+    te::JobSystem m_jobs; // worker giai nen pak + ASTC cho loader async
     te::resource::ResourceSystem m_res;
     te::renderer::SceneRenderer m_renderer;
+    bool m_syncLoad = false;
+    bool m_readyLogged = false;
+    te::u32 m_framesSinceRequest = 0;
+    te::Stopwatch m_loadSw;
     te::rhi::TextureHandle m_depth;
     te::u32 m_depthW = 0, m_depthH = 0;
     // camera orbit

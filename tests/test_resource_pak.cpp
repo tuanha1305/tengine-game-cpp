@@ -5,7 +5,9 @@
 #include <te/resource/vertex_packing.h>
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <thread>
 
 using namespace te;
 using namespace te::resource;
@@ -128,5 +130,112 @@ TEST_CASE("resource: vertex packing roundtrip") {
                 CHECK(std::acos(c > 1.0f ? 1.0f : c) < maxErrRad);
             }
         }
+    }
+}
+
+TEST_CASE("resource: nap async qua job (requestLoad/takeBlob)") {
+    PakWriter w;
+    w.setSourceClass(SourceClass::Production);
+    const u32 kCount = 40;
+    Vector<Vector<u8>> blobs;
+    for (u32 i = 0; i < kCount; ++i) {
+        Vector<u8> b;
+        b.resize(3000 + i * 517);
+        for (usize k = 0; k < b.size(); ++k) {
+            b[k] = static_cast<u8>((k * (i + 1) / 5) & 0xFF);
+        }
+        char name[32];
+        std::snprintf(name, sizeof(name), "blob/%u", i);
+        REQUIRE(w.add(name, AssetType::Unknown, b.span()));
+        blobs.pushBack(std::move(b));
+    }
+    const Vector<u8> mat = makeMaterialBlob("m", MaterialTemplate::Opaque);
+    REQUIRE(w.add("materials/m", AssetType::Material, mat.span()));
+    Vector<u8> bytes;
+    REQUIRE(w.build(bytes));
+
+    SUBCASE("co JobSystem: worker giai nen, main thread lay blob") {
+        JobSystem jobs;
+        JobSystem::Config jc;
+        jc.workerCount = 2;
+        REQUIRE(jobs.init(jc));
+        ResourceSystem rs;
+        ResourceConfig cfg;
+        cfg.allowReferenceAssets = true;
+        cfg.jobs = &jobs;
+        cfg.maxAsyncLoads = 16; // < kCount de thu Busy
+        REQUIRE(rs.init(cfg));
+        REQUIRE(rs.mountPakFromMemory(bytes.span()) == 0);
+
+        LoadHandle h;
+        CHECK(rs.requestLoad(makeAssetId("khong/co"), h) == LoadRequestResult::NotFound);
+        CHECK(!h.isValid());
+        CHECK(rs.requestLoad(makeAssetId("materials/m"), h, AssetType::Texture) == LoadRequestResult::WrongType);
+        CHECK(rs.loadState(h) == LoadState::Invalid);
+
+        Vector<LoadHandle> handles;
+        handles.resize(kCount);
+        u32 next = 0, got = 0, busy = 0;
+        Vector<u8> out;
+        for (u32 iter = 0; iter < 200000 && got < kCount; ++iter) {
+            // day them yeu cau khi con slot
+            while (next < kCount) {
+                char name[32];
+                std::snprintf(name, sizeof(name), "blob/%u", next);
+                const LoadRequestResult r = rs.requestLoad(makeAssetId(name), handles[next]);
+                if (r == LoadRequestResult::Busy) {
+                    ++busy;
+                    break;
+                }
+                REQUIRE(r == LoadRequestResult::Ok);
+                ++next;
+            }
+            for (u32 i = 0; i < next; ++i) {
+                if (!handles[i].isValid()) {
+                    continue;
+                }
+                const LoadState st = rs.loadState(handles[i]);
+                if (st == LoadState::Loading) {
+                    continue;
+                }
+                REQUIRE(st == LoadState::Done);
+                REQUIRE(rs.takeBlob(handles[i], out));
+                CHECK(out.size() == blobs[i].size());
+                CHECK(std::memcmp(out.data(), blobs[i].data(), out.size()) == 0);
+                CHECK(rs.loadState(handles[i]) == LoadState::Invalid); // slot da tra
+                handles[i] = LoadHandle{};
+                ++got;
+            }
+            std::this_thread::yield();
+        }
+        CHECK(got == kCount);
+        CHECK(busy > 0);
+        CHECK(rs.asyncInFlight() == 0);
+        CHECK(rs.stats().asyncRequests == kCount);
+
+        // releaseLoad khi dang bay: slot tra lai sau khi job xong
+        REQUIRE(rs.requestLoad(makeAssetId("blob/3"), h) == LoadRequestResult::Ok);
+        rs.releaseLoad(h);
+        CHECK(rs.loadState(h) == LoadState::Invalid);
+        rs.waitLoads();
+        CHECK(rs.asyncInFlight() == 0);
+        rs.shutdown();
+        jobs.shutdown();
+    }
+    SUBCASE("khong JobSystem: hoan tat ngay tren thread goi") {
+        ResourceSystem rs;
+        ResourceConfig cfg;
+        cfg.allowReferenceAssets = true;
+        REQUIRE(rs.init(cfg));
+        REQUIRE(rs.mountPakFromMemory(bytes.span()) == 0);
+        LoadHandle h;
+        REQUIRE(rs.requestLoad(makeAssetId("blob/7"), h) == LoadRequestResult::Ok);
+        CHECK(rs.loadState(h) == LoadState::Done);
+        Vector<u8> out;
+        REQUIRE(rs.takeBlob(h, out));
+        CHECK(out.size() == blobs[7].size());
+        CHECK(std::memcmp(out.data(), blobs[7].data(), out.size()) == 0);
+        CHECK(!rs.takeBlob(h, out)); // handle cu
+        rs.shutdown();
     }
 }
