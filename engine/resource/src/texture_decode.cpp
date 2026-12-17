@@ -4,8 +4,6 @@
 
 #if defined(TE_ASTC_DECODE)
 #include <astcenc.h>
-
-#include <mutex>
 #endif
 
 namespace te::resource {
@@ -13,21 +11,31 @@ namespace te::resource {
 #if defined(TE_ASTC_DECODE)
 namespace {
 
-// Cache context giai nen theo (block, srgb): alloc context ton bang tinh toan; 1 texture ~10 mip dung chung.
+// Cache context giai nen theo (block, srgb) cho MOI THREAD (thread_local): astcenc context khong dung dong thoi
+// tren nhieu anh, nen moi worker giu bo rieng -> giai nen song song, khong khoa. Alloc context ton bang tinh toan
+// (vai ms) nhung chi 1 lan/thread/bien the; thread ket thuc thi tu free.
 struct DecodeCtx {
     u32 bw = 0, bh = 0;
     bool srgb = false;
     astcenc_context* ctx = nullptr;
 };
 constexpr u32 kMaxCtx = 8;
-DecodeCtx g_ctx[kMaxCtx];
-u32 g_ctxCount = 0;
-std::mutex g_mutex; // astcenc context khong dung dong thoi tren 1 anh -> giai nen tuan tu (desktop dev, du nhanh)
+struct ThreadCtxCache {
+    DecodeCtx slots[kMaxCtx];
+    u32 count = 0;
+    ~ThreadCtxCache() {
+        for (u32 i = 0; i < count; ++i) {
+            astcenc_context_free(slots[i].ctx);
+        }
+    }
+};
+thread_local ThreadCtxCache t_cache;
 
 astcenc_context* getContext(u32 bw, u32 bh, bool srgb) {
-    for (u32 i = 0; i < g_ctxCount; ++i) {
-        if (g_ctx[i].bw == bw && g_ctx[i].bh == bh && g_ctx[i].srgb == srgb) {
-            return g_ctx[i].ctx;
+    ThreadCtxCache& c = t_cache;
+    for (u32 i = 0; i < c.count; ++i) {
+        if (c.slots[i].bw == bw && c.slots[i].bh == bh && c.slots[i].srgb == srgb) {
+            return c.slots[i].ctx;
         }
     }
     astcenc_config cfg{};
@@ -43,12 +51,12 @@ astcenc_context* getContext(u32 bw, u32 bh, bool srgb) {
         TE_LOG_ERROR("resource", "astcenc context %ux%u: %s", bw, bh, astcenc_get_error_string(err));
         return nullptr;
     }
-    if (g_ctxCount < kMaxCtx) {
-        g_ctx[g_ctxCount++] = {bw, bh, srgb, ctx};
+    if (c.count < kMaxCtx) {
+        c.slots[c.count++] = {bw, bh, srgb, ctx};
     } else {
         // Qua nhieu bien the (khong xay ra voi 3 block x 2 profile): thay slot cuoi.
-        astcenc_context_free(g_ctx[kMaxCtx - 1].ctx);
-        g_ctx[kMaxCtx - 1] = {bw, bh, srgb, ctx};
+        astcenc_context_free(c.slots[kMaxCtx - 1].ctx);
+        c.slots[kMaxCtx - 1] = {bw, bh, srgb, ctx};
     }
     return ctx;
 }
@@ -66,7 +74,6 @@ bool decodeAstcMip(u32 bw, u32 bh, bool srgb, const u8* data, usize size, u32 wi
         TE_LOG_WARN("resource", "ASTC %ux%u mip %ux%u: thieu du lieu (%zu < %zu)", bw, bh, width, height, size, need);
         return false;
     }
-    std::lock_guard<std::mutex> lock(g_mutex);
     astcenc_context* ctx = getContext(bw, bh, srgb);
     if (!ctx) {
         return false;

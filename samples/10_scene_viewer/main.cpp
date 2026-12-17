@@ -1,7 +1,7 @@
 // Sample 10 (host desktop): xem scene da cook. te_cooker --input <glb> --output cooked --source-class reference
 // roi: sample_10_scene_viewer --pak cooked/008_SZ.pak --scene 008_SZ [--sync] [--walk] [--frames N] [--screenshot x.ppm]
 //      [--pak them.pak ...] [--scene2 <ten>] (frame 60 them zone, frame 120 go zone dau) [--budget-mb N] (cache GPU) [--hlod-scale S | --no-hlod]
-//      [--pak-mode mapped|stream|memory] (cach mo pak; mac dinh mmap)
+//      [--pak-mode mapped|stream|memory] (cach mo pak; mac dinh mmap) [--no-priority] [--near-dist N] (uu tien nap theo khoang cach)
 // Phim: chuot trai keo = xoay, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo.
 #include "sample_util.h"
 #include "viewer_app.h"
@@ -26,6 +26,8 @@ int main(int argc, char** argv) {
     u32 budgetMb = 0;
     f32 hlodScale = 1.0f;
     resource::PakOpenMode pakMode = resource::PakOpenMode::Auto;
+    bool loadPriority = true;
+    f32 nearDist = 40.0f;
     const char* sceneName = "008_SZ";
     bool vsync = true;
     bool startWalk = false;
@@ -41,6 +43,10 @@ int main(int argc, char** argv) {
             hlodScale = static_cast<f32>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--no-hlod") == 0) {
             hlodScale = 0.0f;
+        } else if (std::strcmp(argv[i], "--no-priority") == 0) {
+            loadPriority = false;
+        } else if (std::strcmp(argv[i], "--near-dist") == 0 && i + 1 < argc) {
+            nearDist = static_cast<f32>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--pak-mode") == 0 && i + 1 < argc) {
             const char* m = argv[++i];
             pakMode = std::strcmp(m, "stream") == 0   ? resource::PakOpenMode::Stream
@@ -77,6 +83,7 @@ int main(int argc, char** argv) {
     app.setStreamScene(scene2);
     app.setHlodScale(hlodScale);
     app.setPakMode(pakMode);
+    app.setLoadPriority(loadPriority, nearDist);
     if (!app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName)) {
         host.shutdown();
         return 1;

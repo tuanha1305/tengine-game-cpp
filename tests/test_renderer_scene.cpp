@@ -159,6 +159,34 @@ Vector<u8> makeCellSceneBlob(AssetId meshA, AssetId meshB, AssetId matA) {
     return b;
 }
 
+// 2 record cung material B (khong texture): mesh A tai goc, mesh B tai x=50 (de thu uu tien nap theo khoang cach).
+Vector<u8> makePrioSceneBlob(AssetId meshA, AssetId meshB, AssetId matB) {
+    SceneHeader h;
+    h.header.type = static_cast<u16>(AssetType::Scene);
+    h.bounds = AABB(float3(-10, -1, -10), float3(60, 5, 10));
+    h.nodeCount = 1;
+    h.renderableCount = 2;
+    h.nodesOffset = alignUp(static_cast<u32>(sizeof(SceneHeader)), 16u);
+    h.renderablesOffset = h.nodesOffset + h.nodeCount * static_cast<u32>(sizeof(SceneNode));
+    h.stringsOffset = h.renderablesOffset + h.renderableCount * static_cast<u32>(sizeof(SceneRenderable));
+    const char strings[] = "root";
+    h.stringsSize = sizeof(strings);
+    h.header.size = h.stringsOffset + h.stringsSize;
+    Vector<u8> b;
+    putHeader(b, &h, sizeof(h), h.header.size);
+    SceneNode node;
+    node.local = float3x4::identity();
+    std::memcpy(b.data() + h.nodesOffset, &node, sizeof(node));
+    SceneRenderable r[2];
+    r[0].node = 0; r[0].mesh = meshA; r[0].material = matB;
+    r[0].worldBounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
+    r[1].node = 0; r[1].mesh = meshB; r[1].material = matB;
+    r[1].worldBounds = AABB(float3(49, -1, -1), float3(51, 1, 1));
+    std::memcpy(b.data() + h.renderablesOffset, r, sizeof(r));
+    std::memcpy(b.data() + h.stringsOffset, strings, sizeof(strings));
+    return b;
+}
+
 struct Fixture {
     Vector<u8> pakBytes;
     Device* dev = nullptr;
@@ -180,6 +208,9 @@ struct Fixture {
                           .span()));
         REQUIRE(w.add("scenes/cells", AssetType::Scene,
                       makeCellSceneBlob(makeAssetId("meshes/a"), makeAssetId("meshes/b"), makeAssetId("materials/a"))
+                          .span()));
+        REQUIRE(w.add("scenes/prio", AssetType::Scene,
+                      makePrioSceneBlob(makeAssetId("meshes/a"), makeAssetId("meshes/b"), makeAssetId("materials/b"))
                           .span()));
         REQUIRE(w.build(pakBytes));
         DeviceDesc dd;
@@ -437,6 +468,51 @@ TEST_CASE("renderer: cell/HLOD - xa ve proxy, gan nap chi tiet, ra xa tha (null 
         CHECK(r.stats().cells == 0);
         CHECK(r.stats().hlodVisible == 0);
         CHECK(r.stats().visible == 1);
+        r.shutdown();
+    }
+    res.shutdown();
+}
+
+TEST_CASE("renderer: uu tien nap theo khoang cach camera (null device)") {
+    Fixture f;
+    ResourceSystem res;
+    ResourceConfig rc;
+    REQUIRE(res.init(rc));
+    REQUIRE(res.mountPakFromMemory(f.pakBytes.span()) == 0);
+    renderer::SceneRenderer r;
+    renderer::SceneRendererConfig cfg;
+    cfg.framesInFlight = 2;
+    cfg.uploadBudgetBytesPerFrame = 1; // 1 muc GPU / frame -> thu tu tao lo ra
+    cfg.loadNearDistance = 20.0f;
+    // camera gan record 1 (mesh B tai x=50), nhin ve no; record 0 (mesh A, goc) xa va ngoai frustum
+    const float3 eye(50, 2, 8), at(50, 0, 0);
+    SUBCASE("uu tien bat: mesh gan tao truoc, vat gan san sang som") {
+        REQUIRE(r.init(f.dev, &res, cfg));
+        REQUIRE(r.requestScene(makeAssetId("scenes/prio")));
+        f.renderFrameAt(r, eye, at); // frame 1: requestLoad (khong job -> xong ngay), blob lay o frame sau
+        f.renderFrameAt(r, eye, at); // frame 2: tao 1 mesh theo uu tien -> mesh B
+        CHECK(r.stats().meshes == 1);
+        CHECK(r.stats().renderables == 1);
+        CHECK(r.stats().visible == 1); // record gan da hien
+        CHECK(r.stats().loadNearReady);
+        f.renderFrameAt(r, eye, at);
+        CHECK(r.stats().meshes == 2);
+        CHECK(r.stats().renderables == 2);
+        r.shutdown();
+    }
+    SUBCASE("FIFO: mesh A (yeu cau truoc) tao truoc, vat gan cho") {
+        cfg.loadPriorityByDistance = false;
+        REQUIRE(r.init(f.dev, &res, cfg));
+        REQUIRE(r.requestScene(makeAssetId("scenes/prio")));
+        f.renderFrameAt(r, eye, at);
+        f.renderFrameAt(r, eye, at);
+        CHECK(r.stats().meshes == 1);
+        CHECK(r.stats().renderables == 1);
+        CHECK(r.stats().visible == 0); // record 0 o goc, ngoai man hinh
+        CHECK(!r.stats().loadNearReady);
+        f.renderFrameAt(r, eye, at);
+        CHECK(r.stats().renderables == 2);
+        CHECK(r.stats().loadNearReady);
         r.shutdown();
     }
     res.shutdown();

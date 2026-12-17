@@ -370,6 +370,28 @@ struct SceneRenderer::TextureDecode {
     u32 total = 0;
     u32 bw = 0, bh = 0;
     bool srgb = false;
+    bool started = false; // da dua vao job (pumpDecodes sap xep theo uu tien truoc khi chay)
+    JobSystem* jobs = nullptr; // co -> mip lon chia theo hang block cho nhieu worker (giam do tre 1 texture)
+
+    // 1 dai hang block cua 1 mip (anh ASTC con hop le: cac hang block lien tiep)
+    struct Slab {
+        TextureDecode* d;
+        const u8* data;
+        usize size;
+        u32 w, h;
+        u8* out;
+    };
+    static constexpr u32 kMaxSlabs = 8;
+    Slab slabs[kMaxSlabs];
+    std::atomic<u32> slabFail{0};
+    JobCounter slabCounter;
+
+    static void slabJob(void* data, u32) {
+        Slab* s = static_cast<Slab*>(data);
+        if (!resource::decodeAstcMip(s->d->bw, s->d->bh, s->d->srgb, s->data, s->size, s->w, s->h, s->out)) {
+            s->d->slabFail.store(1, std::memory_order_release);
+        }
+    }
 
     static void job(void* data, u32 index) {
         TE_UNUSED(index);
@@ -380,8 +402,33 @@ struct SceneRenderer::TextureDecode {
             const u32 w = tv.header->width >> m ? tv.header->width >> m : 1u;
             const u32 h = tv.header->height >> m ? tv.header->height >> m : 1u;
             const Span<const u8> mip = tv.mip(m);
-            ok = resource::decodeAstcMip(d->bw, d->bh, d->srgb, mip.data(), mip.size(), w, h,
-                                         d->rgba.data() + d->mipOffset[m]);
+            u8* out = d->rgba.data() + d->mipOffset[m];
+            const u32 blockRows = (h + d->bh - 1) / d->bh;
+            u32 k = d->jobs ? d->jobs->workerCount() + 1u : 1u;
+            if (k > kMaxSlabs) k = kMaxSlabs;
+            if (k < 2 || h < 512 || blockRows < k * 8) {
+                ok = resource::decodeAstcMip(d->bw, d->bh, d->srgb, mip.data(), mip.size(), w, h, out);
+                continue;
+            }
+            const u32 blocksPerRow = (w + d->bw - 1) / d->bw;
+            const u32 rowsPer = (blockRows + k - 1) / k;
+            u32 n = 0;
+            for (u32 r0 = 0; r0 < blockRows && n < k; r0 += rowsPer, ++n) {
+                const u32 r1 = r0 + rowsPer < blockRows ? r0 + rowsPer : blockRows;
+                Slab& sl = d->slabs[n];
+                sl.d = d;
+                sl.data = mip.data() + static_cast<usize>(r0) * blocksPerRow * 16u;
+                sl.size = static_cast<usize>(r1 - r0) * blocksPerRow * 16u;
+                sl.w = w;
+                sl.h = (r1 * d->bh < h ? r1 * d->bh : h) - r0 * d->bh;
+                sl.out = out + static_cast<usize>(r0) * d->bh * w * 4u;
+            }
+            for (u32 i = 1; i < n; ++i) {
+                d->jobs->run(&slabJob, &d->slabs[i], &d->slabCounter);
+            }
+            slabJob(&d->slabs[0], 0);
+            d->jobs->wait(d->slabCounter); // worker nay cung chay slab
+            ok = d->slabFail.load(std::memory_order_acquire) == 0;
         }
         d->state.store(ok ? 1u : 2u, std::memory_order_release);
     }
@@ -597,7 +644,106 @@ const SceneRenderer::Scene* SceneRenderer::sceneOf(SceneHandle h) const noexcept
 
 void SceneRenderer::enqueueLoad(AssetId id, AssetType type) {
     ++m_stats.loadTotal;
-    m_loadQueue.pushBack(QueuedLoad{id, type});
+    m_loadQueue.pushBack(QueuedLoad{id, type, m_loadSeq++});
+}
+
+f32 SceneRenderer::priorityOf(AssetId id) const noexcept {
+    const Requested* r = m_requested.find(id);
+    return r ? r->priority : kFarPriority;
+}
+
+f32 SceneRenderer::recordPriority(const PendingRenderable& p) const noexcept {
+    const float3 q = min(max(m_camPos, p.bounds.min), p.bounds.max);
+    f32 d = distance(q, m_camPos);
+    if (m_cfg.loadPriorityOutsideBias > 0.0f) {
+        const float3 c = p.bounds.center(), e = p.bounds.extents();
+        for (u32 i = 0; i < 6; ++i) {
+            const float3 n(m_frustum[i].x, m_frustum[i].y, m_frustum[i].z);
+            const f32 r = e.x * abs(n.x) + e.y * abs(n.y) + e.z * abs(n.z);
+            if (dot(n, c) + m_frustum[i].w + r < 0.0f) {
+                d += m_cfg.loadPriorityOutsideBias;
+                break;
+            }
+        }
+    }
+    return d;
+}
+
+// Moi update(): uu tien cua asset dang cho = min khoang cach cac record (scene + cell chi tiet) can no;
+// texture = min cua material dang cho no.
+void SceneRenderer::updateLoadPriorities() {
+    if (!m_cfg.loadPriorityByDistance || !m_hasCam || m_requested.size() == 0) {
+        return;
+    }
+    m_requested.forEach([](const AssetId&, Requested& r) { r.priority = kFarPriority; });
+    auto bump = [&](AssetId id, f32 p) {
+        if (Requested* r = m_requested.find(id)) {
+            if (p < r->priority) r->priority = p;
+        }
+    };
+    auto scan = [&](const Scene& sc, const Vector<u32>& pending) {
+        for (usize i = 0; i < pending.size(); ++i) {
+            const PendingRenderable& p = sc.records[pending[i]];
+            if (p.hlod && p.cell != ~0u && sc.cells[p.cell].detail) {
+                continue; // proxy cua cell dang chi tiet: khong ve bay gio -> nap sau cung
+            }
+            const f32 d = recordPriority(p);
+            bump(p.mesh, d);
+            bump(p.material, d);
+        }
+    };
+    for (usize s = 0; s < m_scenes.size(); ++s) {
+        const Scene& sc = m_scenes[s];
+        if (!sc.alive) continue;
+        scan(sc, sc.pending);
+        for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+            if (sc.cells[ci].detail) scan(sc, sc.cells[ci].pending);
+        }
+    }
+    for (usize i = 0; i < m_pendingMaterials.size(); ++i) {
+        const PendingMaterial& pm = m_pendingMaterials[i];
+        const f32 p = priorityOf(pm.id);
+        bump(pm.header.baseColorTexture, p);
+        if (pm.header.header.flags & MaterialFlag_Splat) {
+            for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
+                bump(pm.header.layerTextures[k], p);
+            }
+        }
+    }
+}
+
+void SceneRenderer::updateNearReady() {
+    if (m_nearReady || !m_hasCam || m_stats.scenes == 0) {
+        return;
+    }
+    const f32 near = m_cfg.loadNearDistance;
+    f64 ms = 0.0;
+    auto anyNear = [&](const Scene& sc, const Vector<u32>& pending) {
+        for (usize i = 0; i < pending.size(); ++i) {
+            const PendingRenderable& p = sc.records[pending[i]];
+            if (p.hlod && p.cell != ~0u && sc.cells[p.cell].detail) {
+                continue; // proxy an sau chi tiet: khong tinh
+            }
+            const float3 q = min(max(m_camPos, p.bounds.min), p.bounds.max);
+            if (distance(q, m_camPos) <= near) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (usize s = 0; s < m_scenes.size(); ++s) {
+        const Scene& sc = m_scenes[s];
+        if (!sc.alive) continue;
+        if (anyNear(sc, sc.pending)) return;
+        for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+            if (sc.cells[ci].detail && anyNear(sc, sc.cells[ci].pending)) return;
+        }
+        const f64 e = sc.sw.elapsedMs();
+        if (ms == 0.0 || e < ms) ms = e;
+    }
+    m_nearReady = true;
+    m_stats.loadNearReady = true;
+    m_stats.loadNearMs = ms;
 }
 
 // Scene can asset id: da co -> ref ngay; dang nap -> dang ky cho (ref khi tao); chua -> yeu cau nap.
@@ -806,7 +952,52 @@ void SceneRenderer::onLoadFailed(AssetId id, AssetType type) {
     ++m_stats.loadDone;
 }
 
+// Dua giai nen ASTC vao job theo uu tien (gan truoc). Khong gioi han so job (hang job FIFO, worker lay dan);
+// all = bo qua uu tien (waitScene).
+void SceneRenderer::pumpDecodes(bool all) {
+    if (m_decodes.empty()) {
+        return;
+    }
+    JobSystem* jobs = m_res->jobs();
+    u32 running = 0, pendingCount = 0;
+    for (usize i = 0; i < m_decodes.size(); ++i) {
+        const TextureDecode* d = m_decodes[i];
+        if (!d->started) {
+            ++pendingCount;
+        } else if (d->state.load(std::memory_order_acquire) == 0) {
+            ++running;
+        }
+    }
+    if (pendingCount == 0) {
+        return;
+    }
+    const u32 cap = ~0u;
+    if (!all && pendingCount > 1 && m_cfg.loadPriorityByDistance && m_hasCam) {
+        std::sort(m_decodes.begin(), m_decodes.end(), [&](const TextureDecode* a, const TextureDecode* b) {
+            if (a->started != b->started) return a->started; // dang chay len dau (khong anh huong)
+            return priorityOf(a->id) < priorityOf(b->id);
+        });
+    }
+    for (usize i = 0; i < m_decodes.size() && running < cap; ++i) {
+        TextureDecode* d = m_decodes[i];
+        if (d->started) continue;
+        d->started = true;
+        ++running;
+        if (jobs) {
+            jobs->run(&TextureDecode::job, d, &m_decodeCounter);
+        } else {
+            TextureDecode::job(d, 0);
+        }
+    }
+}
+
 void SceneRenderer::pumpRequests() {
+    if (m_cfg.loadPriorityByDistance && m_hasCam && m_loadQueue.size() > 1) {
+        std::sort(m_loadQueue.begin(), m_loadQueue.end(), [&](const QueuedLoad& a, const QueuedLoad& b) {
+            const f32 pa = priorityOf(a.id), pb = priorityOf(b.id);
+            return pa != pb ? pa < pb : a.seq < b.seq;
+        });
+    }
     usize taken = 0;
     while (taken < m_loadQueue.size() && m_loads.size() < m_cfg.maxLoadsInFlight) {
         const QueuedLoad& q = m_loadQueue[taken];
@@ -841,6 +1032,7 @@ void SceneRenderer::pollLoads() {
         ReadyAsset a;
         a.id = pl.id;
         a.type = pl.type;
+        a.seq = m_loadSeq++;
         a.blob = Vector<u8>(systemAllocator(), MemTag::Renderer);
         const bool ok = m_res->takeBlob(pl.handle, a.blob);
         m_loads.eraseSwap(i);
@@ -853,7 +1045,7 @@ void SceneRenderer::pollLoads() {
     // giai nen ASTC xong -> hang cho tao GPU
     for (usize i = 0; i < m_decodes.size();) {
         TextureDecode* d = m_decodes[i];
-        const u32 st = d->state.load(std::memory_order_acquire);
+        const u32 st = d->started ? d->state.load(std::memory_order_acquire) : 0u;
         if (st == 0) {
             ++i;
             continue;
@@ -863,6 +1055,7 @@ void SceneRenderer::pollLoads() {
             ReadyAsset a;
             a.id = d->id;
             a.type = AssetType::Texture;
+            a.seq = m_loadSeq++;
             a.blob = Vector<u8>(systemAllocator(), MemTag::Renderer);
             a.decode = d;
             m_ready.pushBack(std::move(a));
@@ -944,12 +1137,8 @@ void SceneRenderer::onBlobLoaded(ReadyAsset&& a) {
             d->total = total;
             d->rgba.resize(total);
             d->blob = std::move(a.blob);
-            m_decodes.pushBack(d);
-            if (JobSystem* jobs = m_res->jobs()) {
-                jobs->run(&TextureDecode::job, d, &m_decodeCounter);
-            } else {
-                TextureDecode::job(d, 0);
-            }
+            d->jobs = m_res->jobs();
+            m_decodes.pushBack(d); // chay o pumpDecodes (theo uu tien)
             return;
         }
         m_ready.pushBack(std::move(a));
@@ -962,6 +1151,12 @@ void SceneRenderer::onBlobLoaded(ReadyAsset&& a) {
 
 void SceneRenderer::createReadyAssets(bool unlimited) {
     const u64 budget = (unlimited || m_cfg.uploadBudgetBytesPerFrame == 0) ? ~0ull : m_cfg.uploadBudgetBytesPerFrame;
+    if (m_cfg.loadPriorityByDistance && m_hasCam && m_ready.size() > 1 && budget != ~0ull) {
+        std::sort(m_ready.begin(), m_ready.end(), [&](const ReadyAsset& a, const ReadyAsset& b) {
+            const f32 pa = priorityOf(a.id), pb = priorityOf(b.id);
+            return pa != pb ? pa < pb : a.seq < b.seq;
+        });
+    }
     u64 used = 0;
     usize done = 0;
     while (done < m_ready.size()) {
@@ -1208,6 +1403,9 @@ SceneHandle SceneRenderer::addScene(AssetId sceneId) {
     sc.gen = gen;
     sc.id = sceneId;
     sc.sw.reset();
+    m_nearReady = false;
+    m_stats.loadNearReady = false;
+    m_stats.loadNearMs = 0;
     sc.alive = true;
     if (!parseScene(sc)) {
         releaseSceneRefs(sc);
@@ -1320,12 +1518,15 @@ void SceneRenderer::update() {
             }
         }
     }
+    updateLoadPriorities();
     pollLoads();
     pumpRequests();
+    pumpDecodes(false);
     createReadyAssets(false);
     resolveMaterials();
     activateAll();
     finishScenes();
+    updateNearReady();
     if (m_cfg.gpuBudgetBytes) {
         evictToBudget(m_cfg.gpuBudgetBytes);
     }
@@ -1336,6 +1537,8 @@ void SceneRenderer::waitScene() {
     while (m_stats.scenes != 0 && !isSceneReady()) {
         pumpRequests();
         m_res->waitLoads();
+        pollLoads(); // blob -> decode pending
+        pumpDecodes(true);
         if (jobs) {
             jobs->wait(m_decodeCounter);
         }
@@ -1467,6 +1670,9 @@ void SceneRenderer::destroyGpuResources() {
 void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj) {
     Plane planes[6];
     extractFrustum(viewProj, planes);
+    for (u32 i = 0; i < 6; ++i) {
+        m_frustum[i] = float4(planes[i].n.x, planes[i].n.y, planes[i].n.z, planes[i].d);
+    }
     m_items.clear();
     for (u32 l = 0; l < kMeshMaxLods; ++l) {
         m_stats.lodHistogram[l] = 0;

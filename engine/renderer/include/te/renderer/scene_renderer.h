@@ -29,6 +29,13 @@ struct SceneRendererConfig {
     bool hlod = true;
     f32 hlodDistanceScale = 1.0f;
     f32 hlodHysteresis = 1.15f;
+    // Uu tien nap theo khoang cach: moi asset dang cho = khoang cach camera -> hop gan nhat cua record can no
+    // (+ loadPriorityOutsideBias m neu hop ngoai frustum); hang requestLoad va hang tao GPU deu lay gan truoc;
+    // texture thua ke tu material. false: FIFO.
+    bool loadPriorityByDistance = true;
+    f32 loadPriorityOutsideBias = 64.0f;
+    // stats().loadNearReady: moi record trong ban kinh loadNearDistance quanh camera da hien (do "vao la thay").
+    f32 loadNearDistance = 40.0f;
 };
 
 struct SceneCamera {
@@ -67,6 +74,8 @@ struct SceneRenderStats {
     u32 loadTotal = 0, loadDone = 0, loadFailed = 0, loadFrames = 0;
     f64 loadMs = 0;
     u64 loadBytesLastUpdate = 0;
+    bool loadNearReady = false; // record trong loadNearDistance da hien het (reset khi them scene)
+    f64 loadNearMs = 0;
     // Cache GPU: byte dang cu tru (= gpuVertex+Index+TextureBytes), byte 0 ref (LRU, xoa duoc), so lan xoa, so scene.
     u64 gpuUnusedBytes = 0;
     u32 evictions = 0, scenes = 0;
@@ -199,6 +208,7 @@ private:
     struct QueuedLoad { // cho requestLoad (gioi han in-flight / Busy)
         resource::AssetId id;
         resource::AssetType type;
+        u32 seq = 0; // thu tu yeu cau (pha hoa khi cung uu tien)
     };
     struct TextureDecode; // giai nen ASTC tren worker (cap phat rieng, dia chi on dinh)
     struct ReadyAsset {   // blob da co, cho tao GPU theo ngan sach
@@ -206,6 +216,7 @@ private:
         resource::AssetType type;
         Vector<u8> blob;
         TextureDecode* decode = nullptr;
+        u32 seq = 0;
     };
     struct PendingMaterial { // cho texture no tham chieu
         resource::AssetId id;
@@ -232,7 +243,9 @@ private:
     struct Requested { // asset dang nap hoac da that bai (dung chung moi scene)
         u8 state = 1;    // 1 dang nap, 2 that bai
         u16 waiters = 0; // so scene dang cho -> refs ban dau khi tao
+        f32 priority = kFarPriority; // khoang cach (m) gan nhat toi record can no; cap nhat moi update()
     };
+    static constexpr f32 kFarPriority = 3.0e38f;
     struct Scene {
         resource::AssetId id = resource::kInvalidAssetId;
         u32 gen = 1;
@@ -258,6 +271,12 @@ private:
     bool wantsResolved(const Vector<resource::AssetId>& meshes, const Vector<resource::AssetId>& mats) const noexcept;
     void setCellDetail(Scene& sc, u32 slot, u32 cell, bool on);
     void selectCells(Scene& sc, u32 slot, const float3& camPos);
+    // Uu tien nap theo khoang cach (xem SceneRendererConfig::loadPriorityByDistance).
+    f32 recordPriority(const PendingRenderable& p) const noexcept;
+    void updateLoadPriorities();
+    void pumpDecodes(bool all);
+    f32 priorityOf(resource::AssetId id) const noexcept;
+    void updateNearReady();
     void activateAll();
     void enqueueLoad(resource::AssetId id, resource::AssetType type);
     void pumpRequests();
@@ -332,8 +351,11 @@ private:
     Vector<TextureDecode*> m_decodes;
     HashMap<resource::AssetId, Requested> m_requested;
     JobCounter m_decodeCounter;
+    u32 m_loadSeq = 0;
     float3 m_camPos;
+    float4 m_frustum[6]; // mat phang frustum frame truoc (n.xyz, d) cho uu tien nap
     bool m_hasCam = false;
+    bool m_nearReady = false;
     bool m_initialized = false;
 };
 

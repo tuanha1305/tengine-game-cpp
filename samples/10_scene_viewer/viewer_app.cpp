@@ -62,6 +62,8 @@ bool ViewerApp::initScene(const char* sceneName) {
     cfg.framesInFlight = 3;
     cfg.maxInstancesPerFrame = 16384;
     cfg.gpuBudgetBytes = static_cast<u64>(m_budgetMb) << 20;
+    cfg.loadPriorityByDistance = m_loadPriority;
+    cfg.loadNearDistance = m_nearDistance;
     cfg.hlod = m_hlodScale > 0.0f;
     cfg.hlodDistanceScale = m_hlodScale > 0.0f ? m_hlodScale : 1.0f;
     if (!m_renderer.init(dev, &m_res, cfg)) {
@@ -188,6 +190,12 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
                         static_cast<double>(s.gpuVertexBytes + s.gpuIndexBytes + s.gpuTextureBytes) / 1e6,
                         static_cast<double>(s.gpuUnusedBytes) / 1e6, s.evictions, s.meshes, s.textures);
         }
+    }
+    if (!m_nearLogged && m_renderer.stats().loadNearReady) {
+        m_nearLogged = true;
+        TE_LOG_INFO("sample", "nap async: vat trong %.0f m quanh camera san sang sau %u frame, %.0f ms (uu tien %s)",
+                    static_cast<double>(m_nearDistance), m_framesSinceRequest, m_renderer.stats().loadNearMs,
+                    m_loadPriority ? "bat" : "tat");
     }
     if (!m_readyLogged && m_renderer.isSceneReady()) {
         m_readyLogged = true;

@@ -24,6 +24,11 @@ public:
     void setHlodScale(te::f32 scale) { m_hlodScale = scale; }
     // Cach mo pak: Auto (mmap, fallback stream) / Mapped / Stream / Memory (de so RSS).
     void setPakMode(te::resource::PakOpenMode m) { m_pakMode = m; }
+    // Uu tien nap theo khoang cach camera (false = FIFO) va ban kinh "gan" de do (m).
+    void setLoadPriority(bool on, te::f32 nearDistance) {
+        m_loadPriority = on;
+        m_nearDistance = nearDistance;
+    }
     bool init(te::rhi::Device* dev, te::Span<const char* const> pakPaths, const char* sceneName);
     // Android: pak doc tu APK assets (PakFile copy bytes, buffer co the huy sau khi goi).
     bool initFromMemory(te::rhi::Device* dev, te::Span<const te::u8> pakBytes, const char* sceneName);
@@ -48,6 +53,9 @@ private:
     te::renderer::SceneRenderer m_renderer;
     bool m_syncLoad = false;
     bool m_readyLogged = false;
+    bool m_nearLogged = false;
+    bool m_loadPriority = true;
+    te::f32 m_nearDistance = 40.0f;
     te::u32 m_framesSinceRequest = 0;
     te::Stopwatch m_loadSw;
     te::u32 m_budgetMb = 0;
