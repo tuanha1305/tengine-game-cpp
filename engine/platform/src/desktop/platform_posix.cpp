@@ -9,11 +9,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <cstdio>
+
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #include <sys/sysctl.h>
-#else
-#include <cstdio>
 #endif
 
 namespace te::platform {
