@@ -60,3 +60,6 @@ cache/cooker/
 .env
 *.local
 .claude/settings.local.json
+
+# CPM source cache
+.cpm_cache/

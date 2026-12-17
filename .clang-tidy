@@ -1,0 +1,11 @@
+Checks: >
+  -*,
+  bugprone-*,
+  performance-*,
+  modernize-use-nullptr,
+  modernize-use-override,
+  readability-braces-around-statements,
+  -bugprone-easily-swappable-parameters,
+  -performance-avoid-endl
+WarningsAsErrors: ''
+HeaderFilterRegex: '(engine|framework|tools|samples)/.*'

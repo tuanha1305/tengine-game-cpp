@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Windows MSVC",  os: windows-latest, preset: windows-msvc,      build: windows-msvc-debug, test: windows-msvc-debug }
+          - { name: "Linux Clang",   os: ubuntu-latest,  preset: linux-clang-debug, build: linux-clang-debug,  test: linux-clang-debug }
+          - { name: "macOS Clang",   os: macos-latest,   preset: macos-debug,       build: macos-debug,        test: macos-debug }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lukka/get-cmake@latest
+      - name: Cache CPM
+        uses: actions/cache@v4
+        with:
+          path: .cpm_cache
+          key: cpm-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/get_cpm.cmake') }}
+      - name: MSVC dev environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.build }}
+      - name: Test
+        run: ctest --preset ${{ matrix.test }}
+
+  android:
+    name: Android arm64-v8a
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lukka/get-cmake@latest
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with: { ndk-version: r27c, add-to-path: false }
+      - name: Cache CPM
+        uses: actions/cache@v4
+        with:
+          path: .cpm_cache
+          key: cpm-android-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/get_cpm.cmake') }}
+      - name: Configure
+        env: { ANDROID_NDK_HOME: "${{ steps.ndk.outputs.ndk-path }}" }
+        run: cmake --preset android-arm64
+      - name: Build
+        run: cmake --build --preset android-arm64
+
+  ios:
+    name: iOS arm64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lukka/get-cmake@latest
+      - name: Cache CPM
+        uses: actions/cache@v4
+        with:
+          path: .cpm_cache
+          key: cpm-ios-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/get_cpm.cmake') }}
+      - name: Configure
+        run: cmake --preset ios-arm64
+      - name: Build
+        run: cmake --build --preset ios-arm64 -- CODE_SIGNING_ALLOWED=NO

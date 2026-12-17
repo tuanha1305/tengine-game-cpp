@@ -18,3 +18,29 @@ Base nội dung tham chiếu: `D:\tengine-unity\TEngine\resource3d` (không comm
 ## Stack tóm tắt
 
 RHI tự viết (Vulkan 1.1 / Metal / GLES 3.0) · Slang → SPIR-V → SPIRV-Cross · AGDK · EnTT · ozz-animation · Recast/Detour (+ Jolt tuỳ chọn) · miniaudio · UI riêng + Yoga + FreeType · Luau · KCP/TCP + libsodium + FlatBuffers · meshoptimizer · KTX2/ASTC · zstd · mimalloc · Tracy · doctest.
+
+## Build
+
+Yêu cầu: CMake ≥ 3.28, Ninja, compiler C++20 (MSVC 2022+, Clang 16+, GCC 13+). Dependency lấy qua CPM
+(`cmake/CPM.cmake` đã vendor), cache tại `.cpm_cache/`.
+
+```
+cmake --preset windows-gcc-debug      # hoặc windows-msvc, linux-clang-debug, macos-debug
+cmake --build --preset windows-gcc-debug
+ctest --preset windows-gcc-debug
+./build/windows-gcc-debug/samples/00_headless/sample_00_headless 300
+```
+
+Android: `ANDROID_NDK_HOME=... cmake --preset android-arm64`. iOS (trên macOS): `cmake --preset ios-arm64`.
+
+## Cấu trúc
+
+```
+engine/   core platform rhi resource renderer world animation physics vfx audio ui script net runtime
+framework/  MMO client stack (IGame)        tools/   cooker shaderc reflect unity_extract
+samples/    00_headless                     tests/   doctest
+shaders/    Slang modules                   platforms/ android ios desktop
+```
+
+Quy tắc phụ thuộc giữa module: chỉ đi xuống (xem `docs/02-kien-truc-engine.md` §2); `te_add_module()` trong
+`cmake/TeModule.cmake` ép `PUBLIC_DEPS`. Không exception, không RTTI, mọi cấp phát qua `IAllocator` + `MemTag`.

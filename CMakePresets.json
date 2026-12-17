@@ -1,0 +1,110 @@
+{
+  "version": 8,
+  "cmakeMinimumRequired": { "major": 3, "minor": 28, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CPM_SOURCE_CACHE": "${sourceDir}/.cpm_cache"
+      }
+    },
+    {
+      "name": "windows-gcc-debug",
+      "inherits": "base",
+      "displayName": "Windows GCC (MinGW) Debug",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++" }
+    },
+    {
+      "name": "windows-gcc-release",
+      "inherits": "windows-gcc-debug",
+      "displayName": "Windows GCC (MinGW) Release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "windows-msvc",
+      "inherits": "base",
+      "displayName": "Windows MSVC (multi-config)",
+      "generator": "Ninja Multi-Config",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": { "CMAKE_C_COMPILER": "cl", "CMAKE_CXX_COMPILER": "cl" }
+    },
+    {
+      "name": "windows-clang",
+      "inherits": "base",
+      "displayName": "Windows Clang",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
+    },
+    {
+      "name": "linux-clang-debug",
+      "inherits": "base",
+      "displayName": "Linux Clang Debug",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
+    },
+    {
+      "name": "linux-clang-release",
+      "inherits": "linux-clang-debug",
+      "displayName": "Linux Clang Release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "macos-debug",
+      "inherits": "base",
+      "displayName": "macOS Clang Debug (Metal)",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "android-arm64",
+      "inherits": "base",
+      "displayName": "Android arm64-v8a Release",
+      "toolchainFile": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-26",
+        "ANDROID_STL": "c++_static",
+        "TE_BUILD_TESTS": "OFF",
+        "TE_BUILD_TOOLS": "OFF"
+      }
+    },
+    {
+      "name": "ios-arm64",
+      "inherits": "base",
+      "displayName": "iOS arm64 (Xcode)",
+      "generator": "Xcode",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "cacheVariables": {
+        "CMAKE_SYSTEM_NAME": "iOS",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "TE_BUILD_TESTS": "OFF",
+        "TE_BUILD_TOOLS": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows-gcc-debug",   "configurePreset": "windows-gcc-debug" },
+    { "name": "windows-gcc-release", "configurePreset": "windows-gcc-release" },
+    { "name": "windows-msvc-debug",  "configurePreset": "windows-msvc", "configuration": "Debug" },
+    { "name": "windows-msvc-release","configurePreset": "windows-msvc", "configuration": "Release" },
+    { "name": "windows-clang",       "configurePreset": "windows-clang" },
+    { "name": "linux-clang-debug",   "configurePreset": "linux-clang-debug" },
+    { "name": "linux-clang-release", "configurePreset": "linux-clang-release" },
+    { "name": "macos-debug",         "configurePreset": "macos-debug" },
+    { "name": "android-arm64",       "configurePreset": "android-arm64" },
+    { "name": "ios-arm64",           "configurePreset": "ios-arm64", "configuration": "Release" }
+  ],
+  "testPresets": [
+    { "name": "windows-gcc-debug",  "configurePreset": "windows-gcc-debug",  "output": { "outputOnFailure": true } },
+    { "name": "windows-msvc-debug", "configurePreset": "windows-msvc", "configuration": "Debug", "output": { "outputOnFailure": true } },
+    { "name": "linux-clang-debug",  "configurePreset": "linux-clang-debug",  "output": { "outputOnFailure": true } },
+    { "name": "macos-debug",        "configurePreset": "macos-debug",        "output": { "outputOnFailure": true } }
+  ]
+}
