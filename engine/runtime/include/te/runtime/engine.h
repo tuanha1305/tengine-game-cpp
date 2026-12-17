@@ -39,7 +39,7 @@ struct EngineConfig {
     JobSystem::Config jobs;
     f32 fixedStepHz = 20.0f;
     usize frameArenaBytes = 4u * 1024u * 1024u; // 4 MB/frame arena (x2 double buffer)
-    const char* appName = "TienEngine";
+    const char* appName = "TEngine";
 };
 
 struct EngineStats {

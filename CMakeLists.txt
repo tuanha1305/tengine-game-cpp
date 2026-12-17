@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(TienEngine
+project(TEngine
   VERSION 0.1.0
   DESCRIPTION "Engine 3D C++20 cho MMORPG tien hiep mobile (Android/iOS), nham may yeu"
   LANGUAGES C CXX)

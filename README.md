@@ -1,4 +1,4 @@
-# engine-3d (Tien Engine – tên tạm)
+# TEngine (repo: tengine-game-cpp)
 
 Engine 3D C++20/CMake cho MMORPG tiên hiệp trên Android/iOS, nhắm máy yếu (3–4 GB RAM).
 

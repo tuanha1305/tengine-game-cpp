@@ -1,6 +1,6 @@
 # 02. Kiến trúc engine
 
-> Tên tạm: **Tien Engine** (đổi sau). Phạm vi: *engine client* cho MMORPG 3D mobile + bộ tool offline. Server không nằm trong tài liệu này, nhưng vài module (math, navmesh, net protocol, ECS) được thiết kế để dùng lại phía server.
+> Tên engine: **TEngine**. Phạm vi: *engine client* cho MMORPG 3D mobile + bộ tool offline. Server không nằm trong tài liệu này, nhưng vài module (math, navmesh, net protocol, ECS) được thiết kế để dùng lại phía server.
 > Các quyết định có đánh dấu **[REF]** được điều chỉnh theo khảo sát base nội dung tham chiếu ở [06-tai-nguyen-tham-chieu.md](06-tai-nguyen-tham-chieu.md).
 
 ---
@@ -295,7 +295,7 @@ Tier chọn tự động từ device info + benchmark 2 giây lúc chạy lần 
 
 ```
 engine-3d/
-├─ CMakeLists.txt            # project(TienEngine), options TE_BACKEND_VULKAN/METAL/GLES3, TE_TOOLS
+├─ CMakeLists.txt            # project(TEngine), options TE_RHI_VULKAN/METAL/GLES3, TE_BUILD_TOOLS
 ├─ CMakePresets.json         # windows-vulkan, macos-metal, android-arm64, ios-arm64, ci-*
 ├─ cmake/                    # toolchains, CPM.cmake, warnings.cmake, codegen.cmake
 ├─ third_party/              # CPM/submodule: entt, ozz, meshoptimizer, mimalloc, zstd, lz4,

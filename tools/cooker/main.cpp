@@ -19,7 +19,7 @@ struct CookOptions {
 };
 
 void usage() {
-    std::puts("te_cooker - TienEngine asset cooker (skeleton)\n"
+    std::puts("te_cooker - TEngine asset cooker (skeleton)\n"
               "Usage: te_cooker --input <dir|file> [--output <dir>] [--platform android|ios|desktop]\n"
               "                 [--tier low|mid|high|all] [--source-class production|licensed|reference]\n"
               "                 [--release]\n"

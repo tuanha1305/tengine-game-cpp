@@ -45,7 +45,7 @@ endfunction()
 
 function(te_print_summary)
   message(STATUS "")
-  message(STATUS "TienEngine ${PROJECT_VERSION}")
+  message(STATUS "TEngine ${PROJECT_VERSION}")
   message(STATUS "  Platform      : ${TE_PLATFORM_NAME} (desktop host: ${TE_HOST_DESKTOP})")
   message(STATUS "  Compiler      : ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
   message(STATUS "  Build type    : ${CMAKE_BUILD_TYPE}${CMAKE_CONFIGURATION_TYPES}")
