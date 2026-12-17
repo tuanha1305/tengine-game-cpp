@@ -1,5 +1,6 @@
 // Sample 10 (host Android): GameActivity -> AndroidHost -> Vulkan/GLES3; nap pak tu APK assets (flavor "viewer"
-// dong goi thu muc cooked/ cua repo), camera orbit tu xoay, screenshot frame 60 vao files/te_screenshot.ppm,
+// dong goi thu muc cooked/ cua repo; .pak de noCompress nen mmap thang tu APK qua fd + offset, fallback copy),
+// camera orbit tu xoay, screenshot frame 60 vao files/te_screenshot.ppm,
 // log stats moi 120 frame (adb logcat -s sample:V renderer:V resource:V vk:V gles:V).
 #include "viewer_app.h"
 
@@ -65,14 +66,32 @@ struct State {
         }
         TE_LOG_INFO("sample", "GPU: %s | %s | astc=%d", dev->caps().gpuName, dev->caps().driverInfo,
                     dev->caps().astc ? 1 : 0);
-        Vector<u8> pak(systemAllocator(), MemTag::Game);
         Stopwatch sw;
-        if (!readAsset(host->app()->activity->assetManager, kPakAsset, pak)) {
-            return;
+        AAssetManager* am = host->app()->activity->assetManager;
+        // Uu tien mmap thang tu APK (asset khong nen -> co fd + offset); khong duoc thi copy vao RAM.
+        platform::FileHandle fh;
+        u64 fileSize = 0;
+        off64_t start = 0, length = 0;
+        if (AAsset* a = AAssetManager_open(am, kPakAsset, AASSET_MODE_RANDOM)) {
+            const int fd = AAsset_openFileDescriptor64(a, &start, &length);
+            AAsset_close(a);
+            if (fd >= 0 && !platform::fileFromPosixFd(fd, fh, fileSize)) {
+                fh = platform::FileHandle{};
+            }
         }
-        TE_LOG_INFO("sample", "asset %s: %.1f MB, doc %.0f ms", kPakAsset, static_cast<double>(pak.size()) / 1e6,
-                    sw.elapsedMs());
-        appReady = app.initFromMemory(dev, pak.span(), kScene);
+        if (fh.isValid()) {
+            TE_LOG_INFO("sample", "asset %s: %.1f MB trong APK (offset %lld), mmap", kPakAsset,
+                        static_cast<double>(length) / 1e6, static_cast<long long>(start));
+            appReady = app.initFromFile(dev, fh, static_cast<u64>(start), static_cast<u64>(length), kScene);
+        } else {
+            Vector<u8> pak(systemAllocator(), MemTag::Game);
+            if (!readAsset(am, kPakAsset, pak)) {
+                return;
+            }
+            TE_LOG_INFO("sample", "asset %s: %.1f MB, doc %.0f ms (asset bi nen -> copy)", kPakAsset,
+                        static_cast<double>(pak.size()) / 1e6, sw.elapsedMs());
+            appReady = app.initFromMemory(dev, pak.span(), kScene);
+        }
         TE_LOG_INFO("sample", "nap scene + GPU: %.0f ms", sw.elapsedMs());
     }
     void destroy() {

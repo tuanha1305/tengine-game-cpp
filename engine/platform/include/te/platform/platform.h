@@ -25,4 +25,38 @@ TE_API bool readFile(const char* path, Vector<u8>& out);
 TE_API bool writeFile(const char* path, Span<const u8> data);
 TE_API bool fileExists(const char* path);
 
+// Bo nho thuc (resident/working set) cua process. 0 = khong biet.
+TE_API u64 queryProcessResidentBytes();
+// Do hat cua offset khi map file (Windows 64 KB, POSIX = trang).
+TE_API usize fileMappingGranularity();
+
+// File chi doc, truy cap ngau nhien theo offset (pread) hoac map vao bo nho: nen cho pak.
+// readFileAt tu nhieu thread cung luc tren 1 handle la an toan (moi lan doc tu mang offset rieng).
+struct FileHandle {
+    void* os = nullptr; // Win32 HANDLE / POSIX (fd + 1)
+    bool isValid() const noexcept { return os != nullptr; }
+};
+TE_API bool openFileRead(const char* path, FileHandle& out, u64& sizeOut);
+// Boc fd POSIX co san (vd AAsset_openFileDescriptor64); closeFile se close() fd nay. sizeOut = kich thuoc ca file.
+TE_API bool fileFromPosixFd(int fd, FileHandle& out, u64& sizeOut);
+TE_API void closeFile(FileHandle& f);
+// Doc dung size byte tai offset. false neu loi/het file.
+TE_API bool readFileAt(FileHandle f, u64 offset, void* dst, usize size);
+
+// Vung file map chi doc [offset, offset + size). offset khong can can hang (lo ben trong).
+// Trang chi nap khi cham toi va he dieu hanh co the tha (file-backed, sach) -> khong tinh vao heap.
+struct FileMapping {
+    const u8* data = nullptr;
+    usize size = 0;
+    void* osBase = nullptr; // noi bo
+    usize osSize = 0;
+    void* osMapping = nullptr;
+    bool isValid() const noexcept { return data != nullptr; }
+};
+TE_API bool mapFileRead(FileHandle f, u64 offset, usize size, FileMapping& out);
+TE_API void unmapFile(FileMapping& m);
+// Goi y OS tha cac trang [p, p + size) cua vung map khoi working set/RSS (du lieu van doc lai duoc, se fault tu
+// page cache). Dung sau khi giai nen xong 1 entry de pak map khong tich luy RSS.
+TE_API void releaseMappedPages(const void* p, usize size);
+
 } // namespace te::platform

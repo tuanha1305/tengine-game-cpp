@@ -22,9 +22,14 @@ public:
     void setStreamScene(const char* scene2) { m_scene2 = scene2; }
     // HLOD: scale khoang cach chuyen proxy (0 = tat HLOD, luon chi tiet).
     void setHlodScale(te::f32 scale) { m_hlodScale = scale; }
+    // Cach mo pak: Auto (mmap, fallback stream) / Mapped / Stream / Memory (de so RSS).
+    void setPakMode(te::resource::PakOpenMode m) { m_pakMode = m; }
     bool init(te::rhi::Device* dev, te::Span<const char* const> pakPaths, const char* sceneName);
     // Android: pak doc tu APK assets (PakFile copy bytes, buffer co the huy sau khi goi).
     bool initFromMemory(te::rhi::Device* dev, te::Span<const te::u8> pakBytes, const char* sceneName);
+    // Android: pak nam trong APK (fd + offset tu AAsset_openFileDescriptor64) -> mmap thang, khong copy.
+    bool initFromFile(te::rhi::Device* dev, te::platform::FileHandle file, te::u64 offset, te::u64 size,
+                      const char* sceneName);
     void shutdown();
     // Host da goi beginFrame() truoc va endFrame() sau.
     void render(te::u32 width, te::u32 height, te::f32 dt, te::f32 timeSec, const ViewerInput& in);
@@ -47,6 +52,8 @@ private:
     te::Stopwatch m_loadSw;
     te::u32 m_budgetMb = 0;
     te::f32 m_hlodScale = 1.0f;
+    te::resource::PakOpenMode m_pakMode = te::resource::PakOpenMode::Auto;
+    te::u64 m_rssBefore = 0;
     const char* m_scene2 = nullptr;
     te::renderer::SceneHandle m_scene1, m_scene2Handle;
     te::rhi::TextureHandle m_depth;

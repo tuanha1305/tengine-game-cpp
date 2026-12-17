@@ -8,47 +8,166 @@
 #include <zstd.h>
 
 #include <cstring>
+#include <utility>
 
 namespace te::resource {
 
 // ---------------------------------------------------------------------------
 // PakFile
 // ---------------------------------------------------------------------------
-bool PakFile::open(const char* path, bool allowReference) {
+const char* pakOpenModeName(PakOpenMode m) noexcept {
+    switch (m) {
+    case PakOpenMode::Auto: return "auto";
+    case PakOpenMode::Mapped: return "mapped";
+    case PakOpenMode::Stream: return "stream";
+    case PakOpenMode::Memory: return "memory";
+    }
+    return "?";
+}
+
+PakFile::PakFile(PakFile&& o) noexcept { moveFrom(o); }
+
+PakFile& PakFile::operator=(PakFile&& o) noexcept {
+    if (this != &o) {
+        close();
+        moveFrom(o);
+    }
+    return *this;
+}
+
+void PakFile::moveFrom(PakFile& o) noexcept {
+    m_mode = o.m_mode;
+    m_file = o.m_file;
+    m_mapping = o.m_mapping;
+    m_offset = o.m_offset;
+    m_size = o.m_size;
+    m_data = o.m_data;
+    m_bytes = std::move(o.m_bytes);
+    m_entries = std::move(o.m_entries);
+    m_strings = std::move(o.m_strings);
+    m_index = std::move(o.m_index);
+    m_header = o.m_header;
+    std::memcpy(m_path, o.m_path, sizeof(m_path));
+    m_opened = o.m_opened;
+    if (m_mode == PakOpenMode::Memory && !m_bytes.empty()) {
+        m_data = m_bytes.data(); // vector move giu buffer, nhung chac chan
+    }
+    o.m_file = platform::FileHandle{};
+    o.m_mapping = platform::FileMapping{};
+    o.m_data = nullptr;
+    o.m_size = 0;
+    o.m_opened = false;
+    o.m_path[0] = '\0';
+}
+
+bool PakFile::open(const char* path, bool allowReference, PakOpenMode mode) {
     close();
-    if (!platform::readFile(path, m_bytes)) {
+    platform::FileHandle fh;
+    u64 size = 0;
+    if (!platform::openFileRead(path, fh, size)) {
         TE_LOG_ERROR("pak", "Khong doc duoc '%s'", path);
         return false;
     }
-    std::strncpy(m_path, path, sizeof(m_path) - 1);
-    return parse(allowReference);
+    return openFromFile(fh, 0, size, allowReference, mode, path);
 }
 
-bool PakFile::openFromMemory(Span<const u8> bytes, bool allowReference) {
+bool PakFile::openFromFile(platform::FileHandle file, u64 offset, u64 size, bool allowReference, PakOpenMode mode,
+                           const char* debugName) {
     close();
-    m_bytes.resize(bytes.size());
-    if (!bytes.empty()) {
-        std::memcpy(m_bytes.data(), bytes.data(), bytes.size());
+    std::strncpy(m_path, debugName ? debugName : "<file>", sizeof(m_path) - 1);
+    m_file = file;
+    m_offset = offset;
+    m_size = size;
+    if (mode == PakOpenMode::Auto) {
+        mode = PakOpenMode::Mapped;
     }
+    if (mode == PakOpenMode::Mapped) {
+        if (size <= static_cast<u64>(~static_cast<usize>(0)) &&
+            platform::mapFileRead(file, offset, static_cast<usize>(size), m_mapping)) {
+            m_data = m_mapping.data;
+        } else {
+            TE_LOG_WARN("pak", "'%s': khong map duoc (%llu byte), chuyen sang stream", m_path,
+                        static_cast<unsigned long long>(size));
+            mode = PakOpenMode::Stream;
+        }
+    }
+    if (mode == PakOpenMode::Memory) {
+        if (size > static_cast<u64>(~static_cast<usize>(0))) {
+            close();
+            return false;
+        }
+        m_bytes.resize(static_cast<usize>(size));
+        if (size && !platform::readFileAt(file, offset, m_bytes.data(), static_cast<usize>(size))) {
+            TE_LOG_ERROR("pak", "'%s': doc loi", m_path);
+            close();
+            return false;
+        }
+        m_data = m_bytes.data();
+        platform::closeFile(m_file); // da co ban copy
+    }
+    m_mode = mode;
+    if (!parse(allowReference)) {
+        close();
+        return false;
+    }
+    return true;
+}
+
+bool PakFile::openFromMemory(Span<const u8> bytes, bool allowReference, bool copy) {
+    close();
+    if (copy) {
+        m_bytes.resize(bytes.size());
+        if (!bytes.empty()) {
+            std::memcpy(m_bytes.data(), bytes.data(), bytes.size());
+        }
+        m_data = m_bytes.data();
+    } else {
+        m_data = bytes.data();
+    }
+    m_size = bytes.size();
+    m_mode = PakOpenMode::Memory;
     std::strncpy(m_path, "<memory>", sizeof(m_path) - 1);
-    return parse(allowReference);
+    if (!parse(allowReference)) {
+        close();
+        return false;
+    }
+    return true;
 }
 
 void PakFile::close() {
-    m_bytes.clear();
+    platform::unmapFile(m_mapping);
+    platform::closeFile(m_file);
+    m_bytes = Vector<u8>();
     m_entries.clear();
+    m_strings.clear();
     m_index.clear();
     m_header = PakHeader{};
     m_path[0] = '\0';
+    m_data = nullptr;
+    m_offset = m_size = 0;
+    m_mode = PakOpenMode::Memory;
     m_opened = false;
 }
 
+bool PakFile::readRange(u64 offset, void* dst, usize size) const {
+    if (offset + size > m_size) {
+        return false;
+    }
+    if (size == 0) {
+        return true;
+    }
+    if (m_data) {
+        std::memcpy(dst, m_data + offset, size);
+        return true;
+    }
+    return platform::readFileAt(m_file, m_offset + offset, dst, size);
+}
+
 bool PakFile::parse(bool allowReference) {
-    if (m_bytes.size() < sizeof(PakHeader)) {
+    if (m_size < sizeof(PakHeader) || !readRange(0, &m_header, sizeof(PakHeader))) {
         TE_LOG_ERROR("pak", "'%s': file qua nho", m_path);
         return false;
     }
-    std::memcpy(&m_header, m_bytes.data(), sizeof(PakHeader));
     if (m_header.magic != kPakMagic || m_header.version != kPakVersion) {
         TE_LOG_ERROR("pak", "'%s': magic/version sai (%08x v%u)", m_path, m_header.magic, m_header.version);
         return false;
@@ -58,19 +177,23 @@ bool PakFile::parse(bool allowReference) {
         return false;
     }
     const u64 tableBytes = static_cast<u64>(m_header.entryCount) * sizeof(PakEntry);
-    if (m_header.tableOffset + tableBytes > m_bytes.size() ||
-        m_header.stringsOffset + m_header.stringsSize > m_bytes.size()) {
+    if (m_header.tableOffset + tableBytes > m_size || m_header.stringsOffset + m_header.stringsSize > m_size ||
+        m_header.stringsSize == 0) {
         TE_LOG_ERROR("pak", "'%s': table/string ngoai file", m_path);
         return false;
     }
     m_entries.resize(m_header.entryCount);
-    if (tableBytes) {
-        std::memcpy(m_entries.data(), m_bytes.data() + m_header.tableOffset, static_cast<usize>(tableBytes));
+    m_strings.resize(m_header.stringsSize);
+    if (!readRange(m_header.tableOffset, m_entries.data(), static_cast<usize>(tableBytes)) ||
+        !readRange(m_header.stringsOffset, m_strings.data(), m_header.stringsSize)) {
+        TE_LOG_ERROR("pak", "'%s': doc table loi", m_path);
+        return false;
     }
+    m_strings[m_strings.size() - 1] = '\0'; // bao dam ket thuc chuoi
     m_index.reserve(m_header.entryCount);
     for (u32 i = 0; i < m_header.entryCount; ++i) {
         const PakEntry& e = m_entries[i];
-        if (e.offset + e.compressedSize > m_bytes.size() || e.pathOffset >= m_header.stringsSize) {
+        if (e.offset + e.compressedSize > m_size || e.pathOffset >= m_header.stringsSize) {
             TE_LOG_ERROR("pak", "'%s': entry %u ngoai file", m_path, i);
             return false;
         }
@@ -89,14 +212,59 @@ const PakEntry* PakFile::find(AssetId id) const noexcept {
 }
 
 const char* PakFile::entryPath(const PakEntry& e) const noexcept {
-    if (!m_opened || e.pathOffset >= m_header.stringsSize) {
+    if (!m_opened || e.pathOffset >= m_strings.size()) {
         return "";
     }
-    return reinterpret_cast<const char*>(m_bytes.data() + m_header.stringsOffset + e.pathOffset);
+    return m_strings.data() + e.pathOffset;
+}
+
+PakEntrySource PakFile::entrySource(const PakEntry& e) const noexcept {
+    PakEntrySource s;
+    if (m_data) {
+        s.bytes = m_data + e.offset;
+        s.mapped = m_mode == PakOpenMode::Mapped;
+    } else {
+        s.file = m_file;
+        s.offset = m_offset + e.offset;
+    }
+    return s;
 }
 
 bool PakFile::read(const PakEntry& e, Vector<u8>& out) const {
-    return decodeEntry(e, entryBytes(e), out, entryPath(e));
+    Vector<u8> scratch;
+    return decodeEntry(e, entrySource(e), scratch, out, entryPath(e));
+}
+
+bool PakFile::decodeEntry(const PakEntry& e, const PakEntrySource& src, Vector<u8>& scratch, Vector<u8>& out,
+                          const char* debugName) {
+    if (src.bytes) {
+        const bool ok = decodeEntry(e, Span<const u8>(src.bytes, e.compressedSize), out, debugName);
+        if (src.mapped) {
+            platform::releaseMappedPages(src.bytes, e.compressedSize); // khong tich luy RSS cua pak map
+        }
+        return ok;
+    }
+    if (!src.file.isValid()) {
+        return false;
+    }
+    if (static_cast<PakCompression>(e.compression) == PakCompression::None) {
+        // khong nen: doc thang vao out
+        if (e.compressedSize != e.rawSize) {
+            return false;
+        }
+        out.resize(e.rawSize);
+        if (e.rawSize && !platform::readFileAt(src.file, src.offset, out.data(), e.rawSize)) {
+            TE_LOG_ERROR("pak", "'%s': doc file loi", debugName ? debugName : "?");
+            return false;
+        }
+        return true;
+    }
+    scratch.resize(e.compressedSize);
+    if (e.compressedSize && !platform::readFileAt(src.file, src.offset, scratch.data(), e.compressedSize)) {
+        TE_LOG_ERROR("pak", "'%s': doc file loi", debugName ? debugName : "?");
+        return false;
+    }
+    return decodeEntry(e, scratch.span(), out, debugName);
 }
 
 bool PakFile::decodeEntry(const PakEntry& e, Span<const u8> src, Vector<u8>& out, const char* debugName) {

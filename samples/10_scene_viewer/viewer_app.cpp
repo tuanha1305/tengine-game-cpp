@@ -16,7 +16,10 @@ bool ViewerApp::initResources() {
     resource::ResourceConfig rc;
     rc.allowReferenceAssets = true; // sample dev; build ship tat qua TE_ALLOW_REFERENCE_ASSETS=OFF
     rc.jobs = &m_jobs;
-    TE_LOG_INFO("sample", "job system: %u worker; nap scene %s", m_jobs.workerCount(), m_syncLoad ? "dong bo" : "async");
+    rc.pakMode = m_pakMode;
+    m_rssBefore = platform::queryProcessResidentBytes();
+    TE_LOG_INFO("sample", "job system: %u worker; nap scene %s; pak %s", m_jobs.workerCount(),
+                m_syncLoad ? "dong bo" : "async", resource::pakOpenModeName(m_pakMode));
     return m_res.init(rc);
 }
 
@@ -37,6 +40,18 @@ bool ViewerApp::initFromMemory(Device* dev, Span<const u8> pakBytes, const char*
     m_dev = dev;
     if (!initResources() || m_res.mountPakFromMemory(pakBytes) < 0) {
         return false;
+    }
+    return initScene(sceneName);
+}
+
+bool ViewerApp::initFromFile(Device* dev, platform::FileHandle file, u64 offset, u64 size, const char* sceneName) {
+    m_dev = dev;
+    if (!initResources()) {
+        platform::closeFile(file);
+        return false;
+    }
+    if (m_res.mountPakFromFile(file, offset, size, "<apk>") < 0) {
+        return false; // PakFile da dong file
     }
     return initScene(sceneName);
 }
@@ -176,8 +191,16 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
     }
     if (!m_readyLogged && m_renderer.isSceneReady()) {
         m_readyLogged = true;
-        TE_LOG_INFO("sample", "nap async: san sang sau %u frame, %.0f ms (renderer %.0f ms)", m_framesSinceRequest,
-                    m_loadSw.elapsedMs(), m_renderer.stats().loadMs);
+        const resource::ResourceStats& rs = m_res.stats();
+        TE_LOG_INFO("sample",
+                    "nap async: san sang sau %u frame, %.0f ms (renderer %.0f ms) | pak %s: copy %.1f MB, map %.1f MB, "
+                    "doc nen %.1f MB -> %.1f MB | RSS %.1f -> %.1f MB",
+                    m_framesSinceRequest, m_loadSw.elapsedMs(), m_renderer.stats().loadMs,
+                    resource::pakOpenModeName(m_res.pakCount() ? m_res.pak(0).mode() : m_pakMode),
+                    static_cast<double>(rs.pakResidentBytes) / 1e6, static_cast<double>(rs.pakMappedBytes) / 1e6,
+                    static_cast<double>(rs.bytesCompressed) / 1e6, static_cast<double>(rs.bytesLoaded) / 1e6,
+                    static_cast<double>(m_rssBefore) / 1e6,
+                    static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
     }
 }
 
@@ -187,14 +210,15 @@ void ViewerApp::logStats() const {
     TE_LOG_INFO("sample",
                 "visible %u/%u | draw %u | instance %u | tri %llu | lod %u/%u/%u/%u | cull %.2f ms record %.2f ms | "
                 "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f, xoa %u) | pipelines %u | dev buf %.1f tex %.1f MB | "
-                "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u",
+                "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u | RSS %.0f MB",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
                 static_cast<double>(s.gpuTextureBytes) / 1e6, static_cast<double>(s.gpuUnusedBytes) / 1e6, s.evictions,
                 s.pipelines, static_cast<double>(d.bufferBytes) / 1e6, static_cast<double>(d.textureBytes) / 1e6,
                 s.scenes, s.loadDone, s.loadTotal, m_renderer.isSceneReady() ? "" : " (dang nap)", s.cellsVisible,
-                s.cells, s.cellsDetail, s.cellsLoading, s.hlodVisible);
+                s.cells, s.cellsDetail, s.cellsLoading, s.hlodVisible,
+                static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
 }
 
 bool ViewerApp::saveScreenshotPpm(const char* path) {

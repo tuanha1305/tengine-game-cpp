@@ -63,6 +63,10 @@ android {
         }
     }
 
+    androidResources {
+        noCompress += "pak" // pak da zstd ben trong; de tho trong APK de mmap thang (AAsset_openFileDescriptor64)
+    }
+
     sourceSets {
         getByName("viewer") {
             // Pak da cook (te_cooker --output cooked) -> APK assets/<ten>.pak. Thu muc nam trong .gitignore.

@@ -31,11 +31,13 @@ bool ResourceSystem::init(const ResourceConfig& cfg) {
     for (u32 i = 0; i < m_slotCount; ++i) {
         new (m_slots + i) LoadSlot();
         m_slots[i].blob = Vector<u8>(systemAllocator(), MemTag::Resource);
+        m_slots[i].scratch = Vector<u8>(systemAllocator(), MemTag::Resource);
         m_freeSlots.pushBack(m_slotCount - 1 - i); // cap phat tu slot 0
     }
     m_initialized = true;
-    TE_LOG_DEBUG("resource", "init (reference assets: %s, async: %s, %u slot)",
-                 m_config.allowReferenceAssets ? "cho phep" : "chan", m_config.jobs ? "job" : "dong bo", m_slotCount);
+    TE_LOG_DEBUG("resource", "init (reference assets: %s, async: %s, %u slot, pak %s)",
+                 m_config.allowReferenceAssets ? "cho phep" : "chan", m_config.jobs ? "job" : "dong bo", m_slotCount,
+                 pakOpenModeName(m_config.pakMode));
     return true;
 }
 
@@ -55,6 +57,7 @@ void ResourceSystem::shutdown() {
     m_stats.asyncInFlight = 0;
     m_registry.clear();
     m_paks.clear();
+    m_stats.pakResidentBytes = m_stats.pakMappedBytes = 0;
     m_initialized = false;
     TE_LOG_DEBUG("resource", "shutdown (%llu update, %u load, %llu byte)",
                  static_cast<unsigned long long>(m_stats.updates), m_stats.loads,
@@ -70,21 +73,31 @@ void ResourceSystem::update(f32 dt) {
 i32 ResourceSystem::mountPak(const char* path) {
     TE_ASSERT(m_initialized);
     PakFile pak;
-    if (!pak.open(path, m_config.allowReferenceAssets)) {
+    if (!pak.open(path, m_config.allowReferenceAssets, m_config.pakMode)) {
         return -1;
     }
     m_paks.pushBack(std::move(pak));
     const u32 idx = static_cast<u32>(m_paks.size() - 1);
     registerPak(idx);
-    TE_LOG_INFO("resource", "mount '%s': %u asset (sourceClass %u)", path, m_paks[idx].header().entryCount,
-                m_paks[idx].header().sourceClass);
     return static_cast<i32>(idx);
 }
 
-i32 ResourceSystem::mountPakFromMemory(Span<const u8> bytes) {
+i32 ResourceSystem::mountPakFromFile(platform::FileHandle file, u64 offset, u64 size, const char* debugName) {
     TE_ASSERT(m_initialized);
     PakFile pak;
-    if (!pak.openFromMemory(bytes, m_config.allowReferenceAssets)) {
+    if (!pak.openFromFile(file, offset, size, m_config.allowReferenceAssets, m_config.pakMode, debugName)) {
+        return -1;
+    }
+    m_paks.pushBack(std::move(pak));
+    const u32 idx = static_cast<u32>(m_paks.size() - 1);
+    registerPak(idx);
+    return static_cast<i32>(idx);
+}
+
+i32 ResourceSystem::mountPakFromMemory(Span<const u8> bytes, bool copy) {
+    TE_ASSERT(m_initialized);
+    PakFile pak;
+    if (!pak.openFromMemory(bytes, m_config.allowReferenceAssets, copy)) {
         return -1;
     }
     m_paks.pushBack(std::move(pak));
@@ -94,13 +107,18 @@ i32 ResourceSystem::mountPakFromMemory(Span<const u8> bytes) {
 }
 
 void ResourceSystem::registerPak(u32 pakIndex) {
-    const Span<const PakEntry> entries = m_paks[pakIndex].entries();
+    const PakFile& pak = m_paks[pakIndex];
+    const Span<const PakEntry> entries = pak.entries();
     m_registry.reserve(m_registry.size() + static_cast<u32>(entries.size()));
     for (usize i = 0; i < entries.size(); ++i) {
         m_registry.insert(entries[i].id, Entry{pakIndex, static_cast<u32>(i)}); // pak sau ghi de
     }
     m_stats.paksMounted = static_cast<u32>(m_paks.size());
     m_stats.assetsRegistered = m_registry.size();
+    m_stats.pakResidentBytes += pak.residentBytes();
+    m_stats.pakMappedBytes += pak.mappedBytes();
+    TE_LOG_INFO("resource", "mount '%s': %u asset, %.1f MB, %s (sourceClass %u)", pak.path(), pak.header().entryCount,
+                static_cast<double>(pak.fileSize()) / 1e6, pakOpenModeName(pak.mode()), pak.header().sourceClass);
 }
 
 void ResourceSystem::fill(const Entry& e, AssetInfo& out) const noexcept {
@@ -139,6 +157,7 @@ bool ResourceSystem::loadBlob(AssetId id, Vector<u8>& out, AssetType expected) {
     }
     ++m_stats.loads;
     m_stats.bytesLoaded += pe.rawSize;
+    m_stats.bytesCompressed += pe.compressedSize;
     return true;
 }
 
@@ -148,7 +167,7 @@ bool ResourceSystem::loadBlob(AssetId id, Vector<u8>& out, AssetType expected) {
 void ResourceSystem::loadJob(void* data, u32 index) {
     TE_UNUSED(index);
     LoadSlot* s = static_cast<LoadSlot*>(data);
-    const bool ok = PakFile::decodeEntry(s->entry, s->src, s->blob, s->debugName);
+    const bool ok = PakFile::decodeEntry(s->entry, s->src, s->scratch, s->blob, s->debugName);
     s->state.store(static_cast<u32>(ok ? LoadState::Done : LoadState::Failed), std::memory_order_release);
 }
 
@@ -175,7 +194,8 @@ void ResourceSystem::freeSlot(u32 index) {
         s.gen = 1;
     }
     s.blob = Vector<u8>(systemAllocator(), MemTag::Resource); // tra bo nho (khong giu capacity)
-    s.src = Span<const u8>();
+    s.scratch = Vector<u8>(systemAllocator(), MemTag::Resource);
+    s.src = PakEntrySource{};
     s.id = kInvalidAssetId;
     s.state.store(0, std::memory_order_relaxed);
     m_freeSlots.pushBack(index);
@@ -223,7 +243,7 @@ LoadRequestResult ResourceSystem::requestLoad(AssetId id, LoadHandle& out, Asset
     s.released = false;
     s.id = id;
     s.entry = pe;
-    s.src = pak.entryBytes(pe);
+    s.src = pak.entrySource(pe);
     s.debugName = pak.entryPath(pe);
     s.state.store(static_cast<u32>(LoadState::Loading), std::memory_order_release);
     ++m_stats.asyncRequests;
@@ -260,6 +280,7 @@ bool ResourceSystem::takeBlob(LoadHandle h, Vector<u8>& out) {
     out = std::move(s->blob);
     s->blob = Vector<u8>(systemAllocator(), MemTag::Resource);
     m_stats.bytesLoaded += s->entry.rawSize;
+    m_stats.bytesCompressed += s->entry.compressedSize;
     freeSlot(idx);
     return true;
 }

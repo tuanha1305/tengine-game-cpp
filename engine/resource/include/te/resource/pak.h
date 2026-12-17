@@ -1,25 +1,49 @@
 #pragma once
-// Doc pak (runtime) va ghi pak (cooker/test). Doc: nap toan bo file vao RAM (Phase 1: mmap/stream sau).
+// Doc pak (runtime) va ghi pak (cooker/test).
+// Doc co 3 che do: Mapped (mmap, trang nap khi cham, OS tu tha; mac dinh), Stream (pread tung entry vao scratch
+// cua yeu cau, khong giu gi trong RAM ngoai table), Memory (copy ca file; test/asset nhung).
 #include <te/core/containers/hash_map.h>
 #include <te/core/containers/vector.h>
+#include <te/platform/platform.h>
 #include <te/resource/asset_format.h>
 
 namespace te::resource {
 
+enum class PakOpenMode : u8 { Auto = 0, Mapped, Stream, Memory };
+TE_API const char* pakOpenModeName(PakOpenMode m) noexcept;
+
+// Nguon byte nen cua 1 entry, lay 1 lan tren main thread, dung tren worker (on dinh khi pak con mo).
+struct PakEntrySource {
+    const u8* bytes = nullptr; // Mapped/Memory: tro thang vao du lieu
+    platform::FileHandle file; // Stream: doc tai offset
+    u64 offset = 0;
+    bool mapped = false; // bytes thuoc vung map: sau khi giai nen tha trang (releaseMappedPages)
+};
+
 class PakFile {
 public:
     PakFile() = default;
-    ~PakFile() = default;
+    ~PakFile() { close(); }
     TE_NONCOPYABLE(PakFile);
-    PakFile(PakFile&&) noexcept = default;
-    PakFile& operator=(PakFile&&) noexcept = default;
+    TE_API PakFile(PakFile&& o) noexcept;
+    TE_API PakFile& operator=(PakFile&& o) noexcept;
 
-    // Doc file tu disk va kiem tra header/table. allowReference=false -> tu choi pak Reference.
-    TE_API bool open(const char* path, bool allowReference);
-    // Dung bo nho co san (vd test, asset nhung). Copy du lieu.
-    TE_API bool openFromMemory(Span<const u8> bytes, bool allowReference);
+    // Mo file tu disk va kiem tra header/table. allowReference=false -> tu choi pak Reference.
+    // Auto: Mapped, khong map duoc -> Stream.
+    TE_API bool open(const char* path, bool allowReference, PakOpenMode mode = PakOpenMode::Auto);
+    // Pak nam trong file da mo tai [offset, offset + size) (vd APK assets qua AAsset_openFileDescriptor64).
+    // PakFile so huu file (dong khi close). Memory -> doc ca vung vao RAM roi dong file.
+    TE_API bool openFromFile(platform::FileHandle file, u64 offset, u64 size, bool allowReference,
+                             PakOpenMode mode = PakOpenMode::Auto, const char* debugName = "<file>");
+    // Dung bo nho co san. copy=false: muon vung bytes (phai song lau hon PakFile).
+    TE_API bool openFromMemory(Span<const u8> bytes, bool allowReference, bool copy = true);
     TE_API void close();
-    bool isOpen() const noexcept { return !m_entries.empty() || m_opened; }
+    bool isOpen() const noexcept { return m_opened; }
+    PakOpenMode mode() const noexcept { return m_mode; }
+    u64 fileSize() const noexcept { return m_size; }
+    // Byte dang chiem heap vi pak (Memory copy). Mapped/Stream: 0 (mapped tinh rieng qua mappedBytes()).
+    u64 residentBytes() const noexcept { return m_bytes.size(); }
+    u64 mappedBytes() const noexcept { return m_mapping.size; }
 
     const PakHeader& header() const noexcept { return m_header; }
     Span<const PakEntry> entries() const noexcept { return m_entries.span(); }
@@ -27,18 +51,28 @@ public:
     TE_API const char* entryPath(const PakEntry& e) const noexcept;
     // Giai nen entry vao out (resize ve rawSize). false neu hong.
     TE_API bool read(const PakEntry& e, Vector<u8>& out) const;
-    // Vung byte nen cua entry (on dinh khi pak con mo; worker giu con tro nay de giai nen ngoai main thread).
-    Span<const u8> entryBytes(const PakEntry& e) const noexcept {
-        return Span<const u8>(m_bytes.data() + e.offset, e.compressedSize);
-    }
-    // Giai nen tu vung byte da lay bang entryBytes (thread-safe, khong dung trang thai PakFile). debugName de log.
+    TE_API PakEntrySource entrySource(const PakEntry& e) const noexcept;
+    // Giai nen tu nguon (thread-safe, khong dung trang thai PakFile). Stream: doc nen vao scratch truoc.
+    TE_API static bool decodeEntry(const PakEntry& e, const PakEntrySource& src, Vector<u8>& scratch, Vector<u8>& out,
+                                   const char* debugName);
+    // Giai nen tu vung byte nen co san.
     TE_API static bool decodeEntry(const PakEntry& e, Span<const u8> src, Vector<u8>& out, const char* debugName);
     const char* path() const noexcept { return m_path; }
 
 private:
     bool parse(bool allowReference);
-    Vector<u8> m_bytes;
+    bool readRange(u64 offset, void* dst, usize size) const;
+    void moveFrom(PakFile& o) noexcept;
+
+    PakOpenMode m_mode = PakOpenMode::Memory;
+    platform::FileHandle m_file;
+    platform::FileMapping m_mapping;
+    u64 m_offset = 0; // dau pak trong file
+    u64 m_size = 0;   // kich thuoc pak
+    const u8* m_data = nullptr; // Mapped/Memory: dau pak
+    Vector<u8> m_bytes;         // Memory copy
     Vector<PakEntry> m_entries;
+    Vector<char> m_strings;
     HashMap<AssetId, u32> m_index;
     PakHeader m_header;
     char m_path[260] = {};

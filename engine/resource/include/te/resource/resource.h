@@ -1,7 +1,8 @@
 #pragma once
 // Module resource: AssetRegistry, VFS/pak, loader, source class (docs/02 §4.5).
 // Phase 1: mount nhieu pak, tra cuu AssetId, nap blob dong bo (loadBlob) hoac async theo job
-// (requestLoad -> worker giai nen zstd -> takeBlob tren main thread). Refcount/budget/LRU, mmap: lat sau.
+// (requestLoad -> worker giai nen zstd -> takeBlob tren main thread). Pak mo mmap (mac dinh) hoac stream pread:
+// RAM chi giu table; byte nen chi cham tren worker luc giai nen. Refcount/budget/LRU nam o cache GPU cua renderer.
 #include <te/core/containers/hash_map.h>
 #include <te/core/containers/vector.h>
 #include <te/core/jobs/job_system.h>
@@ -20,6 +21,8 @@ struct ResourceConfig {
     JobSystem* jobs = nullptr;
     // So yeu cau async dang song toi da (slot co dinh, khong cap phat khi chay). Vuot -> LoadRequestResult::Busy.
     u32 maxAsyncLoads = 256;
+    // Cach mo pak tu file (mountPak/mountPakFromFile): Auto = mmap, fallback stream.
+    PakOpenMode pakMode = PakOpenMode::Auto;
 };
 
 struct ResourceStats {
@@ -31,6 +34,9 @@ struct ResourceStats {
     u32 asyncRequests = 0;
     u32 asyncInFlight = 0; // slot dang chiem (dang giai nen hoac cho takeBlob)
     u32 asyncFailed = 0;
+    u64 pakResidentBytes = 0; // pak copy trong RAM (Memory)
+    u64 pakMappedBytes = 0;   // pak map (ao; trang thuc do OS quyet)
+    u64 bytesCompressed = 0;  // byte nen da doc/giai (ca dong bo lan async)
 };
 
 // Yeu cau nap async. Handle 0 = khong hop le.
@@ -64,7 +70,10 @@ public:
 
     // Mount pak tu file; asset trung id voi pak truoc -> pak sau thang (cache/patch > apk). Tra ve index pak.
     TE_API i32 mountPak(const char* path);
-    TE_API i32 mountPakFromMemory(Span<const u8> bytes);
+    // Pak trong file da mo (vd APK assets: AAsset_openFileDescriptor64 -> fileFromPosixFd). ResourceSystem so huu file.
+    TE_API i32 mountPakFromFile(platform::FileHandle file, u64 offset, u64 size, const char* debugName);
+    // copy=false: muon bytes (phai song den shutdown).
+    TE_API i32 mountPakFromMemory(Span<const u8> bytes, bool copy = true);
     TE_API u32 pakCount() const noexcept { return static_cast<u32>(m_paks.size()); }
     TE_API const PakFile& pak(u32 index) const noexcept { return m_paks[index]; }
 
@@ -109,11 +118,12 @@ private:
         u32 gen = 1;
         AssetId id = kInvalidAssetId;
         PakEntry entry{};
-        Span<const u8> src;       // byte nen trong PakFile (on dinh khi pak con mount)
+        PakEntrySource src;       // nguon byte nen (on dinh khi pak con mount)
         const char* debugName = "";
         bool used = false;
         bool released = false;    // caller da bo; tra slot khi job xong
         Vector<u8> blob;
+        Vector<u8> scratch;       // byte nen khi stream
     };
     static void loadJob(void* data, u32 index);
     void registerPak(u32 pakIndex);

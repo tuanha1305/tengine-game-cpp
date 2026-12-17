@@ -239,3 +239,114 @@ TEST_CASE("resource: nap async qua job (requestLoad/takeBlob)") {
         rs.shutdown();
     }
 }
+
+TEST_CASE("resource: pak tu file - mapped / stream / memory + async stream") {
+    PakWriter w;
+    w.setSourceClass(SourceClass::Production);
+    const u32 kCount = 24;
+    Vector<Vector<u8>> blobs;
+    for (u32 i = 0; i < kCount; ++i) {
+        Vector<u8> b;
+        b.resize(i == 0 ? 16 : 5000 + i * 911); // blob 0 nho -> khong nen (doc thang)
+        for (usize k = 0; k < b.size(); ++k) {
+            b[k] = static_cast<u8>((k * (i + 3) / 4 + i) & 0xFF);
+        }
+        char name[32];
+        std::snprintf(name, sizeof(name), "f/%u", i);
+        REQUIRE(w.add(name, AssetType::Unknown, b.span()));
+        blobs.pushBack(std::move(b));
+    }
+    const char* path = "te_test_pak_modes.pak";
+    REQUIRE(w.writeFile(path));
+    Vector<u8> bytes;
+    REQUIRE(w.build(bytes));
+
+    const PakOpenMode modes[3] = {PakOpenMode::Mapped, PakOpenMode::Stream, PakOpenMode::Memory};
+    for (PakOpenMode mode : modes) {
+        CAPTURE(pakOpenModeName(mode));
+        PakFile pak;
+        REQUIRE(pak.open(path, true, mode));
+        CHECK(pak.mode() == mode);
+        CHECK(pak.fileSize() == bytes.size());
+        CHECK(pak.header().entryCount == kCount);
+        CHECK((pak.residentBytes() == bytes.size()) == (mode == PakOpenMode::Memory));
+        CHECK((pak.mappedBytes() == bytes.size()) == (mode == PakOpenMode::Mapped));
+        Vector<u8> out;
+        for (u32 i = 0; i < kCount; i += 5) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "f/%u", i);
+            const PakEntry* e = pak.find(makeAssetId(name));
+            REQUIRE(e);
+            CHECK(std::strcmp(pak.entryPath(*e), name) == 0);
+            REQUIRE(pak.read(*e, out));
+            CHECK(out.size() == blobs[i].size());
+            CHECK(std::memcmp(out.data(), blobs[i].data(), out.size()) == 0);
+        }
+        CHECK(pak.find(makeAssetId("f/0"))->compression == static_cast<u8>(PakCompression::None));
+        // move giu nguyen nguon
+        PakFile moved(std::move(pak));
+        CHECK(!pak.isOpen());
+        CHECK(moved.isOpen());
+        REQUIRE(moved.read(*moved.find(makeAssetId("f/9")), out));
+        CHECK(out.size() == blobs[9].size());
+        CHECK(std::memcmp(out.data(), blobs[9].data(), out.size()) == 0);
+    }
+    // muon bo nho (khong copy)
+    {
+        PakFile pak;
+        REQUIRE(pak.openFromMemory(bytes.span(), true, false));
+        CHECK(pak.residentBytes() == 0);
+        Vector<u8> out;
+        REQUIRE(pak.read(*pak.find(makeAssetId("f/3")), out));
+        CHECK(std::memcmp(out.data(), blobs[3].data(), out.size()) == 0);
+    }
+    // ResourceSystem stream + job: worker pread + giai nen
+    {
+        JobSystem jobs;
+        JobSystem::Config jc;
+        jc.workerCount = 2;
+        REQUIRE(jobs.init(jc));
+        ResourceSystem rs;
+        ResourceConfig cfg;
+        cfg.jobs = &jobs;
+        cfg.pakMode = PakOpenMode::Stream;
+        REQUIRE(rs.init(cfg));
+        REQUIRE(rs.mountPak(path) == 0);
+        CHECK(rs.pak(0).mode() == PakOpenMode::Stream);
+        CHECK(rs.stats().pakResidentBytes == 0);
+        CHECK(rs.stats().pakMappedBytes == 0);
+        Vector<LoadHandle> handles;
+        handles.resize(kCount);
+        for (u32 i = 0; i < kCount; ++i) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "f/%u", i);
+            REQUIRE(rs.requestLoad(makeAssetId(name), handles[i]) == LoadRequestResult::Ok);
+        }
+        rs.waitLoads();
+        Vector<u8> out;
+        for (u32 i = 0; i < kCount; ++i) {
+            REQUIRE(rs.loadState(handles[i]) == LoadState::Done);
+            REQUIRE(rs.takeBlob(handles[i], out));
+            CHECK(out.size() == blobs[i].size());
+            CHECK(std::memcmp(out.data(), blobs[i].data(), out.size()) == 0);
+        }
+        CHECK(rs.stats().bytesCompressed > 0);
+        CHECK(rs.stats().bytesCompressed < rs.stats().bytesLoaded);
+        rs.shutdown();
+        jobs.shutdown();
+    }
+    // mmap mac dinh (Auto)
+    {
+        ResourceSystem rs;
+        ResourceConfig cfg;
+        REQUIRE(rs.init(cfg));
+        REQUIRE(rs.mountPak(path) == 0);
+        CHECK(rs.pak(0).mode() == PakOpenMode::Mapped);
+        CHECK(rs.stats().pakMappedBytes == bytes.size());
+        Vector<u8> out;
+        REQUIRE(rs.loadBlob(makeAssetId("f/11"), out));
+        CHECK(std::memcmp(out.data(), blobs[11].data(), out.size()) == 0);
+        rs.shutdown();
+    }
+    std::remove(path);
+}

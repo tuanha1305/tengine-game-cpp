@@ -53,6 +53,10 @@ shared nên APK sample dùng `c++_shared` (thêm `libc++_shared.so`). `vsync = f
 Kéo file nhị phân từ máy phải dùng `adb exec-out run-as <pkg> cat files/x.ppm > x.ppm` (`adb shell` trên
 Windows đổi LF→CRLF, ảnh bị lệch kênh màu theo dải).
 
+Pak trong APK để `noCompress "pak"` (zstd bên trong rồi) → `AAsset_openFileDescriptor64` cho fd + offset → `mountPakFromFile` mmap
+thẳng, không copy vào heap (MuMu: `.apk mmap` PSS 7 MB sau khi thả trang, native heap 10,8 MB); asset bị nén thì fallback
+đọc buffer → `mountPakFromMemory`.
+
 Sample 10 (`viewer`, 2026-12-17, MuMu): pak `008_SZ` ASTC 6×6 9,0 MB đọc từ `AAssetManager` 51 ms, nạp scene + upload GPU
 618 ms (Vulkan) / 314 ms (GLES3), 16,7 ms/frame cả hai backend (vsync 60; cull 0,3–0,5 ms, record 0,3 ms Vulkan / 1,2 ms
 GLES3), 185 draw call, 7,3 MB texture ASTC nạp thẳng (`caps.astc = 1`). Lớp dịch Vulkan của MuMu báo `dev tex 117 MB` vì

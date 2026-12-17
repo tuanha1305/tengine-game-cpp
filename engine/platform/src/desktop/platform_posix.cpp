@@ -1,12 +1,19 @@
 // Dung cho Linux, macOS (desktop) va lam nen cho Android/iOS.
 #include <te/platform/platform.h>
 
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #if defined(__APPLE__)
+#include <mach/mach.h>
 #include <sys/sysctl.h>
+#else
+#include <cstdio>
 #endif
 
 namespace te::platform {
@@ -75,6 +82,142 @@ u64 queryAvailableMemoryBytes() {
     const long pageSize = sysconf(_SC_PAGE_SIZE);
     return (pages > 0 && pageSize > 0) ? static_cast<u64>(pages) * static_cast<u64>(pageSize) : 0;
 #endif
+}
+
+u64 queryProcessResidentBytes() {
+#if defined(__APPLE__)
+    mach_task_basic_info info;
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &count) !=
+        KERN_SUCCESS) {
+        return 0;
+    }
+    return info.resident_size;
+#else
+    std::FILE* f = std::fopen("/proc/self/statm", "r");
+    if (!f) {
+        return 0;
+    }
+    unsigned long total = 0, resident = 0;
+    const int n = std::fscanf(f, "%lu %lu", &total, &resident);
+    std::fclose(f);
+    const long pageSize = sysconf(_SC_PAGE_SIZE);
+    return (n == 2 && pageSize > 0) ? static_cast<u64>(resident) * static_cast<u64>(pageSize) : 0;
+#endif
+}
+
+usize fileMappingGranularity() {
+    const long p = sysconf(_SC_PAGE_SIZE);
+    return p > 0 ? static_cast<usize>(p) : 4096u;
+}
+
+namespace {
+bool fdSize(int fd, u64& sizeOut) {
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        return false;
+    }
+    sizeOut = static_cast<u64>(st.st_size);
+    return true;
+}
+} // namespace
+
+bool openFileRead(const char* path, FileHandle& out, u64& sizeOut) {
+    out = FileHandle{};
+    if (!path) {
+        return false;
+    }
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    if (!fdSize(fd, sizeOut)) {
+        ::close(fd);
+        return false;
+    }
+    out.os = reinterpret_cast<void*>(static_cast<intptr_t>(fd) + 1);
+    return true;
+}
+
+bool fileFromPosixFd(int fd, FileHandle& out, u64& sizeOut) {
+    out = FileHandle{};
+    if (fd < 0 || !fdSize(fd, sizeOut)) {
+        return false;
+    }
+    out.os = reinterpret_cast<void*>(static_cast<intptr_t>(fd) + 1);
+    return true;
+}
+
+void closeFile(FileHandle& f) {
+    if (f.os) {
+        ::close(static_cast<int>(reinterpret_cast<intptr_t>(f.os) - 1));
+        f.os = nullptr;
+    }
+}
+
+bool readFileAt(FileHandle f, u64 offset, void* dst, usize size) {
+    if (!f.os) {
+        return false;
+    }
+    const int fd = static_cast<int>(reinterpret_cast<intptr_t>(f.os) - 1);
+    u8* p = static_cast<u8*>(dst);
+    while (size > 0) {
+        const ssize_t got = ::pread(fd, p, size, static_cast<off_t>(offset));
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (got == 0) {
+            return false;
+        }
+        p += got;
+        offset += static_cast<u64>(got);
+        size -= static_cast<usize>(got);
+    }
+    return true;
+}
+
+bool mapFileRead(FileHandle f, u64 offset, usize size, FileMapping& out) {
+    out = FileMapping{};
+    if (!f.os || size == 0) {
+        return false;
+    }
+    const int fd = static_cast<int>(reinterpret_cast<intptr_t>(f.os) - 1);
+    const u64 gran = fileMappingGranularity();
+    const u64 base = offset & ~(gran - 1);
+    const usize delta = static_cast<usize>(offset - base);
+    const usize mapSize = size + delta;
+    void* view = ::mmap(nullptr, mapSize, PROT_READ, MAP_PRIVATE, fd, static_cast<off_t>(base));
+    if (view == MAP_FAILED) {
+        return false;
+    }
+#if defined(MADV_RANDOM)
+    ::madvise(view, mapSize, MADV_RANDOM); // giai nen theo entry, khong doc tuan tu
+#endif
+    out.osBase = view;
+    out.osSize = mapSize;
+    out.data = static_cast<const u8*>(view) + delta;
+    out.size = size;
+    return true;
+}
+
+void releaseMappedPages(const void* p, usize size) {
+    if (!p || !size) {
+        return;
+    }
+    const usize gran = fileMappingGranularity();
+    const uintptr_t start = reinterpret_cast<uintptr_t>(p) & ~(gran - 1);
+    const uintptr_t end = (reinterpret_cast<uintptr_t>(p) + size + gran - 1) & ~(gran - 1);
+    ::madvise(reinterpret_cast<void*>(start), end - start, MADV_DONTNEED);
+}
+
+void unmapFile(FileMapping& m) {
+    if (m.osBase) {
+        ::munmap(m.osBase, m.osSize);
+    }
+    m = FileMapping{};
 }
 
 } // namespace te::platform
