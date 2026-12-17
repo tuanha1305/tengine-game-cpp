@@ -274,13 +274,21 @@ struct DeviceCaps {
     u32 maxUniformBufferRange = 16384;
     u32 maxBoundBindGroups = 4;
     u32 uniformBufferAlignment = 256;
+    Format swapchainFormat = Format::BGRA8_UNORM; // format that cua swapchain (pipeline phai khop)
     char gpuName[128] = "null";
     char driverInfo[128] = "";
 };
 
+// Tao surface tu window cua host (vd SDL_Vulkan_CreateSurface). instance = VkInstance, outSurface = VkSurfaceKHR*.
+using SurfaceCreateFn = bool (*)(void* instance, void* user, void* outSurface);
+
 struct DeviceDesc {
     Backend backend = Backend::Null;
-    void* nativeWindow = nullptr; // ANativeWindow* / CAMetalLayer* / HWND / ...
+    void* nativeWindow = nullptr; // Android: ANativeWindow*; iOS: CAMetalLayer*. Desktop dung createSurface.
+    SurfaceCreateFn createSurface = nullptr;
+    void* createSurfaceUser = nullptr;
+    const char* const* instanceExtensions = nullptr; // extension host yeu cau (VK_KHR_win32_surface, ...)
+    u32 instanceExtensionCount = 0;
     u32 width = 0, height = 0;
     bool enableValidation = false;
     bool vsync = true;

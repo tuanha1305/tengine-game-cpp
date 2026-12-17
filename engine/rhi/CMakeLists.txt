@@ -1,14 +1,19 @@
 set(TE_RHI_SOURCES src/rhi.cpp)
 set(TE_RHI_DEFS "")
+set(TE_RHI_PRIVATE_DEPS "")
 
 if(TE_RHI_NULL)
   list(APPEND TE_RHI_SOURCES src/null/null_device.cpp)
 endif()
-# Backend that: chi bat define khi da co source (Phase 0), tranh loi link symbol chua ton tai.
+# Backend that: chi bat define khi da co source, tranh loi link symbol chua ton tai.
 if(TE_RHI_VULKAN AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/vulkan_device.cpp)
-  list(APPEND TE_RHI_DEFS TE_RHI_VULKAN=1)
+  list(APPEND TE_RHI_DEFS TE_RHI_VULKAN=1 VK_NO_PROTOTYPES)
   file(GLOB _vk_src CONFIGURE_DEPENDS src/vulkan/*.cpp)
   list(APPEND TE_RHI_SOURCES ${_vk_src})
+  list(APPEND TE_RHI_PRIVATE_DEPS volk::volk Vulkan::Headers GPUOpen::VulkanMemoryAllocator)
+  # VMA implementation: header ben thu ba, tat warning rieng cho TU nay.
+  set_source_files_properties(src/vulkan/vma_impl.cpp PROPERTIES
+    COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
 endif()
 if(TE_RHI_METAL AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/metal/metal_device.mm)
   list(APPEND TE_RHI_DEFS TE_RHI_METAL=1)
@@ -25,6 +30,7 @@ te_add_module(rhi
   SOURCES ${TE_RHI_SOURCES}
   HEADERS include/te/rhi/rhi.h
   PUBLIC_DEPS te::core
+  PRIVATE_DEPS ${TE_RHI_PRIVATE_DEPS}
 )
 # Backend defines chi o PRIVATE: lop tren hoi qua isBackendCompiled(), khong #ifdef.
 if(TE_RHI_DEFS)

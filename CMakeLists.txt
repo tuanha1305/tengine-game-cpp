@@ -56,6 +56,7 @@ include(TePlatform)
 include(TeCompiler)
 include(TeModule)
 include(Dependencies)
+include(TeShaders)
 
 # ---------------------------------------------------------------------------
 # Engine modules (phu thuoc chi di xuong; xem docs/02-kien-truc-engine.md §2)

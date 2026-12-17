@@ -1,1 +1,2 @@
 add_subdirectory(00_headless)
+add_subdirectory(01_triangle)

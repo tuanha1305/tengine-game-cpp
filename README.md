@@ -30,7 +30,13 @@ cmake --preset windows-gcc-debug      # hoặc windows-msvc, linux-clang-debug, 
 cmake --build --preset windows-gcc-debug
 ctest --preset windows-gcc-debug
 ./build/windows-gcc-debug/samples/00_headless/sample_00_headless 300
+./build/windows-gcc-debug/samples/01_triangle/sample_01_triangle          # Vulkan + SDL3, tam giác xoay
 ```
+
+Lần configure đầu kéo SDL3, Vulkan-Headers, volk, VMA, glslang qua git (vài phút). Không cần Vulkan SDK:
+loader lấy từ driver, validation layer chỉ bật được khi đã cài SDK. Shader GLSL trong `shaders/` được
+glslang biên dịch ra `shaders/compiled/*.spv.h` lúc build desktop (header này commit, để build Android/iOS
+không cần glslang).
 
 Android: `ANDROID_NDK_HOME=... cmake --preset android-arm64`. iOS (trên macOS): `cmake --preset ios-arm64`.
 
@@ -39,8 +45,8 @@ Android: `ANDROID_NDK_HOME=... cmake --preset android-arm64`. iOS (trên macOS):
 ```
 engine/   core platform rhi resource renderer world animation physics vfx audio ui script net runtime
 framework/  MMO client stack (IGame)        tools/   cooker shaderc reflect unity_extract
-samples/    00_headless                     tests/   doctest
-shaders/    Slang modules                   platforms/ android ios desktop
+samples/    00_headless 01_triangle         tests/   doctest
+shaders/    GLSL (Phase 0) + compiled/      platforms/ android ios desktop
 ```
 
 Quy tắc phụ thuộc giữa module: chỉ đi xuống (xem `docs/02-kien-truc-engine.md` §2); `te_add_module()` trong
