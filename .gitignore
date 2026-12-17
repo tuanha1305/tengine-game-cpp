@@ -34,6 +34,10 @@ platforms/android/.gradle/
 platforms/android/**/build/
 platforms/android/local.properties
 platforms/android/.cxx/
+platforms/android/**/.cxx/
+platforms/android/gradle/wrapper/gradle-wrapper.jar
+platforms/android/gradlew
+platforms/android/gradlew.bat
 *.apk
 *.aab
 *.keystore

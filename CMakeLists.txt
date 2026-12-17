@@ -15,6 +15,7 @@ option(TE_ENABLE_ASSERTS  "Enable TE_ASSERT in all configs"            ON)
 option(TE_ENABLE_PROFILER "Enable Tracy profiler hooks"                OFF)
 option(TE_ENABLE_HOTRELOAD "Enable asset/shader hot-reload (desktop)"  ON)
 option(TE_WARNINGS_AS_ERRORS "Treat warnings as errors"                ON)
+option(TE_ANDROID_GAMEACTIVITY "Android: host GameActivity (prefab, chi khi build qua Gradle)" OFF)
 
 # Backends: mac dinh theo platform; co the bat tat tay.
 if(ANDROID)

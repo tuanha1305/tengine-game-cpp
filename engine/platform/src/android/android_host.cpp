@@ -1,0 +1,128 @@
+#include <te/core/assert.h>
+#include <te/core/log.h>
+#include <te/platform/android_host.h>
+
+#include <android/looper.h>
+#include <android/native_window.h>
+#include <game-activity/native_app_glue/android_native_app_glue.h>
+
+namespace te::platform {
+
+AndroidHost::AndroidHost(android_app* app) : m_app(app) {
+    TE_ASSERT(app);
+    app->userData = this;
+    app->onAppCmd = &AndroidHost::onAppCmd;
+}
+
+AndroidHost::~AndroidHost() {
+    if (m_app) {
+        m_app->userData = nullptr;
+        m_app->onAppCmd = nullptr;
+    }
+}
+
+void AndroidHost::onAppCmd(android_app* app, int32_t cmd) {
+    if (auto* self = static_cast<AndroidHost*>(app->userData)) {
+        self->handleCmd(cmd);
+    }
+}
+
+void AndroidHost::emit(AndroidEvent e) {
+    if (m_handler) {
+        m_handler(m_handlerUser, e);
+    }
+}
+
+void AndroidHost::refreshSize() {
+    if (m_window) {
+        const int32_t w = ANativeWindow_getWidth(m_window);
+        const int32_t h = ANativeWindow_getHeight(m_window);
+        m_width = w > 0 ? static_cast<u32>(w) : 0u;
+        m_height = h > 0 ? static_cast<u32>(h) : 0u;
+    } else {
+        m_width = m_height = 0;
+    }
+}
+
+void AndroidHost::handleCmd(int32_t cmd) {
+    switch (cmd) {
+    case APP_CMD_INIT_WINDOW:
+        m_window = m_app->window;
+        refreshSize();
+        TE_LOG_INFO("android", "INIT_WINDOW %ux%u", m_width, m_height);
+        emit(AndroidEvent::SurfaceReady);
+        break;
+    case APP_CMD_TERM_WINDOW:
+        // Window van con hop le trong callback nay; sau khi return glue se tra window cho Java.
+        TE_LOG_INFO("android", "TERM_WINDOW");
+        emit(AndroidEvent::SurfaceLost);
+        m_window = nullptr;
+        refreshSize();
+        break;
+    case APP_CMD_WINDOW_RESIZED:
+    case APP_CMD_CONFIG_CHANGED:
+        if (m_window) {
+            refreshSize();
+            TE_LOG_INFO("android", "RESIZED %ux%u", m_width, m_height);
+            emit(AndroidEvent::SurfaceResized);
+        }
+        break;
+    case APP_CMD_GAINED_FOCUS: m_focused = true; break;
+    case APP_CMD_LOST_FOCUS: m_focused = false; break;
+    case APP_CMD_RESUME:
+        m_resumed = true;
+        emit(AndroidEvent::Resume);
+        break;
+    case APP_CMD_PAUSE:
+        m_resumed = false;
+        emit(AndroidEvent::Pause);
+        break;
+    case APP_CMD_LOW_MEMORY:
+        TE_LOG_WARN("android", "LOW_MEMORY");
+        emit(AndroidEvent::LowMemory);
+        break;
+    case APP_CMD_DESTROY:
+        m_destroyed = true;
+        emit(AndroidEvent::Destroy);
+        break;
+    default: break;
+    }
+}
+
+bool AndroidHost::pollEvents(bool block) {
+    for (;;) {
+        android_poll_source* source = nullptr;
+        const int timeoutMs = block ? -1 : 0;
+        const int id = ALooper_pollOnce(timeoutMs, nullptr, nullptr, reinterpret_cast<void**>(&source));
+        if (id == ALOOPER_POLL_ERROR) {
+            TE_LOG_ERROR("android", "ALooper_pollOnce loi");
+            break;
+        }
+        if (source) {
+            source->process(m_app, source);
+        }
+        if (m_app->destroyRequested) {
+            m_destroyed = true;
+        }
+        if (id < 0 || m_destroyed) {
+            break; // het event (timeout/wake) hoac destroy
+        }
+        block = false; // da co 1 event, xa not phan con lai khong block
+    }
+    // Xa input buffer (bat buoc voi GameActivity de hang doi khong day). Input that: Phase 1.
+    if (android_input_buffer* ib = android_app_swap_input_buffers(m_app)) {
+        if (ib->motionEventsCount) {
+            android_app_clear_motion_events(ib);
+        }
+        if (ib->keyEventsCount) {
+            android_app_clear_key_events(ib);
+        }
+    }
+    return !m_destroyed;
+}
+
+const char* AndroidHost::internalDataPath() const {
+    return m_app && m_app->activity ? m_app->activity->internalDataPath : "";
+}
+
+} // namespace te::platform
