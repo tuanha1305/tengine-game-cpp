@@ -14,6 +14,7 @@ Base nội dung tham chiếu: `D:\tengine-unity\TEngine\resource3d` (không comm
 | 04 | [Ngân sách bộ nhớ & hiệu năng](docs/04-ngan-sach-bo-nho-hieu-nang.md) | Test matrix, budget RAM/frame/nội dung/dung lượng/pin/mạng và cơ chế thực thi |
 | 05 | [Roadmap](docs/05-roadmap.md) | 5 phase theo vertical slice, đội ngũ, mốc quyết định |
 | 06 | [Tài nguyên tham chiếu](docs/06-tai-nguyen-tham-chieu.md) | Khảo sát base Tân Thiên Long 3D (13 GB, 12k GLB, 214 cảnh): thống kê, ranh giới sử dụng, 14 bước tối ưu cooker, bộ test |
+| 07 | [UI (XML) & Script (Luau)](docs/07-ui-va-script.md) | Schema XML layout, pipeline XML → `.uib`, runtime UI + batcher, API Luau, data binding, ngân sách UI |
 
 ## Stack tóm tắt
 

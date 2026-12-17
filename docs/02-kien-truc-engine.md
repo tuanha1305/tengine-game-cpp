@@ -227,11 +227,11 @@ miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance at
 
 ### 4.11 `ui/`
 
-- Retained-mode tree: `Widget` (POD-ish) với layout Yoga, style (9-slice, màu, font), input hit test, anim (tween) chạy C++. Logic & data binding ở Luau.
+- Retained-mode tree: `Widget` (POD-ish) với layout Yoga, style (9-slice, màu, font), input hit test, anim (tween) chạy C++. Logic ở Luau; **data binding một chiều** từ ViewModel Luau → widget qua bảng binding cook sẵn.
 - Render: 1 vertex buffer dynamic, sort theo atlas & clip rect, **1–3 draw call toàn UI**; text atlas động FreeType (RGBA8 → R8 cho mask, MSDF cho chữ scale lớn), batch chữ chung atlas UI.
 - **Virtualized list** cho inventory/chat/ranking (chỉ tạo widget nhìn thấy).
 - Hỗ trợ safe area (notch), DPI scaling, 2 orientation nếu cần.
-- UI layout file sinh từ editor (ImGui-based) hoặc viết tay JSON → cook sang binary.
+- **Layout viết bằng XML** (`Screen/Panel/Row/List/...`, thuộc tính flexbox, `@tex/@str` reference, `{{binding}}`, `onTap="Handler"`), cook offline (pugixml) → `.uib` binary memcpy; runtime không parse XML; hot-reload XML trực tiếp ở dev build. Đặc tả đầy đủ: [07-ui-va-script.md](07-ui-va-script.md).
 
 ### 4.12 `script/` (Luau)
 

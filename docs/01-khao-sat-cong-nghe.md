@@ -117,7 +117,7 @@ Lý do: trên GPU tile-based (toàn bộ mobile), việc khai báo đúng `DONT_
 | NoesisGUI | XAML đẹp, nhưng trả phí & binary lớn. |
 | **Tự viết retained-mode UI + Yoga layout** | MMO UI rất nhiều (inventory, skill, chat, guild…), cần batching 1–3 draw call toàn UI, atlas, 9-slice, scroll ảo (virtualized list). |
 
-**Quyết định:** UI tự viết (retained, data-driven từ file JSON/binary, logic bằng Lua), layout **Yoga** (flexbox), text **FreeType** + atlas động (glyph cache) hoặc MSDF cho font UI; **HarfBuzz** bật khi cần Thái/Ả Rập (tiếng Việt NFC không cần shaping phức tạp). ImGui chỉ cho dev build.
+**Quyết định:** UI tự viết (retained), **layout mô tả bằng XML** (cú pháp gần Android layout/XAML, thuộc tính flexbox) cook offline sang binary `.uib`, logic bằng Luau với data binding; layout **Yoga** (flexbox), text **FreeType** + atlas động (glyph cache) hoặc MSDF cho font UI; **HarfBuzz** bật khi cần Thái/Ả Rập (tiếng Việt NFC không cần shaping phức tạp). Parser XML offline: pugixml. ImGui chỉ cho dev build. Đặc tả: [07-ui-va-script.md](07-ui-va-script.md).
 
 ### 4.9 Scripting (gameplay + hot-update)
 
@@ -188,7 +188,7 @@ Lý do: trên GPU tile-based (toàn bộ mobile), việc khai báo đúng `DONT_
 | Animation | ozz-animation | — |
 | Physics / Nav | Collision đơn giản tự viết + Recast/Detour; Jolt tuỳ chọn | — |
 | Audio | miniaudio | FMOD / Wwise |
-| UI | Tự viết + Yoga + FreeType (+HarfBuzz) | RmlUi |
+| UI | Tự viết, layout XML → `.uib`, Yoga + FreeType (+HarfBuzz) | RmlUi |
 | Script | Luau | Lua 5.4 |
 | Net | KCP/UDP + TCP fallback, libsodium, FlatBuffers | ENet |
 | Asset | glTF → binary riêng, meshoptimizer, KTX2/ASTC, zstd | — |
