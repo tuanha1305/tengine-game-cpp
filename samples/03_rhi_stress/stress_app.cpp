@@ -1,8 +1,12 @@
 #include "stress_app.h"
 
+#include "compiled/stress_dynamic_vert.msl.h"
 #include "compiled/stress_dynamic_vert.spv.h"
+#include "compiled/stress_frag.msl.h"
 #include "compiled/stress_frag.spv.h"
+#include "compiled/stress_instanced_vert.msl.h"
 #include "compiled/stress_instanced_vert.spv.h"
+#include "sample_util.h"
 
 #include <te/platform/platform.h>
 
@@ -154,14 +158,14 @@ bool StressApp::init(Device* dev, u32 objectCount) {
     // --- shaders ---
     ShaderDesc sd;
     sd.stage = ShaderStage::Vertex;
-    sd.bytecode = Span<const u8>(k_stress_dynamic_vert_spv, k_stress_dynamic_vert_spv_size);
+    sd.bytecode = sample::shaderFor(caps.backend, TE_SHADER_PAIR(stress_dynamic_vert));
     sd.debugName = "stress_dynamic.vert";
     m_vsDynamic = dev->createShader(sd);
-    sd.bytecode = Span<const u8>(k_stress_instanced_vert_spv, k_stress_instanced_vert_spv_size);
+    sd.bytecode = sample::shaderFor(caps.backend, TE_SHADER_PAIR(stress_instanced_vert));
     sd.debugName = "stress_instanced.vert";
     m_vsInstanced = dev->createShader(sd);
     sd.stage = ShaderStage::Fragment;
-    sd.bytecode = Span<const u8>(k_stress_frag_spv, k_stress_frag_spv_size);
+    sd.bytecode = sample::shaderFor(caps.backend, TE_SHADER_PAIR(stress_frag));
     sd.debugName = "stress.frag";
     m_fs = dev->createShader(sd);
 

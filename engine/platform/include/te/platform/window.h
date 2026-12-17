@@ -9,7 +9,8 @@ struct WindowDesc {
     const char* title = "TEngine";
     u32 width = 1280, height = 720;
     bool resizable = true;
-    bool vulkan = true;
+    bool vulkan = true; // SDL_WINDOW_VULKAN (desktop Vulkan)
+    bool metal = false; // SDL_WINDOW_METAL (macOS): metalLayer() tra ve CAMetalLayer*
 };
 
 enum class KeyCode : u16 { Unknown = 0, Escape, Space, Enter, Left, Right, Up, Down, W, A, S, D, Q, E, F1, F2, F3, Count };
@@ -49,8 +50,12 @@ public:
     // Dung lam DeviceDesc::createSurface voi user = Window*
     static bool surfaceCreateThunk(void* instance, void* user, void* outSurface);
 
+    // Metal (macOS): CAMetalLayer* cho DeviceDesc::nativeWindow; tao view lan dau goi. nullptr neu khong ho tro.
+    void* metalLayer();
+
 private:
-    void* m_window = nullptr; // SDL_Window*
+    void* m_window = nullptr;    // SDL_Window*
+    void* m_metalView = nullptr; // SDL_MetalView
     InputState m_input;
     u32 m_width = 0, m_height = 0, m_pixelWidth = 0, m_pixelHeight = 0;
 };

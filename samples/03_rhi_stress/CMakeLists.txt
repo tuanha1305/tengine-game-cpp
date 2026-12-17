@@ -1,3 +1,4 @@
+include_directories(${CMAKE_SOURCE_DIR}/samples/common)
 set(_srcs stress_app.cpp stress_app.h)
 set(_shaders ${CMAKE_SOURCE_DIR}/shaders/stress_dynamic.vert ${CMAKE_SOURCE_DIR}/shaders/stress_instanced.vert
              ${CMAKE_SOURCE_DIR}/shaders/stress.frag)

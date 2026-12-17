@@ -134,11 +134,11 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
         !createAllocator() || !createFrames() || !createDescriptorPool()) {
         return false;
     }
-    if (!createSwapchain()) {
+    if (!headless() && !createSwapchain()) {
         TE_LOG_WARN("vk", "Swapchain chua tao duoc (cua so 0x0?), se thu lai o beginFrame");
     }
-    TE_LOG_INFO("vk", "Vulkan device san sang: %s (frames in flight %u, vsync %d)", m_caps.gpuName, m_framesInFlight,
-                m_vsync ? 1 : 0);
+    TE_LOG_INFO("vk", "Vulkan device san sang: %s (frames in flight %u, vsync %d%s)", m_caps.gpuName, m_framesInFlight,
+                m_vsync ? 1 : 0, headless() ? ", headless" : "");
     return true;
 }
 
@@ -172,7 +172,8 @@ bool VulkanDevice::createInstance(const DeviceDesc& desc) {
     for (u32 i = 0; i < desc.instanceExtensionCount; ++i) {
         exts.pushBack(desc.instanceExtensions[i]);
     }
-    if (desc.instanceExtensionCount == 0) {
+    const bool wantSurface = desc.createSurface != nullptr || desc.nativeWindow != nullptr;
+    if (desc.instanceExtensionCount == 0 && wantSurface) {
         exts.pushBack(VK_KHR_SURFACE_EXTENSION_NAME);
 #if defined(TE_PLATFORM_ANDROID)
         exts.pushBack("VK_KHR_android_surface");
@@ -267,8 +268,9 @@ bool VulkanDevice::createSurface(const DeviceDesc& desc) {
         return true;
     }
 #endif
-    TE_LOG_ERROR("vk", "DeviceDesc thieu createSurface/nativeWindow");
-    return false;
+    TE_LOG_INFO("vk", "Khong co surface: device headless (offscreen)");
+    m_surface = VK_NULL_HANDLE;
+    return true;
 }
 
 bool VulkanDevice::pickPhysicalDevice() {
@@ -299,8 +301,10 @@ bool VulkanDevice::pickPhysicalDevice() {
         vkGetPhysicalDeviceQueueFamilyProperties(pd, &qCount, qs.data());
         u32 family = ~0u;
         for (u32 i = 0; i < qCount; ++i) {
-            VkBool32 present = VK_FALSE;
-            vkGetPhysicalDeviceSurfaceSupportKHR(pd, i, m_surface, &present);
+            VkBool32 present = VK_TRUE;
+            if (m_surface) {
+                vkGetPhysicalDeviceSurfaceSupportKHR(pd, i, m_surface, &present);
+            }
             if ((qs[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && present) {
                 family = i;
                 break;
@@ -384,7 +388,7 @@ bool VulkanDevice::createLogicalDevice() {
     ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     ci.queueCreateInfoCount = 1;
     ci.pQueueCreateInfos = &qci;
-    ci.enabledExtensionCount = 1;
+    ci.enabledExtensionCount = headless() ? 0u : 1u;
     ci.ppEnabledExtensionNames = exts;
     ci.pEnabledFeatures = &feats;
     const VkResult r = vkCreateDevice(m_physical, &ci, nullptr, &m_device);
@@ -660,7 +664,7 @@ void VulkanDevice::destroySwapchain(bool deferred) {
 // ---------------------------------------------------------------------------
 bool VulkanDevice::beginFrame() {
     TE_ASSERT(!m_frameOpen, "beginFrame goi 2 lan");
-    if (m_swapchainDirty || !m_swapchain) {
+    if (!headless() && (m_swapchainDirty || !m_swapchain)) {
         vkDeviceWaitIdle(m_device);
         if (!createSwapchain()) {
             return false;
@@ -673,17 +677,20 @@ bool VulkanDevice::beginFrame() {
         flushGarbage(m_frameIndex - m_framesInFlight);
     }
 
-    const VkResult r = vkAcquireNextImageKHR(m_device, m_swapchain, ~0ull, f.imageAvailable, VK_NULL_HANDLE, &m_imageIndex);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-        m_swapchainDirty = true;
-        return false;
-    }
-    if (r == VK_SUBOPTIMAL_KHR) {
-        // SUBOPTIMAL cung xay ra khi preTransform != currentTransform (compositor xoay ho): khong tao lai vi the.
-        m_swapchainDirty = surfaceExtentChanged();
-    } else if (r != VK_SUCCESS) {
-        TE_LOG_ERROR("vk", "vkAcquireNextImageKHR: %s", resultName(r));
-        return false;
+    if (!headless()) {
+        const VkResult r =
+            vkAcquireNextImageKHR(m_device, m_swapchain, ~0ull, f.imageAvailable, VK_NULL_HANDLE, &m_imageIndex);
+        if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+            m_swapchainDirty = true;
+            return false;
+        }
+        if (r == VK_SUBOPTIMAL_KHR) {
+            // SUBOPTIMAL cung xay ra khi preTransform != currentTransform (compositor xoay ho): khong tao lai vi the.
+            m_swapchainDirty = surfaceExtentChanged();
+        } else if (r != VK_SUCCESS) {
+            TE_LOG_ERROR("vk", "vkAcquireNextImageKHR: %s", resultName(r));
+            return false;
+        }
     }
     TE_VK_CHECK(vkResetFences(m_device, 1, &f.fence));
     TE_VK_CHECK(vkResetCommandPool(m_device, f.pool, 0));
@@ -691,12 +698,15 @@ bool VulkanDevice::beginFrame() {
     m_pending.clear();
     m_stats.drawCalls = m_stats.dispatches = m_stats.renderPasses = 0;
     m_frameOpen = true;
-    m_imageAcquiredPending = true;
+    m_imageAcquiredPending = !headless();
     return true;
 }
 
 TextureHandle VulkanDevice::swapchainTexture() {
     TE_ASSERT(m_frameOpen, "swapchainTexture() ngoai frame");
+    if (headless()) {
+        return {};
+    }
     return m_swapchainImages[m_imageIndex];
 }
 
@@ -730,6 +740,14 @@ void VulkanDevice::submit(Span<CommandList* const> lists) {
 void VulkanDevice::endFrame() {
     TE_ASSERT(m_frameOpen, "endFrame khi chua beginFrame");
     FrameCtx& f = frame();
+    if (headless()) {
+        submitPending(f.fence, VK_NULL_HANDLE); // submit rong van ok: fence de beginFrame cho
+        m_frameOpen = false;
+        ++m_frameIndex;
+        m_frameSlot = static_cast<u32>(m_frameIndex % m_framesInFlight);
+        purgeFramebuffers();
+        return;
+    }
 
     // Dam bao swapchain image o PRESENT_SRC (frame khong ve gi van present duoc)
     TextureRes* sw = m_textures.get(m_swapchainImages[m_imageIndex]);
@@ -775,7 +793,7 @@ void VulkanDevice::waitIdle() {
 }
 
 void VulkanDevice::resize(u32 width, u32 height) {
-    if (width != m_width || height != m_height) {
+    if (!headless() && (width != m_width || height != m_height)) {
         m_width = width;
         m_height = height;
         m_swapchainDirty = true;
@@ -1024,10 +1042,29 @@ void VulkanDevice::submitPending(VkFence fence, VkSemaphore signal) {
 
 bool VulkanDevice::readbackSwapchain(Vector<u8>& out, u32& w, u32& h) {
     TE_ASSERT(m_frameOpen, "readbackSwapchain: goi giua beginFrame/endFrame");
-    TextureRes* sw = m_textures.get(m_swapchainImages[m_imageIndex]);
-    if (!sw || !m_frameOpen) {
+    if (headless() || !m_frameOpen) {
         return false;
     }
+    TextureRes* sw = m_textures.get(m_swapchainImages[m_imageIndex]);
+    return sw && readbackImage(*sw, out, w, h);
+}
+
+bool VulkanDevice::readbackTexture(TextureHandle texture, Vector<u8>& out, u32& w, u32& h) {
+    TE_ASSERT(m_frameOpen, "readbackTexture: goi giua beginFrame/endFrame");
+    TextureRes* t = m_textures.get(texture);
+    if (!t || !m_frameOpen) {
+        return false;
+    }
+    if (t->vkFormat != VK_FORMAT_B8G8R8A8_UNORM && t->vkFormat != VK_FORMAT_B8G8R8A8_SRGB &&
+        t->vkFormat != VK_FORMAT_R8G8B8A8_UNORM && t->vkFormat != VK_FORMAT_R8G8B8A8_SRGB) {
+        TE_LOG_ERROR("vk", "readbackTexture: chi ho tro RGBA8/BGRA8");
+        return false;
+    }
+    return readbackImage(*t, out, w, h);
+}
+
+bool VulkanDevice::readbackImage(TextureRes& img, Vector<u8>& out, u32& w, u32& h) {
+    TextureRes* sw = &img;
     // 1. Day moi lenh da submit() xuong GPU va cho xong.
     submitPending(m_uploadFence, VK_NULL_HANDLE);
     TE_VK_CHECK(vkWaitForFences(m_device, 1, &m_uploadFence, VK_TRUE, ~0ull));
@@ -1068,7 +1105,7 @@ bool VulkanDevice::readbackSwapchain(Vector<u8>& out, u32& w, u32& h) {
     // 3. Chep ve CPU, doi BGRA -> RGBA neu can.
     out.resize(static_cast<usize>(bytes));
     const u8* src = static_cast<const u8*>(info.pMappedData);
-    const bool bgra = m_swapchainVkFormat == VK_FORMAT_B8G8R8A8_UNORM || m_swapchainVkFormat == VK_FORMAT_B8G8R8A8_SRGB;
+    const bool bgra = sw->vkFormat == VK_FORMAT_B8G8R8A8_UNORM || sw->vkFormat == VK_FORMAT_B8G8R8A8_SRGB;
     for (usize i = 0; i < out.size(); i += 4) {
         out[i + 0] = bgra ? src[i + 2] : src[i + 0];
         out[i + 1] = src[i + 1];

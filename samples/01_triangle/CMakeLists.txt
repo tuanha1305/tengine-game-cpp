@@ -1,3 +1,4 @@
+include_directories(${CMAKE_SOURCE_DIR}/samples/common)
 if(TE_HOST_DESKTOP)
   te_add_executable(sample_01_triangle SOURCES main.cpp triangle_app.cpp triangle_app.h
     DEPS te::rhi te::platform FOLDER "samples")

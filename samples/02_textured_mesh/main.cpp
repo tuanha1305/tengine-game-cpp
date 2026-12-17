@@ -1,6 +1,7 @@
 // Sample 02 (host desktop): SDL3 window + Vulkan device, noi dung trong MeshApp.
 // Kiem tra: texture upload, sampler, depth memoryless reverse-Z, index buffer, resize depth.
 #include "mesh_app.h"
+#include "sample_util.h"
 
 #include <te/platform/platform.h>
 #include <te/platform/window.h>
@@ -24,34 +25,17 @@ int main(int argc, char** argv) {
         }
     }
 
-    platform::Window window;
-    platform::WindowDesc wd;
-    wd.title = "TEngine - 02_textured_mesh (Vulkan)";
-    if (!window.create(wd)) {
+    sample::DesktopHost host;
+    if (!host.init("TEngine - 02_textured_mesh", true, true)) { // validation tu tat neu khong co layer
         return 1;
     }
-
-    DeviceDesc dd;
-    dd.backend = Backend::Vulkan;
-    dd.createSurface = platform::Window::surfaceCreateThunk;
-    dd.createSurfaceUser = &window;
-    const Span<const char* const> exts = window.vulkanInstanceExtensions();
-    dd.instanceExtensions = exts.data();
-    dd.instanceExtensionCount = static_cast<u32>(exts.size());
-    dd.width = window.pixelWidth();
-    dd.height = window.pixelHeight();
-    dd.enableValidation = true; // tu tat neu khong co layer
-    Device* dev = createDevice(dd);
-    if (!dev) {
-        TE_LOG_ERROR("sample", "Khong tao duoc Vulkan device");
-        return 1;
-    }
+    platform::Window& window = host.window;
+    Device* dev = host.dev;
     const DeviceCaps& caps = dev->caps();
-    TE_LOG_INFO("sample", "GPU: %s | %s", caps.gpuName, caps.driverInfo);
 
     MeshApp app;
     if (!app.init(dev)) {
-        destroyDevice(dev);
+        host.shutdown();
         return 1;
     }
 
@@ -90,7 +74,7 @@ int main(int argc, char** argv) {
     }
 
     app.shutdown();
-    destroyDevice(dev);
+    host.shutdown();
     TE_LOG_INFO("sample", "done: %llu frame", static_cast<unsigned long long>(clock.frameIndex));
     return 0;
 }

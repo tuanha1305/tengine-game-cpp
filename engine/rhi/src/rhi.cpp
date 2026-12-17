@@ -47,6 +47,19 @@ bool isBackendCompiled(Backend b) {
     }
 }
 
+Backend defaultBackend() {
+    if (isBackendCompiled(Backend::Metal)) {
+        return Backend::Metal;
+    }
+    if (isBackendCompiled(Backend::Vulkan)) {
+        return Backend::Vulkan;
+    }
+    if (isBackendCompiled(Backend::Gles3)) {
+        return Backend::Gles3;
+    }
+    return Backend::Null;
+}
+
 Device* createDevice(const DeviceDesc& desc) {
     switch (desc.backend) {
     case Backend::Null: return createNullDevice(desc);

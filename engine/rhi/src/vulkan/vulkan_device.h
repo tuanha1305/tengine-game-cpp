@@ -212,6 +212,7 @@ public:
     void waitIdle() override;
     void resize(u32 width, u32 height) override;
     bool readbackSwapchain(Vector<u8>& outRgba8, u32& outWidth, u32& outHeight) override;
+    bool readbackTexture(TextureHandle texture, Vector<u8>& outRgba8, u32& outWidth, u32& outHeight) override;
 
 private:
     // init (vulkan_device.cpp)
@@ -236,6 +237,8 @@ private:
     void invalidateFramebuffers(VkImageView view);
     void purgeFramebuffers();
     void submitPending(VkFence fence, VkSemaphore signal); // submit m_pending (cho imageAvailable neu chua)
+    bool readbackImage(TextureRes& tex, Vector<u8>& out, u32& w, u32& h);
+    bool headless() const noexcept { return m_surface == VK_NULL_HANDLE; }
     VkCommandBuffer beginImmediate();
     void endImmediate(VkCommandBuffer cb);
     void setDebugName(VkObjectType type, u64 handle, const char* name);

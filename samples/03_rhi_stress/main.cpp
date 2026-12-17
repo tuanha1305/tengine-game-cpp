@@ -2,6 +2,7 @@
 // --frames-per-mode frame roi in bang ket qua.
 //   sample_03_rhi_stress [frames] [--objects N] [--mode dynamic|instanced|indirect|all]
 //                        [--frames-per-mode N] [--vsync] [--screenshot out.ppm]
+#include "sample_util.h"
 #include "stress_app.h"
 
 #include <te/platform/platform.h>
@@ -61,35 +62,17 @@ int main(int argc, char** argv) {
         }
     }
 
-    platform::Window window;
-    platform::WindowDesc wd;
-    wd.title = "TEngine - 03_rhi_stress (Vulkan)";
-    if (!window.create(wd)) {
+    sample::DesktopHost host;
+    if (!host.init("TEngine - 03_rhi_stress", vsync, false)) { // benchmark: khong validation
         return 1;
     }
-
-    DeviceDesc dd;
-    dd.backend = Backend::Vulkan;
-    dd.createSurface = platform::Window::surfaceCreateThunk;
-    dd.createSurfaceUser = &window;
-    const Span<const char* const> exts = window.vulkanInstanceExtensions();
-    dd.instanceExtensions = exts.data();
-    dd.instanceExtensionCount = static_cast<u32>(exts.size());
-    dd.width = window.pixelWidth();
-    dd.height = window.pixelHeight();
-    dd.enableValidation = false; // benchmark: validation lam lech so do; bat tay khi debug
-    dd.vsync = vsync;
-    Device* dev = createDevice(dd);
-    if (!dev) {
-        TE_LOG_ERROR("sample", "Khong tao duoc Vulkan device");
-        return 1;
-    }
+    platform::Window& window = host.window;
+    Device* dev = host.dev;
     const DeviceCaps& caps = dev->caps();
-    TE_LOG_INFO("sample", "GPU: %s | %s", caps.gpuName, caps.driverInfo);
 
     StressApp app;
     if (!app.init(dev, objects)) {
-        destroyDevice(dev);
+        host.shutdown();
         return 1;
     }
 
@@ -109,7 +92,7 @@ int main(int argc, char** argv) {
         if (!app.modeSupported(single)) {
             TE_LOG_ERROR("stress", "mode %s khong ho tro tren GPU nay", stressModeName(single));
             app.shutdown();
-            destroyDevice(dev);
+            host.shutdown();
             return 1;
         }
         modes[modeCount++] = single;
@@ -179,7 +162,7 @@ int main(int argc, char** argv) {
         bench.report(modes[i], app.objectCount());
     }
     app.shutdown();
-    destroyDevice(dev);
+    host.shutdown();
     TE_LOG_INFO("sample", "done: %llu frame", static_cast<unsigned long long>(clock.frameIndex));
     return 0;
 }

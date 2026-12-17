@@ -6,8 +6,10 @@ add_executable(te_tests
   test_core_jobs.cpp
   test_core_misc.cpp
   test_rhi_null.cpp
+  test_rhi_golden.cpp
   test_runtime_engine.cpp
 )
+te_add_spirv_shaders(te_tests SHADERS ${CMAKE_SOURCE_DIR}/shaders/test_solid.vert ${CMAKE_SOURCE_DIR}/shaders/test_solid.frag)
 
 # Override warning cho test: phai la INTERFACE lib lien ket SAU te::compiler_flags de cac co -Wno-* dung sau -W*.
 add_library(te_test_flags INTERFACE)

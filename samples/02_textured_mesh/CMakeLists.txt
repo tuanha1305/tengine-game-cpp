@@ -1,3 +1,4 @@
+include_directories(${CMAKE_SOURCE_DIR}/samples/common)
 set(_srcs mesh_app.cpp mesh_app.h)
 set(_shaders ${CMAKE_SOURCE_DIR}/shaders/textured.vert ${CMAKE_SOURCE_DIR}/shaders/textured.frag)
 if(TE_HOST_DESKTOP)

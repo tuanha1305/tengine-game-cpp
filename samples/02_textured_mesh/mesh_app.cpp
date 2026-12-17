@@ -1,7 +1,10 @@
 #include "mesh_app.h"
 
+#include "compiled/textured_frag.msl.h"
 #include "compiled/textured_frag.spv.h"
+#include "compiled/textured_vert.msl.h"
 #include "compiled/textured_vert.spv.h"
+#include "sample_util.h"
 
 #include <te/platform/platform.h>
 
@@ -127,11 +130,11 @@ bool MeshApp::init(Device* dev) {
     // --- shaders ---
     ShaderDesc vsd;
     vsd.stage = ShaderStage::Vertex;
-    vsd.bytecode = Span<const u8>(k_textured_vert_spv, k_textured_vert_spv_size);
+    vsd.bytecode = sample::shaderFor(caps.backend, TE_SHADER_PAIR(textured_vert));
     vsd.debugName = "textured.vert";
     ShaderDesc fsd;
     fsd.stage = ShaderStage::Fragment;
-    fsd.bytecode = Span<const u8>(k_textured_frag_spv, k_textured_frag_spv_size);
+    fsd.bytecode = sample::shaderFor(caps.backend, TE_SHADER_PAIR(textured_frag));
     fsd.debugName = "textured.frag";
     m_vs = dev->createShader(vsd);
     m_fs = dev->createShader(fsd);

@@ -295,7 +295,9 @@ using SurfaceCreateFn = bool (*)(void* instance, void* user, void* outSurface);
 
 struct DeviceDesc {
     Backend backend = Backend::Null;
-    void* nativeWindow = nullptr; // Android: ANativeWindow*; iOS: CAMetalLayer*. Desktop dung createSurface.
+    // Android: ANativeWindow*; iOS/macOS Metal: CAMetalLayer*. Desktop Vulkan dung createSurface.
+    // Khong co ca hai -> device headless (khong swapchain; ve offscreen + readbackTexture, dung cho test/CI).
+    void* nativeWindow = nullptr;
     SurfaceCreateFn createSurface = nullptr;
     void* createSurfaceUser = nullptr;
     const char* const* instanceExtensions = nullptr; // extension host yeu cau (VK_KHR_win32_surface, ...)
@@ -377,10 +379,15 @@ public:
     // Debug/test: doc swapchain image cua frame hien tai ve CPU (RGBA8, tightly packed, hang tren truoc).
     // Goi sau submit() va truoc endFrame(). Dung GPU (stall) -> chi dung cho screenshot/golden test.
     virtual bool readbackSwapchain(Vector<u8>& outRgba8, u32& outWidth, u32& outHeight) = 0;
+    // Nhu tren cho texture 2D mau 8-bit (RGBA8/BGRA8, mip 0, layer 0). Goi giua beginFrame/endFrame sau submit()
+    // cua cac lenh ve vao texture do.
+    virtual bool readbackTexture(TextureHandle texture, Vector<u8>& outRgba8, u32& outWidth, u32& outHeight) = 0;
 };
 
 TE_API Device* createDevice(const DeviceDesc& desc);
 TE_API void destroyDevice(Device* device);
 TE_API bool isBackendCompiled(Backend b);
+// Backend GPU mac dinh cua build nay: Metal (Apple) > Vulkan > GLES3 > Null.
+TE_API Backend defaultBackend();
 
 } // namespace te::rhi

@@ -3,6 +3,7 @@
 #include <te/platform/window.h>
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_metal.h>
 #include <SDL3/SDL_vulkan.h>
 
 #include <cstring>
@@ -56,6 +57,9 @@ bool Window::create(const WindowDesc& desc) {
     if (desc.vulkan) {
         flags |= SDL_WINDOW_VULKAN;
     }
+    if (desc.metal) {
+        flags |= SDL_WINDOW_METAL;
+    }
     m_window = SDL_CreateWindow(desc.title, static_cast<int>(desc.width), static_cast<int>(desc.height), flags);
     if (!m_window) {
         TE_LOG_ERROR("platform", "SDL_CreateWindow that bai: %s", SDL_GetError());
@@ -75,6 +79,10 @@ bool Window::create(const WindowDesc& desc) {
 }
 
 void Window::destroy() {
+    if (m_metalView) {
+        SDL_Metal_DestroyView(static_cast<SDL_MetalView>(m_metalView));
+        m_metalView = nullptr;
+    }
     if (m_window) {
         SDL_DestroyWindow(sdl(m_window));
         m_window = nullptr;
@@ -181,6 +189,20 @@ bool Window::createVulkanSurface(void* vkInstance, void* outVkSurfaceKHR) const 
 
 bool Window::surfaceCreateThunk(void* instance, void* user, void* outSurface) {
     return static_cast<const Window*>(user)->createVulkanSurface(instance, outSurface);
+}
+
+void* Window::metalLayer() {
+    if (!m_window) {
+        return nullptr;
+    }
+    if (!m_metalView) {
+        m_metalView = SDL_Metal_CreateView(sdl(m_window));
+        if (!m_metalView) {
+            TE_LOG_ERROR("platform", "SDL_Metal_CreateView that bai: %s", SDL_GetError());
+            return nullptr;
+        }
+    }
+    return SDL_Metal_GetLayer(static_cast<SDL_MetalView>(m_metalView));
 }
 
 } // namespace te::platform

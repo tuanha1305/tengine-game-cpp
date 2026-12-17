@@ -35,10 +35,11 @@ ctest --preset windows-gcc-debug
 ./build/windows-gcc-release/samples/03_rhi_stress/sample_03_rhi_stress     # benchmark 10k draw: --objects N --mode dynamic|instanced|indirect|all --vsync
 ```
 
-Lần configure đầu kéo SDL3, Vulkan-Headers, volk, VMA, glslang qua git (vài phút). Không cần Vulkan SDK:
-loader lấy từ driver, validation layer chỉ bật được khi đã cài SDK. Shader GLSL trong `shaders/` được
-glslang biên dịch ra `shaders/compiled/*.spv.h` lúc build desktop (header này commit, để build Android/iOS
-không cần glslang).
+Lần configure đầu kéo SDL3, Vulkan-Headers, volk, VMA, glslang, SPIRV-Cross qua git (vài phút). Không cần
+Vulkan SDK: loader lấy từ driver, validation layer chỉ bật được khi đã cài SDK. Shader GLSL trong `shaders/`
+được glslang biên dịch ra SPIR-V rồi `te_spv2msl` (SPIRV-Cross) ra MSL; kết quả là `shaders/compiled/*.spv.h`
+và `*.msl.h` (commit, để build Android/iOS không cần tool). Sample tự chọn backend: Metal trên macOS, Vulkan
+nơi khác (`te::rhi::defaultBackend()`).
 
 Android: `ANDROID_NDK_HOME=... cmake --preset android-arm64` (chỉ thư viện). APK sample: xem [platforms/android](platforms/android/README.md).
 iOS (trên macOS): `cmake --preset ios-arm64`.
@@ -48,8 +49,8 @@ iOS (trên macOS): `cmake --preset ios-arm64`.
 ```
 engine/   core platform rhi resource renderer world animation physics vfx audio ui script net runtime
 framework/  MMO client stack (IGame)        tools/   cooker shaderc reflect unity_extract
-samples/    00_headless 01_triangle 02_textured_mesh 03_rhi_stress   tests/   doctest
-shaders/    GLSL (Phase 0) + compiled/      platforms/ android ios desktop
+samples/    00_headless 01_triangle 02_textured_mesh 03_rhi_stress common/   tests/   doctest (+ golden GPU)
+shaders/    GLSL (Phase 0) + compiled/ (.spv.h + .msl.h)   platforms/ android ios desktop
 ```
 
 Quy tắc phụ thuộc giữa module: chỉ đi xuống (xem `docs/02-kien-truc-engine.md` §2); `te_add_module()` trong

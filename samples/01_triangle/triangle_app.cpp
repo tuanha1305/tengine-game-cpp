@@ -1,7 +1,10 @@
 #include "triangle_app.h"
 
+#include "compiled/triangle_frag.msl.h"
 #include "compiled/triangle_frag.spv.h"
+#include "compiled/triangle_vert.msl.h"
 #include "compiled/triangle_vert.spv.h"
+#include "sample_util.h"
 
 #include <te/platform/platform.h>
 
@@ -57,11 +60,11 @@ bool TriangleApp::init(Device* dev) {
 
     ShaderDesc vsd;
     vsd.stage = ShaderStage::Vertex;
-    vsd.bytecode = Span<const u8>(k_triangle_vert_spv, k_triangle_vert_spv_size);
+    vsd.bytecode = sample::shaderFor(dev->caps().backend, TE_SHADER_PAIR(triangle_vert));
     vsd.debugName = "triangle.vert";
     ShaderDesc fsd;
     fsd.stage = ShaderStage::Fragment;
-    fsd.bytecode = Span<const u8>(k_triangle_frag_spv, k_triangle_frag_spv_size);
+    fsd.bytecode = sample::shaderFor(dev->caps().backend, TE_SHADER_PAIR(triangle_frag));
     fsd.debugName = "triangle.frag";
     m_vs = dev->createShader(vsd);
     m_fs = dev->createShader(fsd);

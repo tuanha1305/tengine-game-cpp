@@ -267,6 +267,19 @@ public:
         }
         return true;
     }
+    bool readbackTexture(TextureHandle t, Vector<u8>& out, u32& w, u32& h) override {
+        const NullTexture* tex = m_textures.get(t);
+        if (!tex) {
+            return false;
+        }
+        w = tex->desc.width;
+        h = tex->desc.height;
+        out.resize(static_cast<usize>(w) * h * 4);
+        for (usize i = 0; i < out.size(); ++i) {
+            out[i] = (i % 4 == 3) ? 255 : 0;
+        }
+        return true;
+    }
 
 private:
     DeviceCaps m_caps;

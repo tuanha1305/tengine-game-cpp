@@ -17,8 +17,13 @@ if(TE_RHI_VULKAN AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/vulkan_device
 endif()
 if(TE_RHI_METAL AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/metal/metal_device.mm)
   list(APPEND TE_RHI_DEFS TE_RHI_METAL=1)
-  file(GLOB _mtl_src CONFIGURE_DEPENDS src/metal/*.mm src/metal/*.cpp)
-  list(APPEND TE_RHI_SOURCES ${_mtl_src})
+  file(GLOB _mtl_mm CONFIGURE_DEPENDS src/metal/*.mm)
+  file(GLOB _mtl_cpp CONFIGURE_DEPENDS src/metal/*.cpp)
+  list(APPEND TE_RHI_SOURCES ${_mtl_mm} ${_mtl_cpp})
+  # Objective-C++ voi ARC; (__bridge T*) la cast kieu C bat buoc.
+  set_source_files_properties(${_mtl_mm} PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-Wno-old-style-cast")
+  list(APPEND TE_RHI_PRIVATE_DEPS "-framework Metal" "-framework QuartzCore" "-framework Foundation"
+                                  "-framework CoreGraphics")
 endif()
 if(TE_RHI_GLES3 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/gles3/gles3_device.cpp)
   list(APPEND TE_RHI_DEFS TE_RHI_GLES3=1)

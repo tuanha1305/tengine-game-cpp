@@ -1,0 +1,73 @@
+#pragma once
+// Tien ich dung chung cho sample desktop: chon backend mac dinh, tao cua so + device, chon blob shader.
+#include <te/core/core.h>
+#include <te/rhi/rhi.h>
+#if defined(TE_HAS_WINDOW)
+#include <te/platform/window.h>
+#endif
+
+// Cap (SPIR-V, MSL) tu header sinh boi te_add_spirv_shaders.
+#define TE_SHADER_PAIR(name)                                                                                   \
+    te::Span<const te::u8>(k_##name##_spv, k_##name##_spv_size), te::Span<const te::u8>(k_##name##_msl, k_##name##_msl_size)
+
+namespace sample {
+
+inline te::Span<const te::u8> shaderFor(te::rhi::Backend b, te::Span<const te::u8> spv, te::Span<const te::u8> msl) {
+    return b == te::rhi::Backend::Metal ? msl : spv;
+}
+
+#if defined(TE_HAS_WINDOW)
+// Cua so SDL3 + device cho backend mac dinh cua build (Metal tren macOS, Vulkan noi khac).
+struct DesktopHost {
+    te::platform::Window window;
+    te::rhi::Device* dev = nullptr;
+    te::rhi::Backend backend = te::rhi::Backend::Null;
+
+    bool init(const char* title, bool vsync, bool validation) {
+        using namespace te;
+        using namespace te::rhi;
+        backend = defaultBackend();
+        platform::WindowDesc wd;
+        wd.title = title;
+        wd.vulkan = backend == Backend::Vulkan;
+        wd.metal = backend == Backend::Metal;
+        if (!window.create(wd)) {
+            return false;
+        }
+        DeviceDesc dd;
+        dd.backend = backend;
+        dd.width = window.pixelWidth();
+        dd.height = window.pixelHeight();
+        dd.enableValidation = validation;
+        dd.vsync = vsync;
+        if (backend == Backend::Metal) {
+            dd.nativeWindow = window.metalLayer();
+            if (!dd.nativeWindow) {
+                return false;
+            }
+        } else {
+            dd.createSurface = platform::Window::surfaceCreateThunk;
+            dd.createSurfaceUser = &window;
+            const Span<const char* const> exts = window.vulkanInstanceExtensions();
+            dd.instanceExtensions = exts.data();
+            dd.instanceExtensionCount = static_cast<u32>(exts.size());
+        }
+        dev = createDevice(dd);
+        if (!dev) {
+            TE_LOG_ERROR("sample", "Khong tao duoc device %s", backendName(backend));
+            return false;
+        }
+        TE_LOG_INFO("sample", "%s | GPU: %s | %s", backendName(backend), dev->caps().gpuName, dev->caps().driverInfo);
+        return true;
+    }
+    void shutdown() {
+        if (dev) {
+            te::rhi::destroyDevice(dev);
+            dev = nullptr;
+        }
+        window.destroy();
+    }
+};
+#endif // TE_HAS_WINDOW
+
+} // namespace sample
