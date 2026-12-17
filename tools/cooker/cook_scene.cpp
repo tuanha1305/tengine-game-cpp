@@ -3,6 +3,7 @@
 #include "cook_atlas.h"
 #include "cook_material.h"
 #include "cook_hlod.h"
+#include "cook_pvs.h"
 #include "cook_merge.h"
 #include "cook_mesh.h"
 #include "cook_texture.h"
@@ -110,8 +111,13 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         co.hlodRatio = m_opt.hlodRatio;
         co.hlod = m_opt.hlod;
         co.hlodTexture = m_opt.hlodTexture;
+        co.hlodLevels = m_opt.hlodLevels;
         CellStats cs;
         buildCells(scene, images, matClass, co, cells, cs);
+        rep.mesh.groupCells += cs.groupCells;
+        rep.mesh.groupMeshes += cs.groupMeshes;
+        rep.mesh.groupTrianglesOut += cs.groupTrianglesOut;
+        if (cs.levels > rep.mesh.hlodLevels) rep.mesh.hlodLevels = cs.levels;
         rep.mesh.hlodAtlasPages += cs.hlodAtlasPages;
         rep.mesh.cells += cs.cells;
         rep.mesh.hlodMeshes += cs.hlodMeshes;
@@ -127,7 +133,29 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
                         static_cast<unsigned long long>(cs.hlodTrianglesIn),
                         static_cast<unsigned long long>(cs.hlodTrianglesOut), cs.hlodAtlasPages, co.hlodAtlasPage,
                         cs.hlodAtlasMaterialsIn);
+            if (cs.groupCells) {
+                TE_LOG_INFO("cooker", "  HLOD %u muc: %u o nhom, %u proxy nhom, %llu tri", cs.levels, cs.groupCells,
+                            cs.groupMeshes, static_cast<unsigned long long>(cs.groupTrianglesOut));
+            }
         }
+    }
+    // --- 4c. PVS theo cell (occluder: tam giac tinh opaque/unlit; chay song song) ---
+    std::vector<u8> pvsBits;
+    u32 pvsStride = 0;
+    if (m_opt.pvs && cells.cells.size() > 1) {
+        PvsOptions po;
+        po.rays = m_opt.pvsRays;
+        po.threads = m_opt.threads;
+        PvsStats ps;
+        buildPvs(scene, matClass, cells, po, pvsBits, pvsStride, ps);
+        rep.mesh.pvsCells += ps.cells;
+        rep.mesh.pvsPairs += ps.pairs;
+        rep.mesh.pvsVisiblePairs += ps.visiblePairs;
+        rep.mesh.pvsTriangles += ps.triangles;
+        rep.mesh.pvsMs += ps.ms;
+        TE_LOG_INFO("cooker", "  PVS: %u o, %u cap -> %u thay nhau (%.0f%%), %u tam giac chan, %u tia/cap, %.0f ms", ps.cells,
+                    ps.pairs, ps.visiblePairs, ps.pairs ? 100.0 * ps.visiblePairs / ps.pairs : 100.0, ps.triangles,
+                    po.rays, ps.ms);
     }
     // --- 5. material/anh dang dung (sau atlas/merge, material cu co the khong con prim nao tham chieu) ---
     std::vector<u8> matUsed(scene.materials.size(), 0), imgUsed(scene.images.size(), 0), isDataImage(scene.images.size(), 0);
@@ -361,6 +389,8 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
             SceneCell sc;
             sc.cx = cells.cells[c].cx;
             sc.cz = cells.cells[c].cz;
+            sc.level = cells.cells[c].level;
+            sc.parent = cells.cells[c].parent < 0 ? kSceneNoCell : static_cast<u32>(cells.cells[c].parent) + 1u;
             sc.hlodDistance = cells.cells[c].hlodDistance;
             sc.firstRenderable = static_cast<u32>(rends.size());
             for (const Rec& rec : recs) {
@@ -393,7 +423,13 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
     sh.nodesOffset = static_cast<u32>(alignUp(sizeof(SceneHeader), static_cast<usize>(16)));
     sh.renderablesOffset = alignUp(sh.nodesOffset + static_cast<u32>(nodes.size() * sizeof(SceneNode)), 16u);
     sh.cellsOffset = alignUp(sh.renderablesOffset + static_cast<u32>(rends.size() * sizeof(SceneRenderable)), 16u);
-    sh.stringsOffset = alignUp(sh.cellsOffset + static_cast<u32>(cellTable.size() * sizeof(SceneCell)), 16u);
+    u32 afterCells = alignUp(sh.cellsOffset + static_cast<u32>(cellTable.size() * sizeof(SceneCell)), 16u);
+    if (!pvsBits.empty() && pvsBits.size() == cellTable.size() * static_cast<usize>(pvsStride)) {
+        sh.pvsOffset = afterCells;
+        sh.pvsStride = pvsStride;
+        afterCells = alignUp(afterCells + static_cast<u32>(pvsBits.size()), 16u);
+    }
+    sh.stringsOffset = afterCells;
     sh.stringsSize = static_cast<u32>(strings.data.size());
     sh.header.size = alignUp(sh.stringsOffset + sh.stringsSize, 16u);
     Vector<u8> blob;
@@ -407,6 +443,9 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
     }
     if (!cellTable.empty()) {
         std::memcpy(blob.data() + sh.cellsOffset, cellTable.data(), cellTable.size() * sizeof(SceneCell));
+    }
+    if (sh.pvsOffset) {
+        std::memcpy(blob.data() + sh.pvsOffset, pvsBits.data(), pvsBits.size());
     }
     std::memcpy(blob.data() + sh.stringsOffset, strings.data.data(), strings.data.size());
     const std::string scenePath = "scenes/" + scene.name;

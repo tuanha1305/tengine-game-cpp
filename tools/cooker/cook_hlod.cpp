@@ -173,10 +173,7 @@ void buildCells(ImportedScene& scene, std::vector<DecodedImage>& images, std::ve
     }
     scene.meshes.resize(meshBase);
     // proxy: simplify + mesh/node moi
-    for (auto& [key, prim] : merged) {
-        stats.hlodTrianglesIn += prim.indices.size() / 3;
-        simplifyPrimitive(prim, opt.hlodRatio);
-        stats.hlodTrianglesOut += prim.indices.size() / 3;
+    auto emitProxy = [&](ImportedPrimitive&& prim, usize cell) {
         ImportedMesh nm;
         nm.name = prim.debugName;
         nm.primitives.push_back(std::move(prim));
@@ -188,8 +185,71 @@ void buildCells(ImportedScene& scene, std::vector<DecodedImage>& images, std::ve
         node.mesh = static_cast<i32>(scene.meshes.size() - 1);
         scene.nodes.push_back(node);
         out.nodeCell.push_back(-1);
-        out.hlodNodeCell.push_back(static_cast<i32>(key.first));
+        out.hlodNodeCell.push_back(static_cast<i32>(cell));
+    };
+    std::map<std::pair<usize, i32>, ImportedPrimitive> levelPrims; // proxy muc hien tai (de gop len muc tren)
+    for (auto& [key, prim] : merged) {
+        stats.hlodTrianglesIn += prim.indices.size() / 3;
+        simplifyPrimitive(prim, opt.hlodRatio);
+        stats.hlodTrianglesOut += prim.indices.size() / 3;
+        levelPrims[key] = prim;
+        emitProxy(std::move(prim), key.first);
         ++stats.hlodMeshes;
+    }
+    stats.levels = 1;
+    // --- muc cao hon: o nhom 2x2 cua muc duoi, gop proxy con roi simplify tiep ---
+    usize levelBegin = 0, levelEnd = out.cells.size(); // cell cua muc hien tai
+    for (u32 level = 1; level < opt.hlodLevels && levelEnd - levelBegin > 1; ++level) {
+        std::map<CellKey, usize> groupIndex;
+        for (usize c = levelBegin; c < levelEnd; ++c) {
+            CellInfo& child = out.cells[c];
+            const CellKey gk{static_cast<i32>(std::floor(static_cast<f32>(child.cx) / 2.0f)),
+                             static_cast<i32>(std::floor(static_cast<f32>(child.cz) / 2.0f))};
+            auto it = groupIndex.find(gk);
+            if (it == groupIndex.end()) {
+                CellInfo gi;
+                gi.cx = gk.cx;
+                gi.cz = gk.cz;
+                gi.level = level;
+                gi.hlodDistance = hlodDistance * static_cast<f32>(1u << level);
+                out.cells.push_back(gi);
+                it = groupIndex.emplace(gk, out.cells.size() - 1).first;
+            }
+            CellInfo& g = out.cells[it->second];
+            g.bounds.expand(child.bounds);
+            child.parent = static_cast<i32>(it->second);
+        }
+        if (groupIndex.size() == levelEnd - levelBegin) {
+            // moi o 1 nhom: khong giam gi -> bo muc nay
+            for (usize c = levelBegin; c < levelEnd; ++c) out.cells[c].parent = -1;
+            out.cells.resize(levelEnd);
+            break;
+        }
+        std::map<std::pair<usize, i32>, ImportedPrimitive> groupPrims;
+        for (auto& [key, prim] : levelPrims) {
+            const i32 parent = out.cells[key.first].parent;
+            if (parent < 0) continue;
+            ImportedPrimitive& g = groupPrims[{static_cast<usize>(parent), key.second}];
+            if (g.debugName.empty()) {
+                g.material = prim.material;
+                g.debugName = "hlod" + std::to_string(level + 1) + "/" + std::to_string(out.cells[static_cast<usize>(parent)].cx) +
+                              "_" + std::to_string(out.cells[static_cast<usize>(parent)].cz) + "/" +
+                              scene.materials[static_cast<usize>(prim.material)].name;
+            }
+            appendBakedPrimitive(g, prim, float3x4::identity());
+        }
+        levelPrims.clear();
+        for (auto& [key, prim] : groupPrims) {
+            simplifyPrimitive(prim, opt.hlodGroupRatio);
+            stats.groupTrianglesOut += prim.indices.size() / 3;
+            levelPrims[key] = prim;
+            emitProxy(std::move(prim), key.first);
+            ++stats.groupMeshes;
+        }
+        stats.groupCells += static_cast<u32>(out.cells.size() - levelEnd);
+        stats.levels = level + 1;
+        levelBegin = levelEnd;
+        levelEnd = out.cells.size();
     }
 }
 

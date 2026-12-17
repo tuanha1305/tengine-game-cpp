@@ -33,6 +33,7 @@ void usage() {
               "                 [--overrides <file>] [--texture-dir <dir>]  (gan texture/material theo ten node)\n"
               "                 [--no-atlas] [--atlas-size N] [--merge N] [--merge-cell N]  (gop material/mesh tinh)\n"
               "                 [--cell N] [--hlod-dist N] [--hlod-ratio R] [--hlod-tex N] [--no-hlod]  (chia o 64 m + proxy HLOD)\n"
+              "                 [--hlod-levels N] [--no-pvs] [--pvs-rays N]  (HLOD nhieu muc: o nhom 128/256 m; PVS theo cell)\n"
               "                 [--single-pak]  (gop het vao 1 pak thay vi 1 pak/zone + pak chung)\n"
               "--input lap lai duoc. Moi file .glb/.gltf -> 1 scene (zone) -> <output>/<zone>.pak; asset >= 2 zone dung\n"
               "-> <output>/<name>_shared.pak; kem <output>/<name>.manifest (mac dinh name = ten file/thu muc dau).");
@@ -112,6 +113,14 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName, std::vector<
             o.hlodTexture = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
         } else if (!std::strcmp(a, "--no-hlod")) {
             o.hlod = false;
+        } else if (!std::strcmp(a, "--hlod-levels")) {
+            if (!next(v)) return false;
+            o.hlodLevels = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
+        } else if (!std::strcmp(a, "--no-pvs")) {
+            o.pvs = false;
+        } else if (!std::strcmp(a, "--pvs-rays")) {
+            if (!next(v)) return false;
+            o.pvsRays = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
         } else if (!std::strcmp(a, "--overrides")) {
             if (!next(o.overrides)) return false;
         } else if (!std::strcmp(a, "--texture-dir")) {
@@ -280,10 +289,13 @@ int main(int argc, char** argv) {
                 rep.materials, rep.materialsByTemplate[0], rep.materialsByTemplate[1], rep.materialsByTemplate[2],
                 rep.materialsByTemplate[3], rep.materialsByTemplate[4], rep.mesh.atlasPages, rep.mesh.atlasMaterialsIn,
                 rep.mesh.mergedGroups, rep.mesh.mergedInstances, rep.nodes, rep.renderables);
-    TE_LOG_INFO("cooker", "cell: %u o (%u node global); HLOD %u proxy (%u trang atlas) tu %u instance, %llu -> %llu tri",
+    TE_LOG_INFO("cooker", "cell: %u o (%u node global); HLOD %u proxy (%u trang atlas) tu %u instance, %llu -> %llu tri; "
+                "%u muc: %u o nhom, %u proxy nhom, %llu tri; PVS %u/%u cap thay nhau (%.0f ms)",
                 rep.mesh.cells, rep.mesh.globalNodes, rep.mesh.hlodMeshes, rep.mesh.hlodAtlasPages, rep.mesh.hlodInstances,
                 static_cast<unsigned long long>(rep.mesh.hlodTrianglesIn),
-                static_cast<unsigned long long>(rep.mesh.hlodTrianglesOut));
+                static_cast<unsigned long long>(rep.mesh.hlodTrianglesOut), rep.mesh.hlodLevels, rep.mesh.groupCells,
+                rep.mesh.groupMeshes, static_cast<unsigned long long>(rep.mesh.groupTrianglesOut), rep.mesh.pvsVisiblePairs,
+                rep.mesh.pvsPairs, rep.mesh.pvsMs);
     TE_LOG_INFO("cooker", "xong: %.1f s", total.elapsedMs() / 1000.0);
     return 0;
 }

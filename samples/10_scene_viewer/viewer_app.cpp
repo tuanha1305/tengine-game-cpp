@@ -275,14 +275,14 @@ void ViewerApp::logStats() const {
     TE_LOG_INFO("sample",
                 "visible %u/%u | draw %u | instance %u | tri %llu | lod %u/%u/%u/%u | cull %.2f ms record %.2f ms | "
                 "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f, xoa %u) | pipelines %u | dev buf %.1f tex %.1f MB | "
-                "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u | RSS %.0f MB",
+                "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u, %u o nhom, %u bi che, PVS loai %u | RSS %.0f MB",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
                 static_cast<double>(s.gpuTextureBytes) / 1e6, static_cast<double>(s.gpuUnusedBytes) / 1e6, s.evictions,
                 s.pipelines, static_cast<double>(d.bufferBytes) / 1e6, static_cast<double>(d.textureBytes) / 1e6,
                 s.scenes, s.loadDone, s.loadTotal, m_renderer.isSceneReady() ? "" : " (dang nap)", s.cellsVisible,
-                s.cells, s.cellsDetail, s.cellsLoading, s.hlodVisible,
+                s.cells, s.cellsDetail, s.cellsLoading, s.hlodVisible, s.cellGroups, s.cellsCovered, s.cellsPvsCulled,
                 static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
 }
 

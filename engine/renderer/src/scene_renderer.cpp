@@ -692,9 +692,6 @@ void SceneRenderer::updateLoadPriorities() {
     auto scan = [&](const Scene& sc, const Vector<u32>& pending) {
         for (usize i = 0; i < pending.size(); ++i) {
             const PendingRenderable& p = sc.records[pending[i]];
-            if (p.hlod && p.cell != ~0u && sc.cells[p.cell].detail) {
-                continue; // proxy cua cell dang chi tiet: khong ve bay gio -> nap sau cung
-            }
             const f32 d = recordPriority(p);
             bump(p.mesh, d);
             bump(p.material, d);
@@ -705,7 +702,12 @@ void SceneRenderer::updateLoadPriorities() {
         if (!sc.alive) continue;
         scan(sc, sc.pending);
         for (usize ci = 0; ci < sc.cells.size(); ++ci) {
-            if (sc.cells[ci].detail) scan(sc, sc.cells[ci].pending);
+            const Cell& cell = sc.cells[ci];
+            if (cell.detail) scan(sc, cell.pending);
+            // proxy sap ve (cell dang proxy, hoac chi tiet chua xong) moi uu tien; proxy du phong nap sau cung
+            if (cell.proxyWanted && !cell.covered && (cell.level > 0 ? cell.proxyMode : !cell.showDetail)) {
+                scan(sc, cell.hlodPending);
+            }
         }
     }
     for (usize i = 0; i < m_pendingMaterials.size(); ++i) {
@@ -729,9 +731,6 @@ void SceneRenderer::updateNearReady() {
     auto anyNear = [&](const Scene& sc, const Vector<u32>& pending) {
         for (usize i = 0; i < pending.size(); ++i) {
             const PendingRenderable& p = sc.records[pending[i]];
-            if (p.hlod && p.cell != ~0u && sc.cells[p.cell].detail) {
-                continue; // proxy an sau chi tiet: khong tinh
-            }
             const float3 q = min(max(m_camPos, p.bounds.min), p.bounds.max);
             if (distance(q, m_camPos) <= near) {
                 return true;
@@ -744,7 +743,12 @@ void SceneRenderer::updateNearReady() {
         if (!sc.alive) continue;
         if (anyNear(sc, sc.pending)) return;
         for (usize ci = 0; ci < sc.cells.size(); ++ci) {
-            if (sc.cells[ci].detail && anyNear(sc, sc.cells[ci].pending)) return;
+            const Cell& cell = sc.cells[ci];
+            if (cell.detail && anyNear(sc, cell.pending)) return;
+            if (cell.proxyWanted && !cell.covered && (cell.level > 0 ? cell.proxyMode : !cell.showDetail) &&
+                anyNear(sc, cell.hlodPending)) {
+                return;
+            }
         }
         const f64 e = sc.sw.elapsedMs();
         if (ms == 0.0 || e < ms) ms = e;
@@ -847,20 +851,136 @@ void SceneRenderer::setCellDetail(Scene& sc, u32 slot, u32 cellIdx, bool on) {
     releaseRefs(cell.wantMeshes, cell.wantMaterials);
 }
 
+void SceneRenderer::setCellProxy(Scene& sc, u32 slot, u32 cellIdx, bool on) {
+    Cell& cell = sc.cells[cellIdx];
+    if (cell.proxyWanted == on) {
+        return;
+    }
+    cell.proxyWanted = on;
+    cell.proxyReady = false;
+    if (on) {
+        cell.hlodPending.clear();
+        for (u32 i = 0; i < cell.hlodCount; ++i) {
+            cell.hlodPending.pushBack(cell.hlodFirst + i);
+        }
+        wantRecords(sc, cell.hlodPending, cell.hlodWantMeshes, cell.hlodWantMaterials);
+        return;
+    }
+    for (usize i = 0; i < m_renderables.size();) {
+        const Renderable& r = m_renderables[i];
+        if (r.scene == slot && r.cell == cellIdx && r.hlod) {
+            m_renderables.eraseSwap(i);
+        } else {
+            ++i;
+        }
+    }
+    cell.hlodPending.clear();
+    releaseRefs(cell.hlodWantMeshes, cell.hlodWantMaterials);
+}
+
+// PVS: cell camera = cell level 0 co (cx, cz) trung o luoi cua camera; pvsVisible tu hang do, pvsLoad = OR hang cua
+// cell camera va cac cell lan can (3x3) de chi tiet nap truoc khi buoc sang o ke.
+void SceneRenderer::updateCellPvs(Scene& sc, const float3& camPos) {
+    sc.camCell = -1;
+    const u8* rows[9];
+    u32 rowCount = 0;
+    if (m_cfg.pvs && !sc.pvs.empty() && sc.cellSize > 0.0f) {
+        const i32 gx = static_cast<i32>(te::floor(camPos.x / sc.cellSize));
+        const i32 gz = static_cast<i32>(te::floor(camPos.z / sc.cellSize));
+        for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+            const Cell& c = sc.cells[ci];
+            if (c.level != 0 || c.global) continue;
+            if (c.cx == gx && c.cz == gz) {
+                // PVS cook theo nguoi dung di tren dat: camera cao hon hop cell (bay) -> khong ap PVS
+                if (camPos.y <= c.bounds.max.y + 2.0f && camPos.y >= c.bounds.min.y - 2.0f) {
+                    sc.camCell = static_cast<i32>(ci);
+                }
+            } else if (rowCount < 8 && c.cx >= gx - 1 && c.cx <= gx + 1 && c.cz >= gz - 1 && c.cz <= gz + 1) {
+                rows[rowCount++] = sc.pvs.data() + ci * sc.pvsStride;
+            }
+        }
+    }
+    if (sc.camCell < 0) {
+        for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+            sc.cells[ci].pvsVisible = sc.cells[ci].pvsLoad = true;
+        }
+        return;
+    }
+    const u8* camRow = sc.pvs.data() + static_cast<usize>(sc.camCell) * sc.pvsStride;
+    for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+        Cell& c = sc.cells[ci];
+        c.pvsVisible = SceneView::pvsBit(camRow, static_cast<u32>(ci));
+        bool load = c.pvsVisible;
+        for (u32 r = 0; !load && r < rowCount; ++r) {
+            load = SceneView::pvsBit(rows[r], static_cast<u32>(ci));
+        }
+        c.pvsLoad = load;
+    }
+}
+
 void SceneRenderer::selectCells(Scene& sc, u32 slot, const float3& camPos) {
+    updateCellPvs(sc, camPos);
+    // 1. proxyMode theo khoang cach camera -> hop cell (hysteresis)
     for (usize ci = 0; ci < sc.cells.size(); ++ci) {
         Cell& cell = sc.cells[ci];
         if (cell.alwaysDetail) {
             continue;
         }
-        // khoang cach camera -> hop cell
         const float3 p = min(max(camPos, cell.bounds.min), cell.bounds.max);
         const f32 d = distance(p, camPos);
         const f32 thr = cell.hlodDistance * m_cfg.hlodDistanceScale;
-        if (!cell.detail && d < thr) {
-            setCellDetail(sc, slot, static_cast<u32>(ci), true);
-        } else if (cell.detail && d > thr * m_cfg.hlodHysteresis) {
-            setCellDetail(sc, slot, static_cast<u32>(ci), false);
+        if (!cell.proxyMode && d > thr) {
+            cell.proxyMode = true;
+        } else if (cell.proxyMode && d < thr / m_cfg.hlodHysteresis) {
+            cell.proxyMode = false;
+        }
+    }
+    // 2. che: to tien (cell nhom) dang proxyMode va proxy da san sang
+    for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+        Cell& cell = sc.cells[ci];
+        cell.covered = false;
+        u32 p = cell.parent;
+        for (u32 depth = 0; p != ~0u && p < sc.cells.size() && depth < 16; ++depth) {
+            const Cell& anc = sc.cells[p];
+            if (!anc.alwaysDetail && anc.proxyMode && anc.proxyReady) {
+                cell.covered = true;
+                break;
+            }
+            p = anc.parent;
+        }
+    }
+    // 3. ap dung: chi tiet (level 0) khi gan, khong bi che, PVS cho nap; proxy giu khi khong bi che
+    for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+        Cell& cell = sc.cells[ci];
+        if (cell.alwaysDetail) {
+            continue;
+        }
+        if (cell.level == 0) {
+            setCellDetail(sc, slot, static_cast<u32>(ci), !cell.covered && !cell.proxyMode && cell.pvsLoad);
+        }
+        setCellProxy(sc, slot, static_cast<u32>(ci), !cell.covered);
+    }
+}
+
+// contentReady: noi dung cell da hien du (de cha biet con can ve proxy che cho con hay khong). Con truoc cha (cooker
+// them cell nhom sau cell con) nen 1 luot theo index la du.
+void SceneRenderer::updateCellReady(Scene& sc) {
+    for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+        Cell& cell = sc.cells[ci];
+        cell.proxyReady = cell.proxyWanted && cell.hlodPending.empty();
+        if (cell.alwaysDetail) {
+            cell.contentReady = cell.level == 0 ? cell.pending.empty() : true;
+        } else if (cell.level == 0) {
+            cell.contentReady = cell.proxyMode ? cell.proxyReady : (cell.showDetail || cell.proxyReady);
+        } else {
+            cell.contentReady = cell.proxyMode ? cell.proxyReady : true; // con: cap nhat ben duoi
+        }
+    }
+    for (usize ci = 0; ci < sc.cells.size(); ++ci) { // con chua du -> cha (khong proxyMode) chua du
+        const Cell& cell = sc.cells[ci];
+        if (cell.parent != ~0u && cell.parent < sc.cells.size() && !cell.contentReady && !cell.covered) {
+            Cell& par = sc.cells[cell.parent];
+            if (!par.proxyMode) par.contentReady = false;
         }
     }
 }
@@ -896,6 +1016,14 @@ bool SceneRenderer::parseScene(Scene& sc) {
     // cell: record thuoc cell nao; scene-level pending = global + HLOD + cell luon chi tiet
     const Span<const SceneCell> cells = sv.cells();
     sc.cells.reserve(cells.size());
+    sc.cellSize = sv.header->cellSize;
+    if (sv.hasPvs() && m_cfg.pvs) {
+        sc.pvsStride = sv.header->pvsStride;
+        sc.pvs.resize(static_cast<usize>(cells.size()) * sc.pvsStride);
+        if (!sc.pvs.empty()) {
+            std::memcpy(sc.pvs.data(), sv.pvsRow(0), sc.pvs.size());
+        }
+    }
     for (usize ci = 0; ci < cells.size(); ++ci) {
         const SceneCell& scell = cells[ci];
         Cell cell;
@@ -905,10 +1033,14 @@ bool SceneRenderer::parseScene(Scene& sc) {
         cell.hlodFirst = scell.firstHlod;
         cell.hlodCount = scell.hlodCount;
         cell.hlodDistance = scell.hlodDistance;
-        cell.alwaysDetail = (scell.flags & SceneCellFlag_Global) != 0 || scell.hlodDistance <= 0.0f ||
-                            scell.hlodCount == 0 || !m_cfg.hlod;
-        cell.detail = cell.alwaysDetail;
-        cell.showDetail = cell.alwaysDetail;
+        cell.level = scell.level;
+        cell.parent = scell.parent == kSceneNoCell ? ~0u : scell.parent;
+        cell.cx = scell.cx;
+        cell.cz = scell.cz;
+        cell.global = (scell.flags & SceneCellFlag_Global) != 0;
+        cell.alwaysDetail = cell.global || scell.hlodDistance <= 0.0f || scell.hlodCount == 0 || !m_cfg.hlod;
+        cell.detail = cell.alwaysDetail && cell.level == 0;
+        cell.showDetail = cell.detail;
         for (u32 i = 0; i < cell.count; ++i) {
             if (cell.first + i < sc.records.size()) sc.records[cell.first + i].cell = static_cast<u32>(ci);
         }
@@ -925,16 +1057,20 @@ bool SceneRenderer::parseScene(Scene& sc) {
             continue;
         }
         if (p.hlod) {
-            if (m_cfg.hlod && p.cell != ~0u && !sc.cells[p.cell].alwaysDetail) {
-                sc.pending.pushBack(static_cast<u32>(i));
-            }
-            continue; // proxy cua cell luon chi tiet: khong can
+            continue; // proxy: nap theo cell (setCellProxy)
         }
-        if (p.cell == ~0u || sc.cells[p.cell].alwaysDetail) {
+        if (p.cell == ~0u || (sc.cells[p.cell].alwaysDetail && sc.cells[p.cell].level == 0)) {
             sc.pending.pushBack(static_cast<u32>(i));
         }
     }
     wantRecords(sc, sc.pending, sc.wantMeshes, sc.wantMaterials);
+    // proxy cua moi cell co HLOD: giu san (chua co camera -> khong cell nao bi che)
+    const u32 slot = static_cast<u32>(&sc - m_scenes.data());
+    for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+        if (!sc.cells[ci].alwaysDetail) {
+            setCellProxy(sc, slot, static_cast<u32>(ci), true);
+        }
+    }
     sc.bounds = sv.header->bounds;
     if (!sc.bounds.isValid()) {
         sc.bounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
@@ -1314,7 +1450,11 @@ void SceneRenderer::activateAll() {
                 }
                 cell.showDetail = cell.pending.empty();
             }
+            if (cell.proxyWanted && !cell.hlodPending.empty()) {
+                activateRenderables(sc, static_cast<u32>(s), cell.hlodPending);
+            }
         }
+        updateCellReady(sc);
     }
     m_stats.renderables = static_cast<u32>(m_renderables.size());
 }
@@ -1342,7 +1482,11 @@ void SceneRenderer::releaseSceneRefs(Scene& sc) {
     releaseRefs(sc.wantMeshes, sc.wantMaterials);
     for (usize ci = 0; ci < sc.cells.size(); ++ci) {
         releaseRefs(sc.cells[ci].wantMeshes, sc.cells[ci].wantMaterials);
+        releaseRefs(sc.cells[ci].hlodWantMeshes, sc.cells[ci].hlodWantMaterials);
         sc.cells[ci].pending.clear();
+        sc.cells[ci].hlodPending.clear();
+        sc.cells[ci].proxyWanted = false;
+        sc.cells[ci].proxyReady = false;
     }
 }
 
@@ -1906,34 +2050,55 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
     const f32 tanHalf = cam.tanHalfFovY > 1e-4f ? cam.tanHalfFovY : 0.5f;
     // cell: frustum theo khoi + chon chi tiet/proxy
     u32 cellsTotal = 0, cellsDetail = 0, cellsLoading = 0, cellsVisible = 0, hlodVisible = 0;
+    u32 cellGroups = 0, cellsCovered = 0, cellsPvs = 0;
     for (usize s = 0; s < m_scenes.size(); ++s) {
         Scene& sc = m_scenes[s];
         if (!sc.alive) continue;
         for (usize ci = 0; ci < sc.cells.size(); ++ci) {
             Cell& cell = sc.cells[ci];
-            if (cell.alwaysDetail) {
+            if (cell.alwaysDetail && cell.level == 0 && cell.global) {
                 cell.visible = true;
                 continue;
             }
+            cell.visible = !cell.covered && cell.pvsVisible && aabbInFrustum(planes, cell.bounds);
+            if (cell.level > 0) {
+                cellGroups += cell.alwaysDetail ? 0u : 1u;
+                continue;
+            }
+            if (cell.alwaysDetail) {
+                continue; // cell level 0 khong proxy: nhu Global (nhung van cull theo hop + PVS)
+            }
             ++cellsTotal;
-            cell.visible = aabbInFrustum(planes, cell.bounds);
             cellsVisible += cell.visible ? 1u : 0u;
             cellsDetail += cell.detail ? 1u : 0u;
             cellsLoading += (cell.detail && !cell.showDetail) ? 1u : 0u;
+            cellsCovered += cell.covered ? 1u : 0u;
+            cellsPvs += cell.pvsVisible ? 0u : 1u;
         }
     }
     m_stats.cells = cellsTotal;
     m_stats.cellsDetail = cellsDetail;
     m_stats.cellsLoading = cellsLoading;
     m_stats.cellsVisible = cellsVisible;
+    m_stats.cellGroups = cellGroups;
+    m_stats.cellsCovered = cellsCovered;
+    m_stats.cellsPvsCulled = cellsPvs;
     for (usize i = 0; i < m_renderables.size(); ++i) {
         const Renderable& r = m_renderables[i];
         if (r.cell != ~0u) {
             const Cell& cell = m_scenes[r.scene].cells[r.cell];
-            if (!cell.visible || r.hlod == cell.showDetail) {
-                continue; // cell ngoai frustum, hoac proxy khi dang chi tiet / chi tiet khi dang proxy
+            if (!cell.visible) {
+                continue; // ngoai frustum / PVS khong thay / bi cell nhom che
             }
-            hlodVisible += r.hlod ? 1u : 0u;
+            if (r.hlod) {
+                // proxy: cell dang proxy, hoac noi dung ben duoi (chi tiet / con) chua hien du -> che tam
+                const bool draw = cell.level > 0 ? (cell.proxyMode || !cell.contentReady)
+                                                 : (cell.proxyMode || !cell.showDetail);
+                if (!draw) continue;
+                ++hlodVisible;
+            } else if (!cell.showDetail && !cell.alwaysDetail) {
+                continue; // chi tiet chua du (dang nap) -> proxy ve thay
+            }
         }
         const GpuMesh& gm = m_meshes[r.mesh];
         const GpuMaterial& mat = m_materials[r.material];

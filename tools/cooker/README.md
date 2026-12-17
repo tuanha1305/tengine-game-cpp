@@ -64,7 +64,7 @@ Atlas: 3 trang 2048² ← 56 material (đầy 69 %), texture 7,5 → 9,7 MB (ch�
 (tre, cây, đèn… dùng 9+ lần). Ô nhỏ cull tốt hơn (ít tri) nhưng nhiều draw hơn; ô 128 m là điểm cân bằng cho zone ~470 m.
 Giới hạn hiện tại: bleed nhẹ ở mip xa tại mép tile.
 
-## Cell + HLOD (`--cell`, `--hlod-dist`, `--hlod-ratio`, `--hlod-tex`)
+## Cell + HLOD (`--cell`, `--hlod-dist`, `--hlod-ratio`, `--hlod-tex`, `--hlod-levels`)
 
 `008_SZ` cook mặc định (`--cell 64`, HLOD cách 128 m): 21 ô + Global (29 node), 38 proxy ← 1100 instance,
 769k → 203k tri, atlas HLOD 2 trang 1024² (14 material), pak 9,0 → 14,2 MB (proxy + atlas HLOD). Viewer
@@ -79,7 +79,27 @@ Giới hạn hiện tại: bleed nhẹ ở mip xa tại mép tile.
 Zone 474 m nhỏ so với 128 m nên orbit vẫn chạm 7 ô chi tiết; với zone lớn (hoặc `--hlod-dist 64`) phần xa chỉ còn
 1–2 draw/ô. Chi tiết ô ngoài tầm không nạp GPU (vb 9,6 MB khi đi bộ quanh thành vs 4,5 MB khi đứng xa) và được thả
 về LRU khi ra xa quá 1,15× ngưỡng. Proxy chấp nhận lỗi hình 5 % bounds và texture 256²; cây/tre mỏng bị dày lên ở xa.
-Chưa làm: PVS, HLOD nhiều cấp (ô 128/256 m), tách proxy theo chiều cao, cell streaming từ pak (hiện cả zone trong 1 pak).
+
+**HLOD nhiều mức** (`--hlod-levels N`, mặc định 2): mức k gộp 2×2 ô của mức k−1 thành ô nhóm (cạnh 128 m, 256 m…),
+proxy nhóm = gộp proxy con theo material rồi simplify tiếp 50 % (`SceneCell.level/parent`), `hlodDistance` gấp đôi
+mỗi mức (256 m cho mức 2). Runtime: ô nhóm xa hơn ngưỡng → vẽ proxy nhóm, mọi ô con bị che (không vẽ, không nạp,
+proxy con thả về LRU); proxy của ô không bị che luôn giữ sẵn nên chuyển mức không thủng (cha vẫn vẽ proxy khi con
+chưa nạp đủ). `008_SZ`: 21 ô → 7 ô nhóm, 13 proxy nhóm 100k tri, pak 14,2 → 15,5 MB.
+
+**PVS theo ô** (`--no-pvs`, `--pvs-rays N`, mặc định 256): occluder = tam giác tĩnh opaque/unlit (không trời, không
+skin, không alpha test/blend; terrain nằm trong Global cũng tính) dựng BVH; mỗi cặp ô bắn 256 đoạn thẳng (điểm nhìn ở
+tầm mắt ≤ 4 m trên đáy hộp ô A → điểm bất kỳ trong hộp B, nửa số tia đảo chiều), không bị chắn → thấy; ô lân cận 3×3
+luôn thấy nhau; ô nhóm = OR của con. Lưu bitset `SceneHeader.pvsOffset/pvsStride`. Runtime: camera trong ô lưới của ô
+i (và trong tầm cao của ô, bay lên thì bỏ PVS) → ô j bit 0 không vẽ; không thấy từ i lẫn 8 ô lân cận → không nạp chi
+tiết. `008_SZ` thung lũng mở: 195/210 cặp thấy nhau (93 %), 1,2 s cook 390k tam giác; `018_JY` 8/10.
+
+| Cấu hình (sau HLOD 2 mức + PVS) | Draw orbit | Tri orbit | Ô che / nhóm | Draw đi bộ | Tri đi bộ | PVS loại |
+|---|---|---|---|---|---|---|
+| `--hlod-scale 1` (128/256 m) | 92 | 339k | 3 / 7 | 63 | 248k | 1 |
+| `--hlod-scale 0.5` (64/128 m) | **39** | **174k** | 13 / 7 | **60** | 208k | 1 |
+
+Chưa làm: tách proxy theo chiều cao, cell streaming từ pak (hiện cả zone trong 1 pak), PVS cho camera bay/chiều cao
+nhiều tầng.
 
 ## Phân loại material theo tên (pinyin base tham chiếu + tiếng Anh)
 
@@ -129,4 +149,4 @@ cũ (bỏ kết quả, yêu cầu lại) và nạp lại scene dùng chúng tạ
 ## Chưa làm (theo docs/06 §7)
 
 ETC2 (chỉ khi cần), pad non-pow2, primitive Unity mặc định,
-PVS + HLOD nhiều cấp, skeleton/animation, incremental cache, chạy song song, dictionary zstd, patch manifest.
+skeleton/animation, incremental cache, chạy song song (mới có PVS/texture), dictionary zstd, patch manifest.

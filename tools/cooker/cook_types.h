@@ -31,6 +31,9 @@ struct Options {
     f32 hlodRatio = 0.25f;       // ti le tam giac proxy
     bool hlod = true;
     u32 hlodTexture = 256;       // tile texture proxy HLOD (0 = khong atlas HLOD)
+    u32 hlodLevels = 2;          // so muc HLOD (1 = chi proxy moi o; 2 = them o nhom 128 m...)
+    bool pvs = true;             // PVS theo cell (raycast)
+    u32 pvsRays = 256;           // doan thang moi cap cell
     bool singlePak = false;      // gop het vao 1 pak (manifest van ghi)
     std::string overrides;  // file override theo ten node
     std::string textureDir; // thu muc texture cho override (rong = <glb>/../textures/<stem>)
@@ -109,6 +112,10 @@ struct MeshStats {
     u32 atlasPages = 0, atlasMaterialsIn = 0;
     u32 cells = 0, hlodMeshes = 0, hlodInstances = 0, globalNodes = 0, hlodAtlasPages = 0;
     u64 hlodTrianglesIn = 0, hlodTrianglesOut = 0;
+    u32 groupCells = 0, groupMeshes = 0, hlodLevels = 0; // HLOD muc >= 2
+    u64 groupTrianglesOut = 0;
+    u32 pvsCells = 0, pvsPairs = 0, pvsVisiblePairs = 0, pvsTriangles = 0; // PVS
+    f64 pvsMs = 0.0;
     u64 trianglesLod0 = 0, verticesLod0 = 0, vertexBytes = 0, indexBytes = 0;
 };
 

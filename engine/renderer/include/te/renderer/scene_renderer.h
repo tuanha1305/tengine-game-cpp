@@ -29,6 +29,11 @@ struct SceneRendererConfig {
     bool hlod = true;
     f32 hlodDistanceScale = 1.0f;
     f32 hlodHysteresis = 1.15f;
+    // HLOD nhieu muc: cell nhom (level >= 1) xa hon hlodDistance cua no -> ve proxy nhom, moi cell con bi che (khong
+    // ve, khong nap). Proxy cua cell khong bi che luon duoc giu (re) de chuyen muc khong hong.
+    // PVS (scene cook co bang PVS): camera trong o luoi cua cell i -> cell j khong thay tu i: khong ve; khong thay tu
+    // i lan 8 o lan can: khong nap chi tiet. false = bo qua PVS.
+    bool pvs = true;
     // Uu tien nap theo khoang cach: moi asset dang cho = khoang cach camera -> hop gan nhat cua record can no
     // (+ loadPriorityOutsideBias m neu hop ngoai frustum); hang requestLoad va hang tao GPU deu lay gan truoc;
     // texture thua ke tu material. false: FIFO.
@@ -79,8 +84,10 @@ struct SceneRenderStats {
     // Cache GPU: byte dang cu tru (= gpuVertex+Index+TextureBytes), byte 0 ref (LRU, xoa duoc), so lan xoa, so scene.
     u64 gpuUnusedBytes = 0;
     u32 evictions = 0, scenes = 0;
-    // Cell: tong (khong tinh Global), dang chi tiet, dang nap chi tiet, thay trong frustum; renderable proxy HLOD da ve.
+    // Cell: tong (level 0, khong tinh Global), dang chi tiet, dang nap chi tiet, thay (frustum + PVS, chua bi che);
+    // renderable proxy HLOD da ve (moi muc); cell nhom (level >= 1); cell bi cell nhom che; cell level 0 bi PVS loai.
     u32 cells = 0, cellsDetail = 0, cellsLoading = 0, cellsVisible = 0, hlodVisible = 0;
+    u32 cellGroups = 0, cellsCovered = 0, cellsPvsCulled = 0;
     // Hot-reload: so asset doi da xu ly, so scene nap lai, so muc cache cu bi bo.
     u32 hotAssets = 0, hotScenes = 0, hotEvictions = 0;
 };
@@ -238,12 +245,23 @@ private:
         AABB bounds;
         u32 first = 0, count = 0, hlodFirst = 0, hlodCount = 0;
         f32 hlodDistance = 0.0f;
-        bool alwaysDetail = true; // Global / khong proxy / cfg.hlod = false
-        bool detail = false;      // dang muon chi tiet (theo camera)
-        bool visible = true;      // frustum frame nay
+        u32 level = 0, parent = ~0u;
+        i32 cx = 0, cz = 0;
+        bool global = false;
+        bool alwaysDetail = true; // Global / khong proxy / cfg.hlod = false: khong bao gio proxy, khong che con
+        bool detail = false;      // level 0: dang muon chi tiet (theo camera)
+        bool proxyMode = false;   // camera xa hon hlodDistance: ve proxy thay chi tiet (level >= 1: che con)
+        bool proxyWanted = false; // proxy dang nap/giu
+        bool proxyReady = false;  // proxy da nap het
+        bool covered = false;     // to tien dang proxyMode va proxy da san sang
+        bool contentReady = true; // noi dung dang hien du (chi tiet xong / proxy xong / con du) -> cha khong can ve
+        bool pvsVisible = true;   // PVS tu cell camera
+        bool pvsLoad = true;      // PVS tu cell camera + lan can (duoc nap chi tiet)
+        bool visible = true;      // frustum && pvsVisible && !covered frame nay
         bool showDetail = true;   // detail && da nap xong -> ve chi tiet, an proxy
         Vector<u32> pending;      // record chi tiet cho mesh + material
-        Vector<resource::AssetId> wantMeshes, wantMaterials;
+        Vector<u32> hlodPending;  // record proxy cho mesh + material
+        Vector<resource::AssetId> wantMeshes, wantMaterials, hlodWantMeshes, hlodWantMaterials;
     };
     struct Requested { // asset dang nap hoac da that bai (dung chung moi scene)
         u8 state = 1;    // 1 dang nap, 2 that bai
@@ -266,6 +284,10 @@ private:
         Vector<u32> pending; // record muc scene (global + HLOD + cell luon chi tiet) cho mesh + material
         Vector<Cell> cells;
         Vector<resource::AssetId> wantMeshes, wantMaterials; // asset scene giu ref (1 lan/id)
+        f32 cellSize = 0.0f;
+        Vector<u8> pvs; // bang PVS (cellCount hang x pvsStride byte), rong = khong
+        u32 pvsStride = 0;
+        i32 camCell = -1; // cell level 0 chua camera (-1: ngoai luoi / khong PVS)
     };
 
     bool parseScene(Scene& sc);
@@ -276,7 +298,10 @@ private:
     void releaseRefs(Vector<resource::AssetId>& meshes, Vector<resource::AssetId>& mats);
     bool wantsResolved(const Vector<resource::AssetId>& meshes, const Vector<resource::AssetId>& mats) const noexcept;
     void setCellDetail(Scene& sc, u32 slot, u32 cell, bool on);
+    void setCellProxy(Scene& sc, u32 slot, u32 cell, bool on);
     void selectCells(Scene& sc, u32 slot, const float3& camPos);
+    void updateCellPvs(Scene& sc, const float3& camPos);
+    void updateCellReady(Scene& sc);
     // Uu tien nap theo khoang cach (xem SceneRendererConfig::loadPriorityByDistance).
     f32 recordPriority(const PendingRenderable& p) const noexcept;
     void updateLoadPriorities();

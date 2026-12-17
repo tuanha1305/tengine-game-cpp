@@ -117,7 +117,14 @@ struct SceneView {
         for (u32 i = 0; i < h->cellCount; ++i) {
             const SceneCell& c = reinterpret_cast<const SceneCell*>(b.data() + h->cellsOffset)[i];
             if (static_cast<u64>(c.firstRenderable) + c.renderableCount > h->renderableCount ||
-                static_cast<u64>(c.firstHlod) + c.hlodCount > h->renderableCount) {
+                static_cast<u64>(c.firstHlod) + c.hlodCount > h->renderableCount ||
+                (c.parent != kSceneNoCell && (c.parent >= h->cellCount || c.parent == i))) {
+                return v;
+            }
+        }
+        if (h->pvsOffset) {
+            const u64 pvsEnd = static_cast<u64>(h->pvsOffset) + static_cast<u64>(h->cellCount) * h->pvsStride;
+            if (pvsEnd > b.size() || static_cast<u64>(h->pvsStride) * 8u < h->cellCount) {
                 return v;
             }
         }
@@ -129,6 +136,14 @@ struct SceneView {
         return Span<const SceneNode>(reinterpret_cast<const SceneNode*>(blob.data() + header->nodesOffset),
                                      header->nodeCount);
     }
+    bool hasPvs() const noexcept { return header->pvsOffset != 0; }
+    // Hang PVS cua cell i (pvsStride byte) hoac nullptr.
+    const u8* pvsRow(u32 cell) const noexcept {
+        return header->pvsOffset && cell < header->cellCount
+                   ? blob.data() + header->pvsOffset + static_cast<usize>(cell) * header->pvsStride
+                   : nullptr;
+    }
+    static bool pvsBit(const u8* row, u32 cell) noexcept { return row == nullptr || (row[cell >> 3] >> (cell & 7)) & 1u; }
     Span<const SceneRenderable> renderables() const noexcept {
         return Span<const SceneRenderable>(
             reinterpret_cast<const SceneRenderable*>(blob.data() + header->renderablesOffset),

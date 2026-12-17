@@ -160,6 +160,67 @@ Vector<u8> makeCellSceneBlob(AssetId meshA, AssetId meshB, AssetId matA) {
     return b;
 }
 
+// HLOD 2 muc + PVS: global (mesh A tai goc) + cell c1 (cx 0: chi tiet A tai x=50, proxy B) + cell c2 (cx 1: chi tiet A
+// tai x=100, proxy B) + cell nhom g (level 1, cha cua c1, c2, proxy B hop ca hai, hlodDistance 150). PVS: tu c1 khong
+// thay c2 (va nguoc lai); nhom = OR con -> thay tu ca hai.
+Vector<u8> makeHlod2SceneBlob(AssetId meshA, AssetId meshB, AssetId matA) {
+    SceneHeader h;
+    h.header.type = static_cast<u16>(AssetType::Scene);
+    h.bounds = AABB(float3(-10, -1, -10), float3(110, 5, 10));
+    h.nodeCount = 1;
+    h.renderableCount = 6;
+    h.cellCount = 4;
+    h.cellSize = 64.0f;
+    h.nodesOffset = alignUp(static_cast<u32>(sizeof(SceneHeader)), 16u);
+    h.renderablesOffset = h.nodesOffset + h.nodeCount * static_cast<u32>(sizeof(SceneNode));
+    h.cellsOffset = h.renderablesOffset + h.renderableCount * static_cast<u32>(sizeof(SceneRenderable));
+    h.pvsOffset = h.cellsOffset + h.cellCount * static_cast<u32>(sizeof(SceneCell));
+    h.pvsStride = 4;
+    h.stringsOffset = h.pvsOffset + h.cellCount * h.pvsStride;
+    const char strings[] = "root";
+    h.stringsSize = sizeof(strings);
+    h.header.size = h.stringsOffset + h.stringsSize;
+    Vector<u8> b;
+    putHeader(b, &h, sizeof(h), h.header.size);
+    SceneNode node;
+    node.local = float3x4::identity();
+    std::memcpy(b.data() + h.nodesOffset, &node, sizeof(node));
+    SceneRenderable r[6];
+    for (SceneRenderable& x : r) { x.node = 0; x.mesh = meshA; x.material = matA; }
+    r[0].worldBounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
+    r[1].worldBounds = AABB(float3(49, -1, -1), float3(51, 1, 1));
+    r[2].mesh = meshB; r[2].flags = SceneRenderableFlag_Hlod; r[2].worldBounds = r[1].worldBounds;
+    r[3].worldBounds = AABB(float3(99, -1, -1), float3(101, 1, 1));
+    r[4].mesh = meshB; r[4].flags = SceneRenderableFlag_Hlod; r[4].worldBounds = r[3].worldBounds;
+    r[5].mesh = meshB; r[5].flags = SceneRenderableFlag_Hlod; r[5].worldBounds = AABB(float3(49, -1, -1), float3(101, 1, 1));
+    std::memcpy(b.data() + h.renderablesOffset, r, sizeof(r));
+    SceneCell cells[4];
+    cells[0].bounds = h.bounds;
+    cells[0].firstRenderable = 0; cells[0].renderableCount = 1;
+    cells[0].flags = SceneCellFlag_Global;
+    cells[1].bounds = r[1].worldBounds;
+    cells[1].firstRenderable = 1; cells[1].renderableCount = 1;
+    cells[1].firstHlod = 2; cells[1].hlodCount = 1;
+    cells[1].hlodDistance = 20.0f; cells[1].cx = 0; cells[1].cz = 0; cells[1].parent = 3;
+    cells[2].bounds = r[3].worldBounds;
+    cells[2].firstRenderable = 3; cells[2].renderableCount = 1;
+    cells[2].firstHlod = 4; cells[2].hlodCount = 1;
+    cells[2].hlodDistance = 20.0f; cells[2].cx = 1; cells[2].cz = 0; cells[2].parent = 3;
+    cells[3].bounds = r[5].worldBounds;
+    cells[3].firstHlod = 5; cells[3].hlodCount = 1;
+    cells[3].hlodDistance = 150.0f; cells[3].level = 1; cells[3].cx = 0; cells[3].cz = 0;
+    std::memcpy(b.data() + h.cellsOffset, cells, sizeof(cells));
+    // PVS: hang i bit j. Global: thay het. c1: global, c1, g. c2: global, c2, g. g: khong dung.
+    u8 pvs[16] = {};
+    pvs[0 * 4] = 0x0F;
+    pvs[1 * 4] = 0x01 | 0x02 | 0x08;
+    pvs[2 * 4] = 0x01 | 0x04 | 0x08;
+    pvs[3 * 4] = 0x0F;
+    std::memcpy(b.data() + h.pvsOffset, pvs, sizeof(pvs));
+    std::memcpy(b.data() + h.stringsOffset, strings, sizeof(strings));
+    return b;
+}
+
 // 2 record cung material B (khong texture): mesh A tai goc, mesh B tai x=50 (de thu uu tien nap theo khoang cach).
 Vector<u8> makePrioSceneBlob(AssetId meshA, AssetId meshB, AssetId matB) {
     SceneHeader h;
@@ -209,6 +270,9 @@ struct Fixture {
                           .span()));
         REQUIRE(w.add("scenes/cells", AssetType::Scene,
                       makeCellSceneBlob(makeAssetId("meshes/a"), makeAssetId("meshes/b"), makeAssetId("materials/a"))
+                          .span()));
+        REQUIRE(w.add("scenes/hlod2", AssetType::Scene,
+                      makeHlod2SceneBlob(makeAssetId("meshes/a"), makeAssetId("meshes/b"), makeAssetId("materials/a"))
                           .span()));
         REQUIRE(w.add("scenes/prio", AssetType::Scene,
                       makePrioSceneBlob(makeAssetId("meshes/a"), makeAssetId("meshes/b"), makeAssetId("materials/b"))
@@ -475,6 +539,68 @@ TEST_CASE("renderer: cell/HLOD - xa ve proxy, gan nap chi tiet, ra xa tha (null 
         CHECK(r.stats().visible == 1);
         r.shutdown();
     }
+    res.shutdown();
+}
+
+TEST_CASE("renderer: HLOD 2 muc + PVS - xa ve proxy nhom che con, gan chi tiet, PVS loai o khong thay (null device)") {
+    Fixture f;
+    ResourceSystem res;
+    ResourceConfig rc;
+    REQUIRE(res.init(rc));
+    REQUIRE(res.mountPakFromMemory(f.pakBytes.span()) == 0);
+    renderer::SceneRenderer r;
+    renderer::SceneRendererConfig cfg;
+    cfg.framesInFlight = 2;
+    auto settle = [&](const float3& eye, const float3& at) {
+        for (int i = 0; i < 8; ++i) {
+            f.renderFrameAt(r, eye, at);
+        }
+    };
+    REQUIRE(r.init(f.dev, &res, cfg));
+    REQUIRE(r.loadScene(makeAssetId("scenes/hlod2")));
+    // chua camera: global + 3 proxy (c1, c2, nhom) giu san; chua chi tiet cell
+    CHECK(r.stats().renderables == 4);
+    CHECK(r.stats().meshes == 2);
+    // rat xa (z=300 > 150): nhom proxyMode -> che c1, c2: proxy con tha, chi ve proxy nhom
+    settle(float3(75, 2, 300), float3(75, 0, 0));
+    CHECK(r.stats().cellGroups == 1);
+    CHECK(r.stats().cellsCovered == 2);
+    CHECK(r.stats().hlodVisible == 1);
+    CHECK(r.stats().renderables == 2); // global + proxy nhom
+    CHECK(r.stats().cellsDetail == 0);
+    CHECK(r.stats().cellsPvsCulled == 0); // camera ngoai luoi (cz 4) -> khong PVS
+    // trung binh (z=55 < 150, camera x=75 trong o cx 1 = c2): nhom het proxyMode -> proxy con nap lai; ca 2 cell trong
+    // frustum (goc ~24 do) nhung PVS: c1 khong thay tu c2 -> chi proxy c2
+    settle(float3(75, 2, 55), float3(75, 0, 0));
+    CHECK(r.stats().cellsCovered == 0);
+    CHECK(r.stats().cellsDetail == 0);  // d ~ 60 > 20
+    CHECK(r.stats().renderables == 4);  // global + 3 proxy
+    CHECK(r.stats().cellsPvsCulled == 1);
+    CHECK(r.stats().hlodVisible == 1);
+    // sang o cx 0 (x=50): camera trong c1 -> c2 bi loai, proxy c1 thay
+    settle(float3(50, 2, 55), float3(50, 0, 0));
+    CHECK(r.stats().cellsPvsCulled == 1);
+    CHECK(r.stats().hlodVisible == 1);
+    // gan c1 (z=8, trong o cx 0): chi tiet c1 nap, proxy c1 an; c2 bi PVS loai (khong ve) nhung lan can -> van duoc nap
+    settle(float3(50, 2, 8), float3(50, 0, 0));
+    CHECK(r.stats().cellsDetail == 1);
+    CHECK(r.stats().cellsLoading == 0);
+    CHECK(r.stats().hlodVisible == 0);
+    CHECK(r.stats().cellsPvsCulled == 1);
+    CHECK(r.stats().renderables == 5); // global + chi tiet c1 + 3 proxy
+    // bay len cao (y=100) trong o cx 0: khong ap PVS -> c2 proxy ve
+    settle(float3(50, 100, 8), float3(50, 0, 0));
+    CHECK(r.stats().cellsPvsCulled == 0);
+    // tat PVS: luon thay
+    r.unloadScene();
+    r.shutdown();
+    cfg.pvs = false;
+    REQUIRE(r.init(f.dev, &res, cfg));
+    REQUIRE(r.loadScene(makeAssetId("scenes/hlod2")));
+    settle(float3(75, 2, 55), float3(75, 0, 0));
+    CHECK(r.stats().cellsPvsCulled == 0);
+    CHECK(r.stats().hlodVisible == 2);
+    r.shutdown();
     res.shutdown();
 }
 

@@ -24,7 +24,7 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 2; // 2: scene co bang cell + HLOD
+inline constexpr u16 kAssetVersion = 3; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -170,17 +170,25 @@ struct SceneRenderable {
 // renderable chi tiet [firstRenderable, +renderableCount) va proxy HLOD [firstHlod, +hlodCount) deu nam trong mang
 // renderables. Camera xa bounds hon hlodDistance -> chi ve proxy (chi tiet co the khong nap). hlodDistance = 0 ->
 // luon chi tiet. Cell Global (sky, blend/additive, skin, object khong lo, prim khong HLOD duoc) luon chi tiet.
+// HLOD nhieu muc: cell level >= 1 la o nhom (2^level o level 0, canh cellSize * 2^level), khong co chi tiet, chi co
+// proxy gop + simplify tu proxy cua con; parent = index cell cha (kSceneNoCell = goc). Camera xa cell nhom hon
+// hlodDistance cua no -> ve proxy nhom, moi cell con (de quy) bi che: khong ve, khong nap.
+// PVS (SceneHeader::pvsOffset != 0): hang i (pvsStride byte) cua cell level 0 i, bit j = tu trong cell i co the thay
+// cell j (Global luon 1, cell nhom = OR cua con). Camera trong o luoi (cx, cz) cua cell i -> cell j bit 0 khong ve.
 enum SceneCellFlags : u32 { SceneCellFlag_Global = 1u << 0 };
+inline constexpr u32 kSceneNoCell = 0xFFFFFFFFu;
 
 struct SceneCell {
-    AABB bounds; // world, hop cua renderable chi tiet (co the lon hon o luoi)
+    AABB bounds; // world, hop cua renderable chi tiet (co the lon hon o luoi); cell nhom: hop cac con
     u32 firstRenderable = 0, renderableCount = 0;
     u32 firstHlod = 0, hlodCount = 0;
     f32 hlodDistance = 0.0f;
     u32 flags = 0;
-    i32 cx = 0, cz = 0; // toa do o (debug)
+    i32 cx = 0, cz = 0; // toa do o theo don vi cua level (level 0: cellSize; level k: cellSize * 2^k)
+    u32 level = 0;
+    u32 parent = kSceneNoCell;
 };
-static_assert(sizeof(SceneCell) == 56);
+static_assert(sizeof(SceneCell) == 64);
 
 struct SceneHeader {
     AssetHeader header;
@@ -195,7 +203,8 @@ struct SceneHeader {
     u32 cellCount = 0;     // 0 = khong chia cell (moi renderable chi tiet)
     u32 cellsOffset = 0;
     f32 cellSize = 0.0f;
-    u32 pad[2] = {};
+    u32 pvsOffset = 0; // 0 = khong PVS; khoi cellCount hang x pvsStride byte (bitset, xem SceneCell)
+    u32 pvsStride = 0;
 };
 
 // ---------------------------------------------------------------------------
