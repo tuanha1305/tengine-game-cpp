@@ -51,6 +51,10 @@ u64 queryAvailableMemoryBytes() {
     return GlobalMemoryStatusEx(&ms) ? ms.ullAvailPhys : 0;
 }
 
+ThermalStatus queryThermalStatus() {
+    return ThermalStatus::Unknown; // Windows: khong co API nhiet chung
+}
+
 u64 queryProcessResidentBytes() {
     PROCESS_MEMORY_COUNTERS pmc;
     pmc.cb = sizeof(pmc);

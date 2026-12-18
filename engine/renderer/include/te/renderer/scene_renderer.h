@@ -119,6 +119,7 @@ struct SceneRenderStats {
     u32 viewCulled = 0;     // renderable trong frustum nhung xa hon r.viewDistance
     u32 maskCulled = 0;     // bi r.drawMask bo (debug hieu nang)
     u32 prepassDraws = 0;   // draw depth prepass alpha test (r.alphaPrepass)
+    u32 pipelinesWarm = 0;  // pipeline tao san luc material len GPU (r.pipelineWarmup)
     u32 cellGroups = 0, cellsCovered = 0, cellsPvsCulled = 0;
     // Hot-reload: so asset doi da xu ly, so scene nap lai, so muc cache cu bi bo.
     u32 hotAssets = 0, hotScenes = 0, hotEvictions = 0;

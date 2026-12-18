@@ -75,23 +75,42 @@ struct State {
         destroy();
         DeviceDesc dd;
         dd.backend = sample::androidBackend(); // setprop debug.tengine.backend gles3
+        char sceneProp[PROP_VALUE_MAX] = {};
+        const char* kScene = sample::androidScene(sceneProp, kDefaultScene);
+        dd.nativeWindow = host->window();
+        dd.width = host->width();
+        dd.height = host->height();
+        dd.enableValidation = false;
+        dd.vsync = true;
+        char cachePath[512];
+        std::snprintf(cachePath, sizeof(cachePath), "%s/te_pipeline_cache.bin", host->internalDataPath());
+        dd.pipelineCachePath = cachePath;
+        dd.androidJniEnv = host->jniEnv();
+        dd.androidActivity = host->javaActivity();
+        dev = createDevice(dd);
+        if (!dev) {
+            TE_LOG_ERROR("sample", "Khong tao duoc device");
+            return;
+        }
+        TE_LOG_INFO("sample", "GPU: %s | %s | astc=%d", dev->caps().gpuName, dev->caps().driverInfo,
+                    dev->caps().astc ? 1 : 0);
         {
-            // Tier: setprop debug.tengine.tier low|mid|high; mac dinh goi y theo RAM (sysinfo) + backend (GLES3 -> Low).
+            // Tier: setprop debug.tengine.tier low|mid|high; mac dinh goi y theo RAM (sysinfo) + backend (GLES3 -> Low) + ten GPU
+            // (sau khi tao device, truoc khi init renderer: sampler/MSAA doc luc init).
             // Preset ghi de r.shadow/r.msaa/r.anisotropy/r.terrainDetail/r.cellBudget truoc khi init renderer.
             char tierProp[PROP_VALUE_MAX] = {};
             renderer::QualityTier tier = renderer::QualityTier::Mid;
             struct sysinfo si;
             const u64 ram = sysinfo(&si) == 0 ? static_cast<u64>(si.totalram) * si.mem_unit : 0;
-            rhi::DeviceCaps capsGuess;
-            capsGuess.backend = dd.backend;
-            tier = renderer::suggestQualityTier(ram, capsGuess);
+            tier = renderer::suggestQualityTier(ram, dev->caps()); // + ten GPU yeu (Adreno 61x...) -> Low
             if (__system_property_get("debug.tengine.tier", tierProp) > 0 && tierProp[0] != '\0') {
                 if (!renderer::parseQualityTier(tierProp, tier)) {
                     TE_LOG_WARN("sample", "debug.tengine.tier '%s' khong hop le (low|mid|high)", tierProp);
                 }
             }
-            TE_LOG_INFO("sample", "quality tier %s (RAM %.1f GB, backend %s)", renderer::qualityTierName(tier),
-                        static_cast<double>(ram) / 1073741824.0, rhi::backendName(dd.backend));
+            TE_LOG_INFO("sample", "quality tier %s (RAM %.1f GB, backend %s, GPU %s%s)", renderer::qualityTierName(tier),
+                        static_cast<double>(ram) / 1073741824.0, rhi::backendName(dd.backend), dev->caps().gpuName,
+                        renderer::isLowTierGpu(dev->caps().gpuName) ? " = nhom yeu" : "");
             renderer::applyQualityTier(tier);
             // setprop debug.tengine.cvars "r.renderScale=0.6,r.viewDistance=200": ghi de CVar sau preset tier (do thu nghiem).
             char cvarsProp[PROP_VALUE_MAX] = {};
@@ -125,25 +144,6 @@ struct State {
                 app.setSoak(true); // setprop debug.tengine.soak 1: camera di vong quanh zone + log soak moi 600 frame
             }
         }
-        char sceneProp[PROP_VALUE_MAX] = {};
-        const char* kScene = sample::androidScene(sceneProp, kDefaultScene);
-        dd.nativeWindow = host->window();
-        dd.width = host->width();
-        dd.height = host->height();
-        dd.enableValidation = false;
-        dd.vsync = true;
-        char cachePath[512];
-        std::snprintf(cachePath, sizeof(cachePath), "%s/te_pipeline_cache.bin", host->internalDataPath());
-        dd.pipelineCachePath = cachePath;
-        dd.androidJniEnv = host->jniEnv();
-        dd.androidActivity = host->javaActivity();
-        dev = createDevice(dd);
-        if (!dev) {
-            TE_LOG_ERROR("sample", "Khong tao duoc device");
-            return;
-        }
-        TE_LOG_INFO("sample", "GPU: %s | %s | astc=%d", dev->caps().gpuName, dev->caps().driverInfo,
-                    dev->caps().astc ? 1 : 0);
         Stopwatch sw;
         AAssetManager* am = host->app()->activity->assetManager;
         // Co manifest (bo pak theo zone) -> chi mount pak zone can, mo qua fd trong APK.

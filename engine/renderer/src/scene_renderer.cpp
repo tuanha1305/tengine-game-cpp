@@ -64,6 +64,7 @@ static CVarInt g_cvCellBudget("r.cellBudget", 25, "So cell chi tiet (level 0) to
 static CVarInt g_cvDrawMask("r.drawMask", 0xFFFF, "Mat na lop ve (debug): 1 opaque 2 alphaTest 4 unlit 8 blend 16 troi 32 skinned 64 terrain 128 blob 256 hlod 512 cell", CVar_Cheat);
 // Alpha test (la cay) la lop ton GPU nhat tren mobile (overdraw x shader day du, discard tat LRZ): depth prepass 1 tap
 // roi ve mau voi depth EQUAL -> moi pixel shade 1 lan. Redmi Note 11 008_SZ: alpha test 38 ms -> xem docs/04.
+static CVarBool g_cvPipelineWarmup("r.pipelineWarmup", true, "Tao san pipeline (chinh/prepass/bong) khi material len GPU thay vi luc ve lan dau (tranh khung o frame dau)");
 static CVarFloat g_cvTerrainFarDist("r.terrainFarDist", 0.0f, "Khoang cach (m) tu do terrain chi ve lop trong so lon nhat (1 tap); 0 = tat (tier Low 60, Mid 120)", CVar_Tier);
 static CVarFloat g_cvLodBias("r.lodBias", 1.0f, "Nhan nguong screenSize khi chon LOD mesh (>1 = chuyen LOD xa som hon, it tam giac; tier Low 2)", CVar_Tier);
 static CVarBool g_cvTrilinear("r.trilinear", true, "Loc mip tuyen tinh (trilinear) cho texture material; tat = bilinear (tier Low). Ap luc init", CVar_Tier);
@@ -856,6 +857,26 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
     bd.usage = BufferUsage::Uniform | BufferUsage::TransferDst;
     bd.debugName = "scene_material_ubo";
     gm.ubo = m_dev->createBuffer(bd, Span<const u8>(reinterpret_cast<const u8*>(&ubo), sizeof(ubo)));
+    if (g_cvPipelineWarmup.get()) {
+        // Warm-up: pipeline cho stride tinh (pos+normal+uv) va skinned; bien the prepass/EQUAL neu alpha test; bong neu
+        // r.shadow > 0. Tao luc material len GPU (trai deu qua cac frame nap async) thay vi khung o lan ve dau tien.
+        const u32 before = static_cast<u32>(m_pipelines.size());
+        const u32 strideStatic = meshVertexStride(MeshFlag_HasNormal | MeshFlag_HasUv0);
+        const u32 strideSkin = meshVertexStride(MeshFlag_HasNormal | MeshFlag_HasUv0 | MeshFlag_HasSkin);
+        getPipeline(gm, strideStatic, false, false, false);
+        if (gm.tmpl != MaterialTemplate::Water && gm.tmpl != MaterialTemplate::Additive) {
+            getPipeline(gm, strideSkin, false, true, false);
+        }
+        if (gm.alphaTest && m_sampleCount == 1) {
+            getPrepassPipeline(gm, strideStatic, false);
+            getPipeline(gm, strideStatic, false, false, true);
+        }
+        if (g_cvShadow.get() > 0 && gm.tmpl != MaterialTemplate::AlphaBlend && gm.tmpl != MaterialTemplate::Additive &&
+            gm.tmpl != MaterialTemplate::Water) {
+            getShadowPipeline(gm, strideStatic, false);
+        }
+        m_stats.pipelinesWarm += static_cast<u32>(m_pipelines.size()) - before;
+    }
     BindGroupEntry e[7];
     e[0].binding = 0;
     e[0].texture = texIdx == ~0u ? m_whiteTexture : m_textures[texIdx].tex;

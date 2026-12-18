@@ -34,6 +34,12 @@ TE_API bool fileInfo(const char* path, u64& sizeOut, u64& mtimeOut);
 
 // Bo nho thuc (resident/working set) cua process. 0 = khong biet.
 TE_API u64 queryProcessResidentBytes();
+
+// Trang thai nhiet cua may (Android PowerManager/AThermal API 30+; iOS ProcessInfo.thermalState; desktop = Unknown).
+// Governor (renderer/quality.h) ha ty le do phan giai theo muc nay.
+enum class ThermalStatus : u8 { Unknown = 0, None, Light, Moderate, Severe, Critical, Emergency, Shutdown };
+TE_API ThermalStatus queryThermalStatus();
+TE_API const char* thermalStatusName(ThermalStatus s) noexcept;
 // Do hat cua offset khi map file (Windows 64 KB, POSIX = trang).
 TE_API usize fileMappingGranularity();
 

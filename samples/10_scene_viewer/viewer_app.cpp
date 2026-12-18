@@ -118,6 +118,11 @@ bool ViewerApp::initScene(const char* sceneName) {
     if (!m_blit.init(dev)) {
         TE_LOG_WARN("sample", "ScreenBlit: khong khoi tao duoc -> render scale 1");
     }
+    {
+        renderer::GovernorConfig gc;
+        gc.memoryBudgetBytes = m_budgetMb > 0 ? (static_cast<u64>(m_budgetMb) << 20) * 3 : 0; // RSS ~3x ngan sach GPU
+        m_governor.init(gc);
+    }
     if (!m_debug.init(dev, cfg.framesInFlight)) {
         TE_LOG_WARN("sample", "debug overlay: khong khoi tao duoc -> tat HUD");
         m_hud = m_debugShapes = false;
@@ -628,6 +633,29 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     if (m_ui.isInitialized()) m_ui.render(screen);
     markGpu(5); // xong UI = het frame
     sampleGpuTimes();
+    if (m_frame % 60 == 0) {
+        m_thermal = platform::queryThermalStatus();
+        m_rssNow = platform::queryProcessResidentBytes();
+    }
+    {
+        const f32 before = m_governor.stats().scale;
+        const bool wasPressure = m_governor.stats().memoryPressure;
+        if (m_governor.update(dt * 1000.0f, m_gpuTimed ? m_gpuTotalMs : 0.0f, m_rssNow, m_thermal)) {
+            const renderer::GovernorStats& g = m_governor.stats();
+            if (g.scale != before) {
+                TE_LOG_INFO("sample", "governor: scale %.2f -> %.2f (%.1f ms trung binh, muc tieu %.1f, nhiet %s tran %.2f)",
+                            static_cast<f64>(before), static_cast<f64>(g.scale), static_cast<f64>(g.msAvg),
+                            static_cast<f64>(CVarRegistry::find("r.governorTargetMs")->asFloat()),
+                            platform::thermalStatusName(g.thermal), static_cast<f64>(g.thermalCap));
+            }
+            if (g.memoryPressure != wasPressure) {
+                TE_LOG_WARN("sample", "governor: ap luc bo nho %s (RSS %.0f MB) -> r.cellBudget %d, trim cache GPU",
+                            g.memoryPressure ? "bat" : "tat", static_cast<f64>(m_rssNow) / 1e6,
+                            CVarRegistry::find("r.cellBudget")->asInt());
+                if (g.memoryPressure) m_renderer.trim(0);
+            }
+        }
+    }
     ++m_framesSinceRequest;
     if (m_soak && m_frame % 600 == 0) {
         soakSample();
@@ -765,6 +793,14 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
         std::snprintf(lines[n++], sizeof(lines[0]), "GPU %.1f ms: upload+bong %.1f | scene %.1f | vfx+blit %.1f | hud %.1f | ui %.1f",
                       static_cast<f64>(m_gpuTotalMs), static_cast<f64>(m_gpuMs[0]), static_cast<f64>(m_gpuMs[1]),
                       static_cast<f64>(m_gpuMs[2]), static_cast<f64>(m_gpuMs[3]), static_cast<f64>(m_gpuMs[4]));
+    }
+    {
+        const renderer::GovernorStats& g = m_governor.stats();
+        std::snprintf(lines[n++], sizeof(lines[0]), "governor %s | scale dong %.2f (%.1f ms / muc tieu %.0f; ha %u, tang %u) | nhiet %s (tran %.2f) | RSS %.0f MB%s | pso san %u",
+                      g.enabled ? "bat" : "tat", static_cast<f64>(g.scale), static_cast<f64>(g.msAvg),
+                      static_cast<f64>(CVarRegistry::find("r.governorTargetMs")->asFloat()), g.downs, g.ups,
+                      platform::thermalStatusName(g.thermal), static_cast<f64>(g.thermalCap), static_cast<f64>(m_rssNow) / 1e6,
+                      g.memoryPressure ? " (ap luc)" : "", s.pipelinesWarm);
     }
     std::snprintf(lines[n++], sizeof(lines[0]), "bong %s%s | caster %u, draw %u, %.2f ms | blob %u | bong tinh %s | probe %u scene, %u instance",
                   s.shadowMode == 0 ? "blob" : s.shadowMode == 1 ? "CSM x1" : "CSM x2",

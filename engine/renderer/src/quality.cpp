@@ -9,6 +9,10 @@
 namespace te::renderer {
 
 namespace {
+CVarBool g_cvGovernor("r.governor", true, "Governor: do phan giai dong (r.dynamicScale) theo thoi gian frame + nhiet + bo nho");
+CVarFloat g_cvGovernorTarget("r.governorTargetMs", 33.3f, "Muc tieu ms/frame cua governor (33.3 = 30 fps)");
+CVarFloat g_cvDynamicScale("r.dynamicScale", 1.0f, "He so do phan giai dong (0.5..1) nhan vao r.renderScale; governor ghi, khong chinh tay");
+
 struct TierValue {
     const char* name;
     const char* value[3]; // Low, Mid, High
@@ -85,9 +89,23 @@ u32 applyQualityTier(QualityTier t) {
     return changed;
 }
 
+bool isLowTierGpu(const char* gpuName) noexcept {
+    if (!gpuName || !gpuName[0]) return false;
+    // Adreno 5xx (SD 4xx/6xx cu), Adreno 61x (SD 665/680/685/690), Mali-G5x/G3x/T8xx, PowerVR GE8xxx (Helio G25/G37/P35)
+    static const char* const kLow[] = {"Adreno (TM) 5", "Adreno (TM) 61", "Adreno 5", "Adreno 61", "Mali-G31", "Mali-G51",
+                                       "Mali-G52", "Mali-G57", "Mali-T", "PowerVR Rogue GE8", "PowerVR GE8", "Mali-400"};
+    for (const char* pat : kLow) {
+        if (std::strstr(gpuName, pat)) return true;
+    }
+    return false;
+}
+
 QualityTier suggestQualityTier(u64 totalRamBytes, const rhi::DeviceCaps& caps) noexcept {
     if (caps.backend == rhi::Backend::Gles3) {
         return QualityTier::Low; // GLES3 = duong lui cho GPU/driver yeu (docs/02 §9)
+    }
+    if (isLowTierGpu(caps.gpuName)) {
+        return QualityTier::Low;
     }
     if (totalRamBytes == 0) {
         return QualityTier::Mid;
@@ -101,6 +119,121 @@ QualityTier suggestQualityTier(u64 totalRamBytes, const rhi::DeviceCaps& caps) n
         return QualityTier::Mid;
     }
     return QualityTier::High;
+}
+
+// --- Governor ---
+
+f32 QualityGovernor::thermalScaleCap(platform::ThermalStatus st) noexcept {
+    using platform::ThermalStatus;
+    switch (st) {
+    case ThermalStatus::Moderate: return 0.9f;
+    case ThermalStatus::Severe: return 0.8f;
+    case ThermalStatus::Critical: return 0.7f;
+    case ThermalStatus::Emergency:
+    case ThermalStatus::Shutdown: return 0.6f;
+    default: return 1.0f;
+    }
+}
+
+void QualityGovernor::init(const GovernorConfig& cfg) {
+    m_cfg = cfg;
+    if (m_cfg.minScale < 0.5f) m_cfg.minScale = 0.5f;
+    if (m_cfg.minScale > 1.0f) m_cfg.minScale = 1.0f;
+    m_stats = GovernorStats{};
+    m_stats.scale = 1.0f;
+    m_sinceChange = 0;
+    m_lowStreak = 0;
+    m_cellBudgetSaved = -1;
+    g_cvDynamicScale.set(1.0f);
+}
+
+void QualityGovernor::reset() {
+    if (m_cellBudgetSaved >= 0) {
+        if (CVar* cb = CVarRegistry::find("r.cellBudget")) cb->setInt(m_cellBudgetSaved);
+        m_cellBudgetSaved = -1;
+    }
+    g_cvDynamicScale.set(1.0f);
+    m_stats.scale = 1.0f;
+    m_stats.memoryPressure = false;
+    m_stats.msAvg = 0.0f;
+    m_sinceChange = 0;
+    m_lowStreak = 0;
+}
+
+bool QualityGovernor::update(f32 frameMs, f32 gpuMs, u64 rssBytes, platform::ThermalStatus thermal) {
+    const bool enabled = g_cvGovernor.get();
+    if (!enabled) {
+        if (m_stats.enabled) reset();
+        m_stats.enabled = false;
+        return false;
+    }
+    m_stats.enabled = true;
+    ++m_stats.frames;
+    const f32 target = m_cfg.targetMs > 0.0f ? m_cfg.targetMs : g_cvGovernorTarget.get();
+    const f32 ms = gpuMs > 0.0f ? gpuMs : frameMs;
+    if (m_stats.frames <= m_cfg.warmupFrames) {
+        m_stats.msAvg = ms; // dang nap: khong quyet dinh, EMA bat dau tu frame on dinh
+        m_stats.thermal = thermal;
+        m_stats.thermalCap = thermalScaleCap(thermal);
+        return false;
+    }
+    m_stats.msAvg = m_stats.msAvg <= 0.0f ? ms : m_stats.msAvg * 0.9f + ms * 0.1f;
+    m_stats.thermal = thermal;
+    m_stats.thermalCap = thermalScaleCap(thermal);
+    bool changed = false;
+    f32 scale = g_cvDynamicScale.get();
+    if (scale < m_cfg.minScale) scale = m_cfg.minScale;
+    if (scale > 1.0f) scale = 1.0f;
+    const f32 cap = m_stats.thermalCap;
+    if (scale > cap + 1e-4f) {
+        scale = cap; // nhiet: ha ngay, khong doi settle
+        changed = true;
+        ++m_stats.downs;
+        m_sinceChange = 0;
+        m_lowStreak = 0;
+    } else if (++m_sinceChange >= m_cfg.settleFrames && target > 0.0f) {
+        if (m_stats.msAvg > target * 1.05f && scale > m_cfg.minScale + 1e-4f) {
+            scale -= m_cfg.stepDown;
+            if (scale < m_cfg.minScale) scale = m_cfg.minScale;
+            changed = true;
+            ++m_stats.downs;
+            m_sinceChange = 0;
+            m_lowStreak = 0;
+        } else if (m_stats.msAvg < target * 0.8f) {
+            if (++m_lowStreak >= m_cfg.upFrames && scale < cap - 1e-4f) {
+                scale += m_cfg.stepUp;
+                if (scale > cap) scale = cap;
+                changed = true;
+                ++m_stats.ups;
+                m_sinceChange = 0;
+                m_lowStreak = 0;
+            }
+        } else {
+            m_lowStreak = 0;
+        }
+    }
+    if (changed) {
+        scale = static_cast<f32>(static_cast<i32>(scale * 50.0f + 0.5f)) / 50.0f; // buoc 0,02 -> it tao lai target
+        g_cvDynamicScale.set(scale);
+    }
+    m_stats.scale = g_cvDynamicScale.get();
+    // Bo nho: ep r.cellBudget khi RSS vuot ngan sach; tra lai khi ve duoi 85 %
+    if (m_cfg.memoryBudgetBytes > 0 && rssBytes > 0) {
+        CVar* cb = CVarRegistry::find("r.cellBudget");
+        if (rssBytes > m_cfg.memoryBudgetBytes && m_cellBudgetSaved < 0 && cb) {
+            m_cellBudgetSaved = cb->asInt();
+            if (m_cellBudgetSaved == 0 || m_cellBudgetSaved > 4) cb->setInt(4);
+            m_stats.memoryPressure = true;
+            ++m_stats.memoryTrims;
+            changed = true;
+        } else if (m_cellBudgetSaved >= 0 && rssBytes < m_cfg.memoryBudgetBytes * 85 / 100 && cb) {
+            cb->setInt(m_cellBudgetSaved);
+            m_cellBudgetSaved = -1;
+            m_stats.memoryPressure = false;
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 } // namespace te::renderer

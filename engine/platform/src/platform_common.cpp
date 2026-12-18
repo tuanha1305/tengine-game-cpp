@@ -58,4 +58,17 @@ bool fileExists(const char* path) {
     return true;
 }
 
+const char* thermalStatusName(ThermalStatus st) noexcept {
+    switch (st) {
+    case ThermalStatus::None: return "binh thuong";
+    case ThermalStatus::Light: return "am nhe";
+    case ThermalStatus::Moderate: return "nong vua";
+    case ThermalStatus::Severe: return "nong";
+    case ThermalStatus::Critical: return "rat nong";
+    case ThermalStatus::Emergency: return "khan cap";
+    case ThermalStatus::Shutdown: return "sap tat";
+    default: return "khong ro";
+    }
+}
+
 } // namespace te::platform

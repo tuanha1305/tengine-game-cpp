@@ -44,7 +44,15 @@ f32 ScreenBlit::renderScale(u32 width, u32 height) noexcept {
         const f32 cap = static_cast<f32>(std::sqrt(static_cast<f64>(maxPx) / px));
         if (cap < s) s = cap;
     }
-    return s < 0.5f ? 0.5f : s;
+    if (s < 0.5f) s = 0.5f;
+    // Governor (quality.h): r.dynamicScale 0.5..1 nhan them; san chung 0.35 (1200x540 -> 600x270 la cuoi cung)
+    static const CVar* dyn = CVarRegistry::find("r.dynamicScale");
+    if (dyn) {
+        f32 d = dyn->asFloat();
+        d = d < 0.5f ? 0.5f : d > 1.0f ? 1.0f : d;
+        s *= d;
+    }
+    return s < 0.35f ? 0.35f : s;
 }
 
 u32 ScreenBlit::scaled(u32 v, f32 scale) noexcept {

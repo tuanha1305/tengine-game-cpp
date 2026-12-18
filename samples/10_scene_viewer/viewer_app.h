@@ -6,6 +6,7 @@
 #include <te/platform/input.h>
 #include <te/platform/touch.h>
 #include <te/renderer/debug_draw.h>
+#include <te/renderer/quality.h>
 #include <te/renderer/scene_renderer.h>
 #include <te/renderer/upscale.h>
 #include <te/resource/resource.h>
@@ -201,6 +202,9 @@ private:
     te::rhi::TextureHandle m_msaaColor; // r.msaa > 1
     te::rhi::TextureHandle m_sceneColor; // r.renderScale < 1: scene ve vao day roi ScreenBlit len swapchain
     te::renderer::ScreenBlit m_blit;
+    te::renderer::QualityGovernor m_governor; // do phan giai dong theo ms/frame + nhiet + RSS (r.governor)
+    te::platform::ThermalStatus m_thermal = te::platform::ThermalStatus::Unknown;
+    te::u64 m_rssNow = 0;
     te::f32 m_scale = 1.0f;
     te::u32 m_sceneW = 0, m_sceneH = 0; // kich thuoc scene (logic x scale)
     te::u32 m_samples = 1;

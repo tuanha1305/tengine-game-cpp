@@ -17,6 +17,7 @@
 //      [--no-static-shadow] (bo ban do bong tinh bake) [--no-probes] (bo probe SH bake)
 //      [--msaa 1|2|4|8] (MSAA pass chinh, mac dinh 4; CVar r.msaa) [--anisotropy N] (loc di huong, mac dinh 8; CVar r.anisotropy)
 //      [--no-fog] [--no-tonemap] [--terrain-detail 0|1] (CVar r.fog, r.tonemap, r.terrainDetail)
+//      [--no-governor] (tat do phan giai dong r.dynamicScale; --cvar r.governorTargetMs=20 de ep ha)
 //      [--tier low|mid|high] (preset CVar tier: bong, MSAA, anisotropy, terrain, r.cellBudget, r.renderScale, r.viewDistance,
 //       r.hlodScale; ap truoc cac co le) [--cell-budget N] [--render-scale 0.5..1] [--view-distance m] [--cvar ten=gia_tri]
 //      [--soak] (camera di vong quanh zone, --scene2 them/go moi 600 frame, log RSS/GPU moi 600 frame; dung voi --frames N --no-vsync)
@@ -121,6 +122,8 @@ int main(int argc, char** argv) {
             if (CVar* cv = CVarRegistry::find("r.msaa")) cv->setInt(std::atoi(argv[++i]));
         } else if (std::strcmp(argv[i], "--anisotropy") == 0 && i + 1 < argc) {
             if (CVar* cv = CVarRegistry::find("r.anisotropy")) cv->setInt(std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--no-governor") == 0) {
+            CVarRegistry::set("r.governor", "0"); // tat do phan giai dong (do dac co dinh)
         } else if (std::strcmp(argv[i], "--tier") == 0 && i + 1 < argc) {
             renderer::QualityTier t;
             if (renderer::parseQualityTier(argv[++i], t)) {

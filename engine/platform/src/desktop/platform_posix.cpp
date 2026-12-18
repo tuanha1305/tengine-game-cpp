@@ -10,6 +10,9 @@
 #include <unistd.h>
 
 #include <cstdio>
+#if defined(TE_PLATFORM_ANDROID)
+#include <dlfcn.h>
+#endif
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -81,6 +84,30 @@ u64 queryAvailableMemoryBytes() {
     const long pages = sysconf(_SC_AVPHYS_PAGES);
     const long pageSize = sysconf(_SC_PAGE_SIZE);
     return (pages > 0 && pageSize > 0) ? static_cast<u64>(pages) * static_cast<u64>(pageSize) : 0;
+#endif
+}
+
+ThermalStatus queryThermalStatus() {
+#if defined(TE_PLATFORM_ANDROID)
+    // AThermal (NDK API 30+): minSdk 26 -> tim dong qua dlopen de khong phu thuoc link; may cu tra ve Unknown.
+    using AcquireFn = void* (*)();
+    using StatusFn = int (*)(void*);
+    static void* mgr = nullptr;
+    static StatusFn getStatus = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        if (void* lib = dlopen("libandroid.so", RTLD_NOW | RTLD_NOLOAD)) {
+            const AcquireFn acquire = reinterpret_cast<AcquireFn>(dlsym(lib, "AThermal_acquireManager"));
+            getStatus = reinterpret_cast<StatusFn>(dlsym(lib, "AThermal_getCurrentThermalStatus"));
+            if (acquire && getStatus) mgr = acquire();
+        }
+    }
+    if (!mgr || !getStatus) return ThermalStatus::Unknown;
+    const int st = getStatus(mgr); // ATHERMAL_STATUS_NONE 0 .. SHUTDOWN 6; -1 = loi
+    return st < 0 || st > 6 ? ThermalStatus::Unknown : static_cast<ThermalStatus>(static_cast<int>(ThermalStatus::None) + st);
+#else
+    return ThermalStatus::Unknown;
 #endif
 }
 
