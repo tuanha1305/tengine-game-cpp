@@ -47,6 +47,12 @@ struct Options {
     bool navmesh = true;         // navmesh/<zone> (Recast -> Detour)
     f32 navCell = 0.3f;          // canh o Recast (m)
     f32 navAgentRadius = 0.4f, navAgentHeight = 1.8f, navAgentClimb = 0.5f, navAgentSlope = 45.0f;
+    bool bake = true;            // light/<zone>: bong mat troi tinh + probe SH (cook_light)
+    float3 sunDir{0.4f, 1.0f, 0.3f}; // huong toi mat troi luc bake (--sun)
+    f32 bakeTexel = 0.5f;        // m / texel bong tinh (--bake-texel)
+    u32 bakeMaxSize = 2048;      // canh toi da ban do bong
+    f32 probeSpacing = 8.0f;     // m giua 2 probe (--probe-spacing)
+    u32 bakeRays = 64;           // tia moi probe (--bake-rays)
     std::string textureDir; // thu muc texture cho override (rong = <glb>/../textures/<stem>)
 };
 

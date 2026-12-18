@@ -50,6 +50,8 @@ Tier Low: bỏ Pass 0 (dùng blob shadow + lightmap), bỏ Pass 3, render ở 0.
   - Tier Low: specular chuyển sang Blinn-Phong tính per-vertex + fresnel per-pixel rẻ.
 - **Đèn động:** mỗi skill/đèn đuốc là point light bán kính nhỏ; tier Low chỉ 1–2 đèn "quan trọng" tính per-vertex.
 
+*Hiện trạng (roadmap 54):* chưa có lightmap texture; cooker bake **probe SH L1 RGB** trên lưới XZ 8 m (probe 1,2 m trên mặt nằm ngang thấp nhất, 64 tia: trời radiance 1, chạm = albedo trung bình × 0,35, kèm skyVisibility) vào asset `LightBake`; renderer đánh giá SH theo hướng lên/xuống **mỗi instance** (vật tĩnh lúc kích hoạt, skin mỗi frame tại chân, nội suy bilinear 4 probe cùng tầng) và nhân vào hemisphere ambient (`skyColor × probeUp`, `groundColor × probeDown`) → dưới mái/trong nhà tối hơn ngoài trời, không cần thay shader. Shading vẫn Lambert wrap + hemisphere (chưa cel-shade/PBR-lite). CVar `r.probes`, debug view 8.
+
 ---
 
 ## 4. Bóng đổ
@@ -61,6 +63,8 @@ Tier Low: bỏ Pass 0 (dùng blob shadow + lightmap), bỏ Pass 3, render ở 0.
 | High | 2 cascade 2048², khoảng 15 m / 60 m, PCF 3×3 rotated; vật tĩnh gần cũng cast. |
 
 Trick: cache shadow map cascade xa (update mỗi 2–4 frame hoặc khi camera di chuyển > ngưỡng).
+
+*Hiện trạng (roadmap 54):* đúng bảng trên qua CVar `r.shadow` (0 blob / 1 CSM×1 / 2 CSM×2), `r.shadowRes` 1024, `r.shadowDist` 20 m, `r.shadowDist2` 60 m. **Bóng vật tĩnh** không từ lightmap mà từ **bản đồ bóng mặt trời tĩnh bake sẵn** trong cooker (ortho cả zone, texel 0,5 m, depth16 RG8, 870×820 = 1,4 MB cho `008_SZ`), shader so sánh depth với PCF 2×2 thủ công + normal offset 0,8 texel; mọi tier đều dùng (`r.shadowStatic`). CSM: pass depth-only riêng trước pass chính, atlas cascade cạnh nhau, PCF 4 tap × 2×2 phần cứng (`sampler2DShadow`, GLES3 `TEXTURE_COMPARE_MODE`), cull None + normal offset 1,5 texel + bias 0,0005; chọn cascade đầu tiên chứa điểm (chưa fade). sun = min(tĩnh, động), đậm `r.shadowStrength` 0,85. Blob: đĩa alpha 0,6 bán kính ~1,2× skinRadius tại gốc skin, blend sau opaque, depth test không ghi. Chưa: cache cascade xa, PCF rotated, bóng blob cho vật động không skin.
 
 ---
 

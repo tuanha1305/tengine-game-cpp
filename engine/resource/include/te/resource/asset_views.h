@@ -552,4 +552,102 @@ struct VfxEffectView {
     const char* name() const noexcept { return reinterpret_cast<const char*>(blob.data() + header->nameOffset); }
 };
 
+struct LightBakeView {
+    const LightBakeHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static LightBakeView parse(Span<const u8> b) noexcept {
+        LightBakeView v;
+        if (!detail::checkHeader(b, AssetType::LightBake, sizeof(LightBakeHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const LightBakeHeader*>(b.data());
+        const u64 shadowBytes = static_cast<u64>(h->shadowWidth) * h->shadowHeight * 2u;
+        if (h->shadowOffset && (h->shadowWidth == 0 || h->shadowHeight == 0 || h->shadowWidth > 8192 ||
+                                h->shadowHeight > 8192 || static_cast<u64>(h->shadowOffset) + shadowBytes > b.size())) {
+            return v;
+        }
+        if (h->probeCount != static_cast<u64>(h->gridX) * h->gridZ || h->probeCount > (1u << 22) ||
+            (h->probeCount && static_cast<u64>(h->probesOffset) + static_cast<u64>(h->probeCount) * sizeof(LightProbe) > b.size())) {
+            return v;
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    bool hasShadow() const noexcept { return header->shadowOffset != 0; }
+    Span<const u8> shadow() const noexcept { // RG8, shadowWidth x shadowHeight, hang 0 = tren (v = 0)
+        return hasShadow() ? Span<const u8>(blob.data() + header->shadowOffset,
+                                            static_cast<usize>(header->shadowWidth) * header->shadowHeight * 2u)
+                           : Span<const u8>();
+    }
+    Span<const LightProbe> probes() const noexcept {
+        return Span<const LightProbe>(reinterpret_cast<const LightProbe*>(blob.data() + header->probesOffset), header->probeCount);
+    }
+    // Depth 16 bit tai texel (x, y) (65535 = troi).
+    u32 shadowDepth(u32 x, u32 y) const noexcept {
+        const u8* p = blob.data() + header->shadowOffset + (static_cast<usize>(y) * header->shadowWidth + x) * 2u;
+        return static_cast<u32>(p[0]) * 256u + p[1];
+    }
+    // Mat troi co chieu toi diem world p khong (1 = sang, 0 = bong; khong co ban do = 1). So sanh depth tai texel gan nhat.
+    f32 sunVisibility(float3 p) const noexcept {
+        if (!hasShadow()) return 1.0f;
+        const float4 c = header->sunViewProj * float4(p, 1.0f);
+        const f32 u = c.x * 0.5f + 0.5f, vv = 0.5f - c.y * 0.5f;
+        if (u < 0.0f || u >= 1.0f || vv < 0.0f || vv >= 1.0f) return 1.0f;
+        const u32 x = static_cast<u32>(u * static_cast<f32>(header->shadowWidth));
+        const u32 y = static_cast<u32>(vv * static_cast<f32>(header->shadowHeight));
+        const f32 stored = static_cast<f32>(shadowDepth(x, y)) / 65535.0f;
+        return c.z - header->depthBias <= stored ? 1.0f : 0.0f;
+    }
+    // Probe gan nhat theo XZ (nullptr = khong co probe hop le quanh do / ngoai luoi).
+    const LightProbe* nearestProbe(float3 p) const noexcept {
+        if (!header->probeCount) return nullptr;
+        const f32 fx = (p.x - header->gridOrigin.x) / header->probeSpacing, fz = (p.z - header->gridOrigin.z) / header->probeSpacing;
+        const i32 ix = static_cast<i32>(fx + 0.5f), iz = static_cast<i32>(fz + 0.5f);
+        if (ix < 0 || iz < 0 || ix >= static_cast<i32>(header->gridX) || iz >= static_cast<i32>(header->gridZ)) return nullptr;
+        const LightProbe& lp = probes()[static_cast<usize>(iz) * header->gridX + static_cast<usize>(ix)];
+        return lp.skyVisibility >= 0.0f ? &lp : nullptr;
+    }
+    // Noi suy SH (12 he so) + skyVisibility tai p: trong so bilinear 4 probe hop le quanh (x, z); false = khong co probe.
+    bool sample(float3 p, f32 outSh[12], f32& outSky) const noexcept {
+        if (!header->probeCount) return false;
+        const f32 fx = (p.x - header->gridOrigin.x) / header->probeSpacing, fz = (p.z - header->gridOrigin.z) / header->probeSpacing;
+        const f32 cx = fx < 0.0f ? 0.0f : fx > static_cast<f32>(header->gridX - 1) ? static_cast<f32>(header->gridX - 1) : fx;
+        const f32 cz = fz < 0.0f ? 0.0f : fz > static_cast<f32>(header->gridZ - 1) ? static_cast<f32>(header->gridZ - 1) : fz;
+        const u32 x0 = static_cast<u32>(cx), z0 = static_cast<u32>(cz);
+        const u32 x1 = x0 + 1 < header->gridX ? x0 + 1 : x0, z1 = z0 + 1 < header->gridZ ? z0 + 1 : z0;
+        const f32 tx = cx - static_cast<f32>(x0), tz = cz - static_cast<f32>(z0);
+        const Span<const LightProbe> pr = probes();
+        const LightProbe* q[4] = {&pr[static_cast<usize>(z0) * header->gridX + x0], &pr[static_cast<usize>(z0) * header->gridX + x1],
+                                  &pr[static_cast<usize>(z1) * header->gridX + x0], &pr[static_cast<usize>(z1) * header->gridX + x1]};
+        const f32 w[4] = {(1.0f - tx) * (1.0f - tz), tx * (1.0f - tz), (1.0f - tx) * tz, tx * tz};
+        f32 sum = 0.0f;
+        for (int i = 0; i < 12; ++i) outSh[i] = 0.0f;
+        outSky = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            if (q[k]->skyVisibility < 0.0f || w[k] <= 0.0f) continue;
+            // probe o do cao khac xa (tang khac) khong tron
+            if (q[k]->position.y > p.y + 6.0f || q[k]->position.y < p.y - 12.0f) continue;
+            sum += w[k];
+            outSky += w[k] * q[k]->skyVisibility;
+            for (int i = 0; i < 12; ++i) outSh[i] += w[k] * q[k]->sh[i];
+        }
+        if (sum <= 1e-6f) return false;
+        const f32 inv = 1.0f / sum;
+        outSky *= inv;
+        for (int i = 0; i < 12; ++i) outSh[i] *= inv;
+        return true;
+    }
+    // Irradiance SH L1 theo huong n (chuan hoa), rgb >= 0 (he so: cosine lobe A0 = pi, A1 = 2pi/3, chia pi).
+    static float3 evalSh(const f32 sh[12], float3 n) noexcept {
+        float3 c;
+        const f32 a0 = 0.282095f, a1 = 0.325735f; // Y00 * A0 / pi (A0 = pi), Y1m * A1 / pi (A1 = 2pi/3): troi deu 1 -> 1
+        c.x = a0 * sh[0] + a1 * (sh[3] * n.y + sh[6] * n.z + sh[9] * n.x);
+        c.y = a0 * sh[1] + a1 * (sh[4] * n.y + sh[7] * n.z + sh[10] * n.x);
+        c.z = a0 * sh[2] + a1 * (sh[5] * n.y + sh[8] * n.z + sh[11] * n.x);
+        return float3(c.x > 0.0f ? c.x : 0.0f, c.y > 0.0f ? c.y : 0.0f, c.z > 0.0f ? c.z : 0.0f);
+    }
+};
+
 } // namespace te::resource

@@ -18,7 +18,7 @@ constexpr u32 fourcc(char a, char b, char c, char d) noexcept {
 
 enum class AssetType : u16 {
     Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Skeleton = 5, Animation = 6, SpawnTable = 7,
-    Collision = 8, NavMesh = 9, AudioClip = 10, AudioBank = 11, Script = 12, Font = 13, UiLayout = 14, VfxEffect = 15, Count
+    Collision = 8, NavMesh = 9, AudioClip = 10, AudioBank = 11, Script = 12, Font = 13, UiLayout = 14, VfxEffect = 15, LightBake = 16, Count
 };
 TE_API const char* assetTypeName(AssetType t);
 
@@ -27,10 +27,11 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 11; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+inline constexpr u16 kAssetVersion = 12; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
                                          //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable; 6: SpawnEntry 64 B
                                          //    (dieu kien nhiem vu); 7: Collision + NavMesh; 8: AudioClip + AudioBank; 9: Script (bytecode Luau)
                                          //    10: Font (TTF) + UiLayout (.uib tu XML); 11: VfxEffect (emitter particle tu XML)
+                                         //    12: LightBake (bong tinh mat troi + probe SH L1), SceneHeader::lightBake
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -216,7 +217,9 @@ struct SceneHeader {
     f32 cellSize = 0.0f;
     u32 pvsOffset = 0; // 0 = khong PVS; khoi cellCount hang x pvsStride byte (bitset, xem SceneCell)
     u32 pvsStride = 0;
+    AssetId lightBake = kInvalidAssetId; // asset LightBake "light/<zone>" (bong tinh + probe); 0 = khong co
 };
+static_assert(sizeof(SceneHeader) == 96);
 
 // ---------------------------------------------------------------------------
 // Skeleton: joint theo thu tu skin glTF (index trong vertex joints), cha truoc con (parent < index), bind pose cuc bo
@@ -640,6 +643,40 @@ struct VfxEffectHeader {
     u32 reserved[6] = {};
 };
 static_assert(sizeof(VfxEffectHeader) == 64);
+
+// ---------------------------------------------------------------------------
+// LightBake (docs/03 §4, roadmap 54): ket qua bake anh sang tinh cua 1 zone, cooker tinh bang raycast tren tam giac
+// opaque/alpha test tinh (cook_light): (1) ban do bong mat troi tinh (ortho theo huong mat troi, depth 16 bit RG8
+// hi/lo [0,1] theo sunDepthRange) -> renderer so sanh depth cua fragment (PCF 2x2 thu cong); (2) luoi probe SH L1 RGB
+// tren mat phang XZ (y = mat dat + cao probe), moi probe 12 he so + skyVisibility -> renderer danh gia ambient theo
+// instance (len/xuong), nhan voi sky/ground color cua SceneLighting. Scene dat theo root != identity (NPC) dung
+// probe cua zone chua no; khong co probe -> hemisphere nhu cu.
+struct LightProbe {
+    float3 position;      // 0: world
+    f32 skyVisibility;    // 12: ti le tia len nua cau tren khong bi chan (0..1); < 0 = probe khong hop le (khong co dat)
+    f32 sh[12];           // 16: SH L1 RGB: [L00 rgb][L1-1 (y) rgb][L10 (z) rgb][L11 (x) rgb], radiance troi = 1
+};
+static_assert(sizeof(LightProbe) == 64);
+
+struct LightBakeHeader {
+    AssetHeader header;         // 0
+    float3 sunDir;              // 16: huong TOI mat troi (world, chuan hoa) luc bake
+    f32 texelSize;              // 28: canh 1 texel bong (m)
+    float4x4 sunViewProj;       // 32: world -> clip bong tinh (x,y trong [-1,1], z trong [0,1] = depth doc tu RG8)
+    AABB bounds;                // 96: hop zone (world) da bake
+    u32 shadowWidth = 0;        // 120
+    u32 shadowHeight = 0;       // 124
+    u32 shadowOffset = 0;       // 128: RG8 (hi, lo): depth16 = hi*256 + lo; 65535 = khong co gi (troi); 0 = khong co ban do
+    u32 probeCount = 0;         // 132: gridX * gridZ
+    u32 probesOffset = 0;       // 136: LightProbe[probeCount], hang theo z, cot theo x
+    u32 gridX = 0, gridZ = 0;   // 140, 144
+    f32 probeSpacing = 8.0f;    // 148: buoc luoi (m)
+    float3 gridOrigin;          // 152: world xz cua probe (0,0) (y = min bounds)
+    f32 probeHeight = 1.2f;     // 164: probe cach mat dat (m)
+    f32 depthBias = 0.0f;       // 168: bias so sanh (don vi depth [0,1]) de xuat
+    u32 reserved[5] = {};       // 172 -> 192
+};
+static_assert(sizeof(LightBakeHeader) == 192);
 
 // ---------------------------------------------------------------------------
 // Pak: container nhieu asset, moi entry nen zstd rieng (hoac khong nen). Table + string table o cuoi file.

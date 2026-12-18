@@ -12,7 +12,9 @@
 //      [--verbose] (log Debug: vi tri moi NPC da them...)
 //      [--player <prefab>|--no-player] (nguoi choi tai tam orbit, camera theo sau, click dat = di toi; mac dinh npc_duanyu1year
 //      khi pak co collision/navmesh cua zone) [--goto x,y,z] (tu ra lenh di toi o frame 10)
-//      [--debug-view N] (0 tat, 1 normal, 2 albedo, 3 uv, 4 anh sang, 5 LOD, 6 HLOD; CVar r.debugView)
+//      [--debug-view N] (0 tat, 1 normal, 2 albedo, 3 uv, 4 anh sang, 5 LOD, 6 HLOD, 7 bong, 8 probe; CVar r.debugView)
+//      [--shadow 0|1|2] (bong dong: 0 blob, 1 CSM 1 cascade caster dong, 2 CSM 2 cascade + caster tinh; CVar r.shadow) [--shadow-res N]
+//      [--no-static-shadow] (bo ban do bong tinh bake) [--no-probes] (bo probe SH bake)
 //      [--no-hud] (tat overlay stats) [--no-shapes] (tat capsule/duong di debug 3D) [--no-audio] (khong mo thiet bi am thanh)
 //      [--script <file.luau>] (chay file Luau ngoai, hot-reload khi file doi; module "scripts/viewer" trong pak luon tu nap)
 //      [--no-ui] (tat te::ui; mac dinh mo man hinh "ui/viewer" + font "fonts/default" neu pak co: cook --ui samples/10_scene_viewer/ui --font <ttf>)
@@ -100,6 +102,14 @@ int main(int argc, char** argv) {
             player = nullptr;
         } else if (std::strcmp(argv[i], "--debug-view") == 0 && i + 1 < argc) {
             if (CVar* cv = CVarRegistry::find("r.debugView")) cv->setInt(std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--shadow") == 0 && i + 1 < argc) {
+            if (CVar* cv = CVarRegistry::find("r.shadow")) cv->setInt(std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--shadow-res") == 0 && i + 1 < argc) {
+            if (CVar* cv = CVarRegistry::find("r.shadowRes")) cv->setInt(std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--no-static-shadow") == 0) {
+            if (CVar* cv = CVarRegistry::find("r.shadowStatic")) cv->setBool(false);
+        } else if (std::strcmp(argv[i], "--no-probes") == 0) {
+            if (CVar* cv = CVarRegistry::find("r.probes")) cv->setBool(false);
         } else if (std::strcmp(argv[i], "--no-hud") == 0) {
             hud = false;
         } else if (std::strcmp(argv[i], "--no-audio") == 0) {

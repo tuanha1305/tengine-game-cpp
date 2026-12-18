@@ -13,6 +13,21 @@
 #include "compiled/scene_vert.glsl.h"
 #include "compiled/scene_vert.msl.h"
 #include "compiled/scene_vert.spv.h"
+#include "compiled/shadow_frag.glsl.h"
+#include "compiled/shadow_frag.msl.h"
+#include "compiled/shadow_frag.spv.h"
+#include "compiled/shadow_skinned_vert.glsl.h"
+#include "compiled/shadow_skinned_vert.msl.h"
+#include "compiled/shadow_skinned_vert.spv.h"
+#include "compiled/shadow_vert.glsl.h"
+#include "compiled/shadow_vert.msl.h"
+#include "compiled/shadow_vert.spv.h"
+#include "compiled/blob_frag.glsl.h"
+#include "compiled/blob_frag.msl.h"
+#include "compiled/blob_frag.spv.h"
+#include "compiled/blob_vert.glsl.h"
+#include "compiled/blob_vert.msl.h"
+#include "compiled/blob_vert.spv.h"
 
 #include <algorithm>
 #include <atomic>
@@ -21,8 +36,18 @@
 
 namespace te::renderer {
 
-// r.debugView: 0 tat, 1 normal, 2 albedo, 3 uv, 4 chi anh sang, 5 LOD, 6 HLOD proxy (scene.frag)
-static CVarInt g_cvDebugView("r.debugView", 0, "Debug view cua SceneRenderer (0 tat, 1 normal, 2 albedo, 3 uv, 4 anh sang, 5 LOD, 6 HLOD)", CVar_Cheat);
+// r.debugView: 0 tat, 1 normal, 2 albedo, 3 uv, 4 chi anh sang, 5 LOD, 6 HLOD proxy, 7 bong, 8 probe (scene.frag)
+static CVarInt g_cvDebugView("r.debugView", 0, "Debug view cua SceneRenderer (0 tat, 1 normal, 2 albedo, 3 uv, 4 anh sang, 5 LOD, 6 HLOD, 7 bong, 8 probe)", CVar_Cheat);
+// Bong (roadmap 54, docs/03 §4): tier Low = blob duoi chan skin; Mid = CSM 1 cascade chi caster dong + bong tinh bake;
+// High = CSM 2 cascade, caster tinh gan cung do bong.
+static CVarInt g_cvShadow("r.shadow", 2, "Bong dong: 0 blob, 1 CSM 1 cascade (caster dong), 2 CSM 2 cascade (+ caster tinh)", CVar_Tier);
+static CVarInt g_cvShadowRes("r.shadowRes", 1024, "Canh moi cascade (texel)", CVar_Tier);
+static CVarFloat g_cvShadowDist("r.shadowDist", 20.0f, "Ban kinh cascade 0 quanh camera (m)", CVar_Tier);
+static CVarFloat g_cvShadowDist2("r.shadowDist2", 60.0f, "Ban kinh cascade 1 (m)", CVar_Tier);
+static CVarFloat g_cvShadowBias("r.shadowBias", 0.0005f, "Depth bias CSM (don vi depth [0,1])", 0);
+static CVarFloat g_cvShadowStrength("r.shadowStrength", 0.85f, "Do dam bong mat troi (0..1)", 0);
+static CVarBool g_cvShadowStatic("r.shadowStatic", true, "Dung ban do bong tinh (bake) cua zone", 0);
+static CVarBool g_cvProbes("r.probes", true, "Dung probe SH (bake) cho ambient theo instance", 0);
 
 
 using namespace te::rhi;
@@ -38,7 +63,16 @@ struct FrameUbo {
     float4 lightDir;
     float4 skyColor;
     float4 groundColor;
-    float4 params;
+    float4 params;       // x time, y debug view, z so cascade (0 = khong bong dong), w co bong tinh
+    float4x4 staticViewProj;
+    float4x4 shadowViewProj[2];
+    float4 shadowParams; // x 1/atlasW, y 1/atlasH, z normal offset c0, w normal offset c1 (m)
+    float4 staticParams; // x 1/W, y 1/H, z depth bias, w normal offset (m)
+    float4 shadowMisc;   // x do dam, y so cascade, z depth bias dong, w dung probe
+};
+static_assert(sizeof(FrameUbo) == 384);
+struct ShadowUbo {
+    float4x4 viewProj;
 };
 struct MaterialUbo {
     float4 baseColor;
@@ -48,8 +82,10 @@ struct MaterialUbo {
 struct InstanceData {
     float4 world[3];
     float4 normal[3];
+    float4 probe0; // ambient probe huong len (rgb) + sky visibility
+    float4 probe1; // ambient probe huong xuong (rgb) + co probe (1)
 };
-static_assert(sizeof(InstanceData) == 96);
+static_assert(sizeof(InstanceData) == 128);
 
 constexpr u8 kVS = static_cast<u8>(1u << static_cast<u8>(ShaderStage::Vertex));
 constexpr u8 kFS = static_cast<u8>(1u << static_cast<u8>(ShaderStage::Fragment));
@@ -128,21 +164,57 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
                              Span<const u8>(k_scene_frag_glsl, k_scene_frag_glsl_size));
     sd.debugName = "scene.frag";
     m_fs = dev->createShader(sd);
-    if (!m_vs.isValid() || !m_vsSkinned.isValid() || !m_fs.isValid()) {
+    sd.bytecode = pickShader(caps.backend, Span<const u8>(k_shadow_frag_spv, k_shadow_frag_spv_size),
+                             Span<const u8>(k_shadow_frag_msl, k_shadow_frag_msl_size),
+                             Span<const u8>(k_shadow_frag_glsl, k_shadow_frag_glsl_size));
+    sd.debugName = "shadow.frag";
+    m_fsShadow = dev->createShader(sd);
+    sd.bytecode = pickShader(caps.backend, Span<const u8>(k_blob_frag_spv, k_blob_frag_spv_size),
+                             Span<const u8>(k_blob_frag_msl, k_blob_frag_msl_size),
+                             Span<const u8>(k_blob_frag_glsl, k_blob_frag_glsl_size));
+    sd.debugName = "blob.frag";
+    m_fsBlob = dev->createShader(sd);
+    sd.stage = ShaderStage::Vertex;
+    sd.bytecode = pickShader(caps.backend, Span<const u8>(k_shadow_vert_spv, k_shadow_vert_spv_size),
+                             Span<const u8>(k_shadow_vert_msl, k_shadow_vert_msl_size),
+                             Span<const u8>(k_shadow_vert_glsl, k_shadow_vert_glsl_size));
+    sd.debugName = "shadow.vert";
+    m_vsShadow = dev->createShader(sd);
+    sd.bytecode = pickShader(caps.backend, Span<const u8>(k_shadow_skinned_vert_spv, k_shadow_skinned_vert_spv_size),
+                             Span<const u8>(k_shadow_skinned_vert_msl, k_shadow_skinned_vert_msl_size),
+                             Span<const u8>(k_shadow_skinned_vert_glsl, k_shadow_skinned_vert_glsl_size));
+    sd.debugName = "shadow_skinned.vert";
+    m_vsShadowSkinned = dev->createShader(sd);
+    sd.bytecode = pickShader(caps.backend, Span<const u8>(k_blob_vert_spv, k_blob_vert_spv_size),
+                             Span<const u8>(k_blob_vert_msl, k_blob_vert_msl_size),
+                             Span<const u8>(k_blob_vert_glsl, k_blob_vert_glsl_size));
+    sd.debugName = "blob.vert";
+    m_vsBlob = dev->createShader(sd);
+    if (!m_vs.isValid() || !m_vsSkinned.isValid() || !m_fs.isValid() || !m_vsShadow.isValid() ||
+        !m_vsShadowSkinned.isValid() || !m_fsShadow.isValid() || !m_vsBlob.isValid() || !m_fsBlob.isValid()) {
         TE_LOG_ERROR("renderer", "Khong tao duoc shader scene");
         return false;
     }
 
-    const BindGroupLayoutEntry frameEntries[] = {{0, BindingType::UniformBuffer, 1, static_cast<u8>(kVS | kFS)}};
+    const BindGroupLayoutEntry frameEntries[] = {{0, BindingType::UniformBuffer, 1, static_cast<u8>(kVS | kFS)},
+                                                 {1, BindingType::SampledTexture, 1, kFS}, // bong tinh RG8
+                                                 {2, BindingType::Sampler, 1, kFS},
+                                                 {3, BindingType::SampledTexture, 1, kFS}, // atlas CSM D32
+                                                 {4, BindingType::Sampler, 1, kFS}};       // compare
     const BindGroupLayoutEntry materialEntries[] = {
         {0, BindingType::SampledTexture, 1, kFS}, {1, BindingType::Sampler, 1, kFS},
         {2, BindingType::UniformBuffer, 1, kFS},  {3, BindingType::SampledTexture, 1, kFS},
         {4, BindingType::SampledTexture, 1, kFS}, {5, BindingType::SampledTexture, 1, kFS},
         {6, BindingType::SampledTexture, 1, kFS}}; // 3..6: lop splat (terrain), white neu khong dung
     BindGroupLayoutDesc ld;
-    ld.entries = Span<const BindGroupLayoutEntry>(frameEntries, 1);
+    ld.entries = Span<const BindGroupLayoutEntry>(frameEntries, 5);
     ld.debugName = "scene_set0_frame";
     m_frameLayout = dev->createBindGroupLayout(ld);
+    const BindGroupLayoutEntry shadowEntries[] = {{0, BindingType::UniformBufferDynamic, 1, kVS}};
+    ld.entries = Span<const BindGroupLayoutEntry>(shadowEntries, 1);
+    ld.debugName = "shadow_set0";
+    m_shadowLayout = dev->createBindGroupLayout(ld);
+    m_shadowUboStride = alignUp(static_cast<u32>(sizeof(ShadowUbo)), caps.uniformBufferAlignment);
     ld.entries = Span<const BindGroupLayoutEntry>(materialEntries, 7);
     ld.debugName = "scene_set1_material";
     m_materialLayout = dev->createBindGroupLayout(ld);
@@ -158,6 +230,19 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
     smd.addressU = smd.addressV = AddressMode::Repeat;
     smd.maxAnisotropy = cfg.anisotropic ? 4.0f : 1.0f;
     m_sampler = dev->createSampler(smd);
+    {
+        SamplerDesc st;
+        st.minFilter = st.magFilter = st.mipFilter = Filter::Nearest;
+        st.addressU = st.addressV = st.addressW = AddressMode::ClampToEdge;
+        m_staticSampler = dev->createSampler(st);
+        SamplerDesc sc;
+        sc.minFilter = sc.magFilter = Filter::Linear;
+        sc.mipFilter = Filter::Nearest;
+        sc.addressU = sc.addressV = sc.addressW = AddressMode::ClampToEdge;
+        sc.compareEnable = true;
+        sc.compareOp = CompareOp::LessEqual;
+        m_shadowSampler = dev->createSampler(sc);
+    }
 
     { // texture trang 1x1 cho material khong co texture
         TextureDesc td;
@@ -177,7 +262,17 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
         up.mipCount = 1;
         up.mipOffset[0] = 0;
         m_uploads.pushBack(up);
+        // RG8 1x1 (255,255) = depth16 65535 = troi: khong bong tinh
+        td.format = Format::RG8_UNORM;
+        td.debugName = "no_shadow";
+        m_noShadowTexture = dev->createTexture(td);
+        const u8 sky[2] = {255, 255};
+        bd.size = 2;
+        up.staging = dev->createBuffer(bd, Span<const u8>(sky, 2));
+        up.texture = m_noShadowTexture;
+        m_uploads.pushBack(up);
     }
+    ensureShadowAtlas(16, 1); // atlas gia (luon co de bind group hop le); render() doi theo r.shadow/r.shadowRes
 
     m_materialUboStride = alignUp(static_cast<u32>(sizeof(MaterialUbo)), caps.uniformBufferAlignment);
     m_slots.resize(cfg.framesInFlight);
@@ -193,15 +288,26 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
         bd.usage = BufferUsage::Vertex;
         bd.debugName = "scene_instances";
         s.instanceBuffer = dev->createBuffer(bd);
-        BindGroupEntry fe;
-        fe.binding = 0;
-        fe.buffer = s.frameUbo;
-        fe.bufferRange = sizeof(FrameUbo);
+        s.frameGroupDirty = true;
+        refreshFrameGroup(s);
         BindGroupDesc gd;
-        gd.layout = m_frameLayout;
-        gd.entries = Span<const BindGroupEntry>(&fe, 1);
-        gd.debugName = "scene_frame";
-        s.frameGroup = dev->createBindGroup(gd);
+        bd.size = static_cast<u64>(m_shadowUboStride) * kMaxCascades;
+        bd.usage = BufferUsage::Uniform;
+        bd.memory = MemoryUsage::CpuToGpu;
+        bd.debugName = "shadow_ubo";
+        s.shadowUbo = dev->createBuffer(bd);
+        BindGroupEntry she;
+        she.binding = 0;
+        she.buffer = s.shadowUbo;
+        she.bufferRange = sizeof(ShadowUbo);
+        gd.layout = m_shadowLayout;
+        gd.entries = Span<const BindGroupEntry>(&she, 1);
+        gd.debugName = "shadow_frame";
+        s.shadowGroup = dev->createBindGroup(gd);
+        bd.size = static_cast<u64>(sizeof(float4)) * (cfg.maxSkinnedInstancesPerFrame ? cfg.maxSkinnedInstancesPerFrame : 1u);
+        bd.usage = BufferUsage::Vertex;
+        bd.debugName = "blob_instances";
+        s.blobBuffer = dev->createBuffer(bd);
         bd.size = static_cast<u64>(m_skinStride) * (cfg.maxSkinnedInstancesPerFrame ? cfg.maxSkinnedInstancesPerFrame : 1u);
         bd.usage = BufferUsage::Uniform;
         bd.memory = MemoryUsage::CpuToGpu;
@@ -242,17 +348,34 @@ void SceneRenderer::shutdown() {
         m_dev->destroyBuffer(m_slots[i].instanceBuffer);
         m_dev->destroyBindGroup(m_slots[i].skinGroup);
         m_dev->destroyBuffer(m_slots[i].skinBuffer);
+        m_dev->destroyBindGroup(m_slots[i].shadowGroup);
+        m_dev->destroyBuffer(m_slots[i].shadowUbo);
+        m_dev->destroyBuffer(m_slots[i].blobBuffer);
     }
     m_slots.clear();
+    if (m_blobPipeline.isValid()) m_dev->destroyPipeline(m_blobPipeline);
+    m_blobPipeline = PipelineHandle{};
+    if (m_shadowAtlas.isValid()) m_dev->destroyTexture(m_shadowAtlas);
+    m_shadowAtlas = TextureHandle{};
+    m_shadowAtlasRes = m_shadowAtlasCount = 0;
+    m_dev->destroyTexture(m_noShadowTexture);
     m_dev->destroyTexture(m_whiteTexture);
     m_dev->destroySampler(m_sampler);
+    m_dev->destroySampler(m_staticSampler);
+    m_dev->destroySampler(m_shadowSampler);
     m_dev->destroyBindGroupLayout(m_frameLayout);
     m_dev->destroyBindGroupLayout(m_materialLayout);
     m_dev->destroyBindGroupLayout(m_skinLayout);
     m_dev->destroyBindGroupLayout(m_emptyLayout);
+    m_dev->destroyBindGroupLayout(m_shadowLayout);
     m_dev->destroyShader(m_vs);
     m_dev->destroyShader(m_vsSkinned);
     m_dev->destroyShader(m_fs);
+    m_dev->destroyShader(m_vsShadow);
+    m_dev->destroyShader(m_vsShadowSkinned);
+    m_dev->destroyShader(m_fsShadow);
+    m_dev->destroyShader(m_vsBlob);
+    m_dev->destroyShader(m_fsBlob);
     m_initialized = false;
     m_dev = nullptr;
 }
@@ -1122,6 +1245,14 @@ bool SceneRenderer::parseScene(Scene& sc) {
     sc.cells.reserve(cells.size());
     sc.cellSize = sv.header->cellSize;
     const bool rootIdentity = std::memcmp(&sc.root, &kIdentity3x4, sizeof(float3x4)) == 0;
+    sc.dynamic = !rootIdentity;
+    for (usize i = 0; i < rends.size() && !sc.dynamic; ++i) {
+        sc.dynamic = (rends[i].flags & SceneRenderableFlag_Skinned) != 0;
+    }
+    releaseLightBake(sc);
+    if (rootIdentity && sv.header->lightBake != kInvalidAssetId) {
+        loadLightBake(sc, sv.header->lightBake);
+    }
     if (sv.hasPvs() && m_cfg.pvs && rootIdentity) { // PVS tinh trong luoi goc scene: scene dat theo root bo qua PVS
         sc.pvsStride = sv.header->pvsStride;
         sc.pvs.resize(static_cast<usize>(cells.size()) * sc.pvsStride);
@@ -1234,6 +1365,7 @@ bool SceneRenderer::setSceneRoot(SceneHandle h, const float3x4& root) {
             } else {
                 r.bounds = transform(delta, r.bounds);
             }
+            if (!r.sky) assignProbe(r);
         }
     }
     for (usize i = 0; i < m_skins.size(); ++i) {
@@ -1652,6 +1784,9 @@ void SceneRenderer::activateRenderables(Scene& sc, u32 slot, Vector<u32>& pendin
         }
         out.bounds = p.bounds;
         out.sky = (p.flags & SceneRenderableFlag_Sky) != 0;
+        if (skin == ~0u && !out.sky) {
+            assignProbe(out);
+        }
         m_renderables.pushBack(out);
         ++sc.renderables;
         pending.eraseSwap(i);
@@ -1705,6 +1840,7 @@ void SceneRenderer::finishScenes() {
 }
 
 void SceneRenderer::releaseSceneRefs(Scene& sc) {
+    releaseLightBake(sc);
     releaseRefs(sc.wantMeshes, sc.wantMaterials);
     releaseList(sc.wantSkeletons, AssetType::Skeleton);
     releaseList(sc.wantAnimations, AssetType::Animation);
@@ -2192,9 +2328,10 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
         {0, 0, Format::RGBA16_SNORM, 0},      {1, 0, Format::RG16_SNORM, 8},        {2, 0, Format::RG16_FLOAT_VERTEX, 12},
         {3, 1, Format::RGBA32_FLOAT, 0},      {4, 1, Format::RGBA32_FLOAT, 16},     {5, 1, Format::RGBA32_FLOAT, 32},
         {6, 1, Format::RGBA32_FLOAT, 48},     {7, 1, Format::RGBA32_FLOAT, 64},     {8, 1, Format::RGBA32_FLOAT, 80},
+        {9, 1, Format::RGBA32_FLOAT, 96},     {10, 1, Format::RGBA32_FLOAT, 112}, // probe
         // skinned: joints + weights o cuoi vertex (stride - 8, stride - 4)
-        {9, 0, Format::RGBA8_UINT, vertexStride >= 24 ? vertexStride - 8 : 16},
-        {10, 0, Format::RGBA8_UNORM, vertexStride >= 24 ? vertexStride - 4 : 20},
+        {11, 0, Format::RGBA8_UINT, vertexStride >= 24 ? vertexStride - 8 : 16},
+        {12, 0, Format::RGBA8_UNORM, vertexStride >= 24 ? vertexStride - 4 : 20},
     };
     const BindGroupLayoutHandle layouts[] = {m_frameLayout, m_materialLayout, m_skinLayout};
     ColorTargetState ct;
@@ -2220,7 +2357,7 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     pd.vertex = skinned ? m_vsSkinned : m_vs;
     pd.fragment = m_fs;
     pd.vertexBindings = Span<const VertexBinding>(bindings, 2);
-    pd.vertexAttributes = Span<const VertexAttribute>(attrs, skinned ? 11u : 9u);
+    pd.vertexAttributes = Span<const VertexAttribute>(attrs, skinned ? 13u : 11u);
     pd.bindGroupLayouts = Span<const BindGroupLayoutHandle>(layouts, skinned ? 3u : 2u);
     pd.colorTargets = Span<const ColorTargetState>(&ct, 1);
     pd.depthStencil.format = Format::D32_FLOAT;
@@ -2238,6 +2375,263 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     m_pipelineKeys.pushBack(key);
     m_stats.pipelines = static_cast<u32>(m_pipelines.size());
     return pso;
+}
+
+PipelineHandle SceneRenderer::getShadowPipeline(const GpuMaterial& mat, u32 vertexStride, bool skinned) {
+    PipelineKey key;
+    const bool alphaTest = mat.tmpl == MaterialTemplate::AlphaTest;
+    key.value = (1u << 12) | (alphaTest ? 1u << 13 : 0u) | (skinned ? 1u << 11 : 0u) | (vertexStride << 16);
+    for (usize i = 0; i < m_pipelineKeys.size(); ++i) {
+        if (m_pipelineKeys[i] == key) {
+            return m_pipelines[i];
+        }
+    }
+    const VertexBinding bindings[] = {{vertexStride, false}, {static_cast<u32>(sizeof(InstanceData)), true}};
+    const VertexAttribute attrs[] = {
+        {0, 0, Format::RGBA16_SNORM, 0},  {2, 0, Format::RG16_FLOAT_VERTEX, 12},
+        {3, 1, Format::RGBA32_FLOAT, 0},  {4, 1, Format::RGBA32_FLOAT, 16},     {5, 1, Format::RGBA32_FLOAT, 32},
+        {11, 0, Format::RGBA8_UINT, vertexStride >= 24 ? vertexStride - 8 : 16},
+        {12, 0, Format::RGBA8_UNORM, vertexStride >= 24 ? vertexStride - 4 : 20},
+    };
+    const BindGroupLayoutHandle layouts[] = {m_shadowLayout, m_materialLayout, m_skinLayout};
+    RenderPipelineDesc pd;
+    pd.vertex = skinned ? m_vsShadowSkinned : m_vsShadow;
+    pd.fragment = m_fsShadow;
+    pd.vertexBindings = Span<const VertexBinding>(bindings, 2);
+    pd.vertexAttributes = Span<const VertexAttribute>(attrs, skinned ? 7u : 5u);
+    pd.bindGroupLayouts = Span<const BindGroupLayoutHandle>(layouts, skinned ? 3u : 2u);
+    pd.colorTargets = Span<const ColorTargetState>();
+    pd.depthStencil.format = Format::D32_FLOAT;
+    pd.depthStencil.depthTest = true;
+    pd.depthStencil.depthWrite = true;
+    pd.depthStencil.depthCompare = CompareOp::LessEqual; // depth chuan (gan = 0), clear 1
+    pd.cullMode = CullMode::None; // 2 mat: la/vai 1 mat van do bong; normal offset + bias chong acne
+    pd.frontFace = FrontFace::CCW;
+    pd.debugName = skinned ? "shadow_skinned" : (alphaTest ? "shadow_alpha" : "shadow");
+    const PipelineHandle pso = m_dev->createRenderPipeline(pd);
+    if (!pso.isValid()) {
+        TE_LOG_ERROR("renderer", "Khong tao duoc pipeline %s", pd.debugName);
+    }
+    m_pipelines.pushBack(pso);
+    m_pipelineKeys.pushBack(key);
+    m_stats.pipelines = static_cast<u32>(m_pipelines.size());
+    return pso;
+}
+
+void SceneRenderer::ensureShadowAtlas(u32 res, u32 cascades) {
+    res = res < 16 ? 16u : res > 4096 ? 4096u : res;
+    cascades = cascades < 1 ? 1u : cascades > kMaxCascades ? kMaxCascades : cascades;
+    if (m_shadowAtlas.isValid() && m_shadowAtlasRes == res && m_shadowAtlasCount == cascades) {
+        return;
+    }
+    if (m_shadowAtlas.isValid()) {
+        m_dev->destroyTexture(m_shadowAtlas); // backend xoa tre theo fence
+    }
+    TextureDesc td;
+    td.width = res * cascades;
+    td.height = res;
+    td.format = Format::D32_FLOAT;
+    td.usage = TextureUsage::RenderTarget | TextureUsage::Sampled;
+    td.debugName = "shadow_atlas";
+    m_shadowAtlas = m_dev->createTexture(td);
+    m_shadowAtlasRes = res;
+    m_shadowAtlasCount = cascades;
+    markFrameGroupsDirty();
+}
+
+void SceneRenderer::markFrameGroupsDirty() {
+    for (usize i = 0; i < m_slots.size(); ++i) {
+        m_slots[i].frameGroupDirty = true;
+    }
+}
+
+void SceneRenderer::refreshFrameGroup(FrameSlot& slot) {
+    if (!slot.frameGroupDirty) {
+        return;
+    }
+    slot.frameGroupDirty = false;
+    if (slot.frameGroup.isValid()) {
+        m_dev->destroyBindGroup(slot.frameGroup); // slot nay da qua fence (framesInFlight) -> an toan
+    }
+    TextureHandle staticTex = m_noShadowTexture;
+    if (m_staticScene != ~0u && m_staticScene < m_scenes.size() && m_scenes[m_staticScene].shadowTex.isValid()) {
+        staticTex = m_scenes[m_staticScene].shadowTex;
+    }
+    BindGroupEntry e[5];
+    e[0].binding = 0;
+    e[0].buffer = slot.frameUbo;
+    e[0].bufferRange = sizeof(FrameUbo);
+    e[1].binding = 1;
+    e[1].texture = staticTex;
+    e[2].binding = 2;
+    e[2].sampler = m_staticSampler;
+    e[3].binding = 3;
+    e[3].texture = m_shadowAtlas;
+    e[4].binding = 4;
+    e[4].sampler = m_shadowSampler;
+    BindGroupDesc gd;
+    gd.layout = m_frameLayout;
+    gd.entries = Span<const BindGroupEntry>(e, 5);
+    gd.debugName = "scene_frame";
+    slot.frameGroup = m_dev->createBindGroup(gd);
+}
+
+void SceneRenderer::loadLightBake(Scene& sc, AssetId id) {
+    Vector<u8> blob(systemAllocator(), MemTag::Renderer);
+    if (!m_res->loadBlob(id, blob, AssetType::LightBake)) {
+        TE_LOG_WARN("renderer", "scene %016llx: khong nap duoc light bake %016llx", static_cast<unsigned long long>(sc.id),
+                    static_cast<unsigned long long>(id));
+        return;
+    }
+    const LightBakeView lv = LightBakeView::parse(blob.span());
+    if (!lv.valid()) {
+        TE_LOG_WARN("renderer", "light bake %016llx hong", static_cast<unsigned long long>(id));
+        return;
+    }
+    if (lv.hasShadow()) {
+        TextureDesc td;
+        td.width = lv.header->shadowWidth;
+        td.height = lv.header->shadowHeight;
+        td.format = Format::RG8_UNORM;
+        td.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
+        td.debugName = "static_shadow";
+        sc.shadowTex = m_dev->createTexture(td);
+        if (sc.shadowTex.isValid()) {
+            const Span<const u8> px = lv.shadow();
+            BufferDesc bd;
+            bd.size = px.size();
+            bd.usage = BufferUsage::TransferSrc;
+            bd.memory = MemoryUsage::CpuToGpu;
+            bd.debugName = "static_shadow_staging";
+            PendingUpload up;
+            up.staging = m_dev->createBuffer(bd, px);
+            up.texture = sc.shadowTex;
+            up.mipCount = 1;
+            up.mipOffset[0] = 0;
+            m_uploads.pushBack(up);
+        }
+    }
+    sc.bake = static_cast<Vector<u8>&&>(blob);
+    sc.hasBake = true;
+    markFrameGroupsDirty();
+    TE_LOG_INFO("renderer", "light bake: bong %ux%u (texel %.2f m), %u probe (%ux%u, buoc %.0f m)", lv.header->shadowWidth,
+                lv.header->shadowHeight, static_cast<f64>(lv.header->texelSize), lv.header->probeCount, lv.header->gridX,
+                lv.header->gridZ, static_cast<f64>(lv.header->probeSpacing));
+}
+
+void SceneRenderer::releaseLightBake(Scene& sc) {
+    if (sc.shadowTex.isValid()) {
+        m_dev->destroyTexture(sc.shadowTex);
+        sc.shadowTex = TextureHandle{};
+    }
+    if (sc.hasBake) {
+        sc.bake.clear();
+        sc.hasBake = false;
+        if (m_staticScene == static_cast<u32>(&sc - m_scenes.data())) {
+            m_staticScene = ~0u;
+        }
+        markFrameGroupsDirty();
+    }
+}
+
+bool SceneRenderer::sampleProbe(const float3& p, float4& probe0, float4& probe1) const noexcept {
+    for (usize i = 0; i < m_scenes.size(); ++i) {
+        const Scene& sc = m_scenes[i];
+        if (!sc.alive || !sc.hasBake) continue;
+        const LightBakeView lv = LightBakeView::parse(sc.bake.span());
+        if (!lv.valid() || !lv.header->probeCount) continue;
+        const AABB& b = lv.header->bounds;
+        if (p.x < b.min.x - 4.0f || p.x > b.max.x + 4.0f || p.z < b.min.z - 4.0f || p.z > b.max.z + 4.0f) continue;
+        f32 sh[12];
+        f32 sky = 1.0f;
+        if (!lv.sample(p, sh, sky)) continue;
+        const float3 up = LightBakeView::evalSh(sh, float3(0.0f, 1.0f, 0.0f));
+        const float3 dn = LightBakeView::evalSh(sh, float3(0.0f, -1.0f, 0.0f));
+        // probe tren mat dat: huong xuong = bounce tu dat; chuan hoa de troi thoang -> len = 1 (nhu hemisphere cu)
+        probe0 = float4(min(up.x, 1.5f), min(up.y, 1.5f), min(up.z, 1.5f), sky);
+        const f32 k = 1.0f / 0.35f; // bounce mac dinh cua cooker -> dat thoang = 1
+        probe1 = float4(min(dn.x * k, 1.5f), min(dn.y * k, 1.5f), min(dn.z * k, 1.5f), 1.0f);
+        return true;
+    }
+    return false;
+}
+
+void SceneRenderer::assignProbe(Renderable& r) noexcept {
+    const float3 c = r.bounds.isValid() ? r.bounds.center() : r.world.translation();
+    float3 q = c;
+    if (r.bounds.isValid()) {
+        q.y = r.bounds.min.y + min(1.2f, r.bounds.size().y * 0.5f); // gan chan (probe o 1,2 m tren dat)
+    }
+    if (!sampleProbe(q, r.probe0, r.probe1)) {
+        r.probe0 = float4(0, 0, 0, 0);
+        r.probe1 = float4(0, 0, 0, 0);
+    }
+}
+
+bool SceneRenderer::renderableActive(const Renderable& r) const noexcept {
+    if (r.cell == ~0u) return true;
+    const Cell& cell = m_scenes[r.scene].cells[r.cell];
+    if (cell.covered || !cell.pvsVisible) return false;
+    if (r.hlod) {
+        return cell.level > 0 ? (cell.proxyMode || !cell.contentReady) : (cell.proxyMode || !cell.showDetail);
+    }
+    return cell.showDetail || cell.alwaysDetail;
+}
+
+void SceneRenderer::buildCascades(const SceneCamera& cam, const SceneLighting& light, u32 count, u32 res,
+                                  float4x4* viewProj, f32* texelWorld) {
+    const float3 L = normalize(light.lightDir);
+    const float4 r2 = cam.view.row(2);
+    const float3 forward = normalize(float3(-r2.x, -r2.y, -r2.z));
+    const float3 up = std::fabs(L.y) > 0.99f ? float3(0.0f, 0.0f, 1.0f) : float3(0.0f, 1.0f, 0.0f);
+    const f32 radii[kMaxCascades] = {g_cvShadowDist.get() > 1.0f ? g_cvShadowDist.get() : 1.0f,
+                                     g_cvShadowDist2.get() > 1.0f ? g_cvShadowDist2.get() : 1.0f};
+    constexpr f32 kBack = 100.0f; // caster toi da 100 m ve phia mat troi
+    for (u32 k = 0; k < count; ++k) {
+        const f32 r = radii[k];
+        const float3 center = cam.position + forward * (r * 0.5f);
+        const float4x4 view = float4x4::lookAt(center + L * (r + kBack), center, up);
+        const f32 texel = 2.0f * r / static_cast<f32>(res);
+        // snap mep cua so theo texel trong khong gian anh sang (goc the gioi lam moc) -> bong khong rung khi camera di
+        const float3 o = transformPoint(view, float3(0.0f, 0.0f, 0.0f));
+        const f32 l = -r + std::fmod(std::fmod(o.x + r, texel) + texel, texel);
+        const f32 b = -r + std::fmod(std::fmod(o.y + r, texel) + texel, texel);
+        viewProj[k] = float4x4::orthographic(l, l + 2.0f * r, b, b + 2.0f * r, 0.0f, 2.0f * (r + kBack)) * view;
+        texelWorld[k] = texel;
+    }
+}
+
+void SceneRenderer::collectCasters(const SceneCamera& cam, const float4x4& viewProj, bool statics,
+                                   Vector<CasterItem>& out) {
+    out.clear();
+    Plane planes[6];
+    extractFrustum(viewProj, planes);
+    const f32 tanHalf = cam.tanHalfFovY > 1e-4f ? cam.tanHalfFovY : 0.5f;
+    for (usize i = 0; i < m_renderables.size(); ++i) {
+        const Renderable& r = m_renderables[i];
+        if (r.sky || !r.bounds.isValid()) continue;
+        const Scene& sc = m_scenes[r.scene];
+        if (!sc.alive || (!sc.dynamic && !statics)) continue;
+        if (!renderableActive(r) || !aabbInFrustum(planes, r.bounds)) continue;
+        const GpuMesh& gm = m_meshes[r.mesh];
+        u32 lod = 0;
+        if (gm.lodCount > 1) {
+            const f32 dist = length(r.bounds.center() - cam.position);
+            const f32 radius = length(r.bounds.extents());
+            const f32 screen = dist > 1e-3f ? radius / (dist * tanHalf) : 10.0f;
+            while (lod + 1 < gm.lodCount && screen < gm.lods[lod].screenSize) {
+                ++lod;
+            }
+        }
+        out.pushBack(CasterItem{static_cast<u32>(i), lod});
+    }
+    std::sort(out.data(), out.data() + out.size(), [this](const CasterItem& a, const CasterItem& b) {
+        const Renderable& ra = m_renderables[a.renderable];
+        const Renderable& rb = m_renderables[b.renderable];
+        if (ra.material != rb.material) return ra.material < rb.material;
+        if (ra.mesh != rb.mesh) return ra.mesh < rb.mesh;
+        return a.lod < b.lod;
+    });
 }
 
 void SceneRenderer::destroyGpuResources() {
@@ -2573,6 +2967,46 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     m_stats.cullMs = sw.elapsedMs();
     sw.reset();
 
+    // --- bong: che do + atlas + scene cap bong tinh ---
+    const i32 shadowMode = g_cvShadow.get() < 0 ? 0 : g_cvShadow.get() > 2 ? 2 : g_cvShadow.get();
+    const u32 cascadeCount = static_cast<u32>(shadowMode);
+    const u32 shadowRes = static_cast<u32>(g_cvShadowRes.get() < 128 ? 128 : g_cvShadowRes.get() > 4096 ? 4096 : g_cvShadowRes.get());
+    ensureShadowAtlas(cascadeCount ? shadowRes : 16u, cascadeCount ? cascadeCount : 1u);
+    {
+        u32 pick = ~0u;
+        if (g_cvShadowStatic.get()) {
+            for (usize i = 0; i < m_scenes.size(); ++i) {
+                const Scene& sc = m_scenes[i];
+                if (!sc.alive || !sc.hasBake || !sc.shadowTex.isValid()) continue;
+                const LightBakeView lv = LightBakeView::parse(sc.bake.span());
+                const bool inside = lv.valid() && cam.position.x >= lv.header->bounds.min.x && cam.position.x <= lv.header->bounds.max.x &&
+                                    cam.position.z >= lv.header->bounds.min.z && cam.position.z <= lv.header->bounds.max.z;
+                if (pick == ~0u || inside) pick = static_cast<u32>(i);
+                if (inside) break;
+            }
+        }
+        if (pick != m_staticScene) {
+            m_staticScene = pick;
+            markFrameGroupsDirty();
+        }
+    }
+    refreshFrameGroup(slot);
+    float4x4 cascadeVp[kMaxCascades];
+    f32 cascadeTexel[kMaxCascades] = {0.0f, 0.0f};
+    if (cascadeCount) {
+        buildCascades(cam, light, cascadeCount, shadowRes, cascadeVp, cascadeTexel);
+        for (u32 k = 0; k < cascadeCount; ++k) {
+            collectCasters(cam, cascadeVp[k], shadowMode >= 2, m_casters[k]);
+        }
+    } else {
+        for (u32 k = 0; k < kMaxCascades; ++k) m_casters[k].clear();
+    }
+    u32 probeScenes = 0;
+    for (usize i = 0; i < m_scenes.size(); ++i) {
+        probeScenes += (m_scenes[i].alive && m_scenes[i].hasBake) ? 1u : 0u;
+    }
+    const bool probesOn = g_cvProbes.get() && probeScenes != 0;
+
     // frame UBO
     {
         FrameUbo fu;
@@ -2581,10 +3015,39 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         fu.lightDir = float4(normalize(light.lightDir), light.lightIntensity);
         fu.skyColor = float4(light.skyColor, light.ambientScale);
         fu.groundColor = float4(light.groundColor, 0.0f);
-        fu.params = float4(timeSec, static_cast<f32>(g_cvDebugView.get()), 0, 0);
+        bool staticOn = false;
+        fu.staticViewProj = float4x4::identity();
+        fu.staticParams = float4(1.0f, 1.0f, 0.0f, 0.0f);
+        if (m_staticScene != ~0u) {
+            const LightBakeView lv = LightBakeView::parse(m_scenes[m_staticScene].bake.span());
+            if (lv.valid() && lv.hasShadow()) {
+                staticOn = true;
+                fu.staticViewProj = lv.header->sunViewProj;
+                fu.staticParams = float4(1.0f / static_cast<f32>(lv.header->shadowWidth),
+                                         1.0f / static_cast<f32>(lv.header->shadowHeight), lv.header->depthBias,
+                                         lv.header->texelSize * 0.8f);
+            }
+        }
+        fu.params = float4(timeSec, static_cast<f32>(g_cvDebugView.get()), static_cast<f32>(cascadeCount), staticOn ? 1.0f : 0.0f);
+        for (u32 k = 0; k < kMaxCascades; ++k) {
+            fu.shadowViewProj[k] = k < cascadeCount ? cascadeVp[k] : float4x4::identity();
+        }
+        fu.shadowParams = float4(1.0f / static_cast<f32>(m_shadowAtlasRes * m_shadowAtlasCount),
+                                 1.0f / static_cast<f32>(m_shadowAtlasRes), cascadeTexel[0] * 1.5f, cascadeTexel[1] * 1.5f);
+        fu.shadowMisc = float4(g_cvShadowStrength.get(), static_cast<f32>(cascadeCount), g_cvShadowBias.get(), probesOn ? 1.0f : 0.0f);
         void* p = dev->mapBuffer(slot.frameUbo);
         std::memcpy(p, &fu, sizeof(fu));
         dev->unmapBuffer(slot.frameUbo);
+        m_stats.staticShadow = staticOn;
+        if (cascadeCount) {
+            ShadowUbo su[kMaxCascades];
+            u8* sp = static_cast<u8*>(dev->mapBuffer(slot.shadowUbo));
+            for (u32 k = 0; k < cascadeCount; ++k) {
+                su[k].viewProj = cascadeVp[k];
+                std::memcpy(sp + static_cast<usize>(k) * m_shadowUboStride, &su[k], sizeof(ShadowUbo));
+            }
+            dev->unmapBuffer(slot.shadowUbo);
+        }
     }
 
     // instance data theo thu tu da sort; gop draw
@@ -2595,44 +3058,41 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     };
     Vector<Batch> batches(systemAllocator(), MemTag::Renderer);
     batches.reserve(m_items.size());
+    Vector<Batch> shadowBatches[kMaxCascades];
     u32 instanceCount = 0;
     const u32 maxInst = m_cfg.maxInstancesPerFrame;
     auto* inst = reinterpret_cast<InstanceData*>(m_instanceScratch.data());
-    // palette skin: ghi 1 lan moi skin instance duoc ve frame nay
+    // palette skin: ghi 1 lan moi skin instance duoc ve frame nay (pass chinh hoac pass bong); probe tai chan skin
     const u32 maxSkins = m_cfg.maxSkinnedInstancesPerFrame;
-    u32 skinCount = 0;
+    u32 skinCount = 0, probed = 0;
     u8* skinMap = nullptr;
-    for (usize i = 0; i < m_items.size() && instanceCount < maxInst; ++i) {
-        const DrawItem& it = m_items[i];
-        const Renderable& r = m_renderables[it.renderable];
-        u32 skinOffset = ~0u;
-        if (r.skin != ~0u) {
-            SkinInstance& si = m_skins[r.skin];
-            if (si.paletteOffset == ~0u) {
-                if (skinCount >= maxSkins || si.palette.empty()) {
-                    continue; // het cho / chua co pose -> bo frame nay
-                }
-                if (!skinMap) {
-                    skinMap = static_cast<u8*>(dev->mapBuffer(slot.skinBuffer));
-                }
-                si.paletteOffset = skinCount++ * m_skinStride;
-                const usize bytes = si.palette.size() * sizeof(float3x4);
-                std::memcpy(skinMap + si.paletteOffset, si.palette.data(),
-                            bytes < m_skinStride ? bytes : static_cast<usize>(m_skinStride));
+    auto paletteOf = [&](const Renderable& r, u32& skinOffset) -> bool {
+        skinOffset = ~0u;
+        if (r.skin == ~0u) return true;
+        SkinInstance& si = m_skins[r.skin];
+        if (si.paletteOffset == ~0u) {
+            if (skinCount >= maxSkins || si.palette.empty()) {
+                return false; // het cho / chua co pose -> bo frame nay
             }
-            skinOffset = si.paletteOffset;
-        }
-        if (!batches.empty() && skinOffset == ~0u) {
-            Batch& b = batches[batches.size() - 1];
-            if (b.mesh == r.mesh && b.material == r.material && b.lod == it.lod && b.sky == r.sky &&
-                b.skinOffset == ~0u) {
-                ++b.instanceCount;
-            } else {
-                batches.pushBack(Batch{instanceCount, 1, r.mesh, r.material, it.lod, r.sky, skinOffset});
+            if (!skinMap) {
+                skinMap = static_cast<u8*>(dev->mapBuffer(slot.skinBuffer));
             }
-        } else {
-            batches.pushBack(Batch{instanceCount, 1, r.mesh, r.material, it.lod, r.sky, skinOffset});
+            si.paletteOffset = skinCount++ * m_skinStride;
+            const usize bytes = si.palette.size() * sizeof(float3x4);
+            std::memcpy(skinMap + si.paletteOffset, si.palette.data(), bytes < m_skinStride ? bytes : static_cast<usize>(m_skinStride));
+            if (probesOn) {
+                float3 q = si.world.translation();
+                if (si.bounds.isValid()) q.y = si.bounds.min.y + 1.0f;
+                if (!sampleProbe(q, si.probe0, si.probe1)) {
+                    si.probe0 = float4(0, 0, 0, 0);
+                    si.probe1 = float4(0, 0, 0, 0);
+                }
+            }
         }
+        skinOffset = si.paletteOffset;
+        return true;
+    };
+    auto writeInstance = [&](const Renderable& r, u32 lod) {
         InstanceData& d = inst[instanceCount++];
         d.world[0] = r.world.r[0];
         d.world[1] = r.world.r[1];
@@ -2640,8 +3100,8 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         d.normal[0] = r.normal.r[0];
         d.normal[1] = r.normal.r[1];
         d.normal[2] = r.normal.r[2];
-        d.normal[1].w = static_cast<f32>(it.lod); // debug view LOD
-        d.normal[2].w = r.hlod ? 1.0f : 0.0f;     // debug view HLOD
+        d.normal[1].w = static_cast<f32>(lod); // debug view LOD
+        d.normal[2].w = r.hlod ? 1.0f : 0.0f;  // debug view HLOD
         if (r.sky) { // di theo camera (skybox Unity la camera-relative); shader ep depth = xa vo cuc
             d.world[0].w += cam.position.x;
             d.world[1].w += cam.position.y;
@@ -2649,6 +3109,45 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
             d.normal[0].w = 1.0f;
         } else {
             d.normal[0].w = 0.0f;
+        }
+        if (r.skin != ~0u) {
+            d.probe0 = m_skins[r.skin].probe0;
+            d.probe1 = m_skins[r.skin].probe1;
+        } else {
+            d.probe0 = r.probe0;
+            d.probe1 = r.probe1;
+        }
+        probed += d.probe1.w > 0.5f ? 1u : 0u;
+    };
+    auto pushBatch = [&](Vector<Batch>& list, const Renderable& r, u32 lod, u32 skinOffset) {
+        if (!list.empty() && skinOffset == ~0u) {
+            Batch& b = list[list.size() - 1];
+            if (b.mesh == r.mesh && b.material == r.material && b.lod == lod && b.sky == r.sky && b.skinOffset == ~0u) {
+                ++b.instanceCount;
+                return;
+            }
+        }
+        list.pushBack(Batch{instanceCount, 1, r.mesh, r.material, lod, r.sky, skinOffset});
+    };
+    for (usize i = 0; i < m_items.size() && instanceCount < maxInst; ++i) {
+        const DrawItem& it = m_items[i];
+        const Renderable& r = m_renderables[it.renderable];
+        u32 skinOffset;
+        if (!paletteOf(r, skinOffset)) continue;
+        pushBatch(batches, r, it.lod, skinOffset);
+        writeInstance(r, it.lod);
+    }
+    const u32 mainInstances = instanceCount;
+    u32 casterCount = 0;
+    for (u32 k = 0; k < cascadeCount; ++k) {
+        for (usize i = 0; i < m_casters[k].size() && instanceCount < maxInst; ++i) {
+            const CasterItem& ci = m_casters[k][i];
+            const Renderable& r = m_renderables[ci.renderable];
+            u32 skinOffset;
+            if (!paletteOf(r, skinOffset)) continue;
+            pushBatch(shadowBatches[k], r, ci.lod, skinOffset);
+            writeInstance(r, ci.lod);
+            ++casterCount;
         }
     }
     if (skinMap) {
@@ -2658,6 +3157,21 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         void* p = dev->mapBuffer(slot.instanceBuffer);
         std::memcpy(p, m_instanceScratch.data(), static_cast<usize>(instanceCount) * sizeof(InstanceData));
         dev->unmapBuffer(slot.instanceBuffer);
+    }
+    // blob (tier Low): 1 dia duoi chan moi skin dang song gan camera
+    u32 blobCount = 0;
+    if (shadowMode == 0 && maxSkins) {
+        float4* bp = nullptr;
+        for (usize i = 0; i < m_skins.size() && blobCount < maxSkins; ++i) {
+            const SkinInstance& si = m_skins[i];
+            if (!si.alive || !si.bounds.isValid() || si.palette.empty()) continue;
+            const float3 c = si.world.translation();
+            if (distance(c, cam.position) > 80.0f) continue;
+            if (!bp) bp = static_cast<float4*>(dev->mapBuffer(slot.blobBuffer));
+            const f32 radius = si.radius > 0.4f ? (si.radius * 1.2f < 1.5f ? si.radius * 1.2f : 1.5f) : 0.5f; // dia hoi rong hon than de lo ra quanh chan
+            bp[blobCount++] = float4(c.x, c.y, c.z, radius); // goc skin = chan nhan vat (bounds.min.y co the thap hon dat vi radius)
+        }
+        if (bp) dev->unmapBuffer(slot.blobBuffer);
     }
 
     CommandList* cmd = dev->beginCommandList();
@@ -2673,6 +3187,65 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         m_uploads.clear();
         cmd->popDebugGroup();
     }
+
+    // --- pass bong (depth-only, atlas cascade canh nhau); luon chay (atlas gia 16x16 khi tat) de layout texture hop le ---
+    u32 shadowDraws = 0;
+    {
+        RenderPassDesc sp;
+        sp.depth.texture = m_shadowAtlas;
+        sp.depth.load = LoadOp::Clear;
+        sp.depth.store = StoreOp::Store;
+        sp.depth.clear.depth = 1.0f;
+        sp.width = m_shadowAtlasRes * m_shadowAtlasCount;
+        sp.height = m_shadowAtlasRes;
+        sp.debugName = "scene_shadow";
+        cmd->pushDebugGroup("shadow");
+        cmd->beginRenderPass(sp);
+        for (u32 k = 0; k < cascadeCount; ++k) {
+            const Vector<Batch>& list = shadowBatches[k];
+            if (list.empty()) continue;
+            cmd->setViewport(static_cast<f32>(k * m_shadowAtlasRes), 0.0f, static_cast<f32>(m_shadowAtlasRes),
+                             static_cast<f32>(m_shadowAtlasRes));
+            cmd->setScissor(static_cast<i32>(k * m_shadowAtlasRes), 0, m_shadowAtlasRes, m_shadowAtlasRes);
+            const u32 cascadeOffset = k * m_shadowUboStride;
+            PipelineHandle curPso;
+            u32 curMat = ~0u, curMesh = ~0u;
+            for (usize i = 0; i < list.size(); ++i) {
+                const Batch& b = list[i];
+                const GpuMesh& gm = m_meshes[b.mesh];
+                const GpuMaterial& mat = m_materials[b.material];
+                const bool skinned = b.skinOffset != ~0u;
+                const PipelineHandle pso = getShadowPipeline(mat, gm.vertexStride, skinned);
+                if (!pso.isValid()) continue;
+                if (!(pso == curPso)) {
+                    cmd->setPipeline(pso);
+                    curPso = pso;
+                    cmd->setBindGroup(0, slot.shadowGroup, Span<const u32>(&cascadeOffset, 1));
+                    curMat = ~0u;
+                }
+                if (b.material != curMat) {
+                    cmd->setBindGroup(1, mat.group);
+                    curMat = b.material;
+                }
+                if (b.mesh != curMesh) {
+                    cmd->setVertexBuffer(0, gm.vb);
+                    cmd->setIndexBuffer(gm.ib, gm.indexFormat);
+                    curMesh = b.mesh;
+                }
+                cmd->setVertexBuffer(1, slot.instanceBuffer, static_cast<u64>(b.firstInstance) * sizeof(InstanceData));
+                if (skinned) {
+                    const u32 off = b.skinOffset;
+                    cmd->setBindGroup(2, slot.skinGroup, Span<const u32>(&off, 1));
+                }
+                const MeshLod& lod = gm.lods[b.lod];
+                cmd->drawIndexed(lod.indexCount, b.instanceCount, lod.indexOffset, 0, 0);
+                ++shadowDraws;
+            }
+        }
+        cmd->endRenderPass();
+        cmd->popDebugGroup();
+    }
+    m_stats.shadowMs = sw.elapsedMs();
 
     ColorAttachment ca;
     ca.texture = rt.color;
@@ -2732,6 +3305,41 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         skyDraws += b.sky ? 1u : 0u;
         tris += static_cast<u64>(lod.indexCount / 3) * b.instanceCount;
     }
+    if (blobCount) {
+        if (!m_blobPipeline.isValid()) {
+            const VertexBinding bindings[] = {{static_cast<u32>(sizeof(float4)), true}};
+            const VertexAttribute attrs[] = {{0, 0, Format::RGBA32_FLOAT, 0}};
+            const BindGroupLayoutHandle layouts[] = {m_frameLayout};
+            ColorTargetState ct;
+            ct.format = dev->caps().swapchainFormat;
+            ct.blendEnable = true;
+            ct.srcColor = BlendFactor::SrcAlpha;
+            ct.dstColor = BlendFactor::OneMinusSrcAlpha;
+            ct.srcAlpha = BlendFactor::Zero;
+            ct.dstAlpha = BlendFactor::One;
+            RenderPipelineDesc pd;
+            pd.vertex = m_vsBlob;
+            pd.fragment = m_fsBlob;
+            pd.vertexBindings = Span<const VertexBinding>(bindings, 1);
+            pd.vertexAttributes = Span<const VertexAttribute>(attrs, 1);
+            pd.bindGroupLayouts = Span<const BindGroupLayoutHandle>(layouts, 1);
+            pd.colorTargets = Span<const ColorTargetState>(&ct, 1);
+            pd.depthStencil.format = Format::D32_FLOAT;
+            pd.depthStencil.depthTest = true;
+            pd.depthStencil.depthWrite = false;
+            pd.depthStencil.depthCompare = CompareOp::GreaterEqual;
+            pd.cullMode = CullMode::None;
+            pd.debugName = "blob_shadow";
+            m_blobPipeline = dev->createRenderPipeline(pd);
+        }
+        if (m_blobPipeline.isValid()) {
+            cmd->setPipeline(m_blobPipeline);
+            cmd->setBindGroup(0, slot.frameGroup);
+            cmd->setVertexBuffer(0, slot.blobBuffer);
+            cmd->draw(6, blobCount, 0, 0);
+            ++draws;
+        }
+    }
     if (rt.overlay) {
         cmd->pushDebugGroup("scene_overlay");
         rt.overlay(cmd, rt.overlayUser);
@@ -2744,9 +3352,17 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     m_stats.drawCalls = draws;
     m_stats.skyDraws = skyDraws;
     m_stats.skinnedDraws = skinnedDraws;
-    m_stats.instances = instanceCount;
+    m_stats.instances = mainInstances;
     m_stats.triangles = tris;
-    m_stats.recordMs = sw.elapsedMs();
+    m_stats.shadowMode = static_cast<u32>(shadowMode);
+    m_stats.cascades = cascadeCount;
+    m_stats.shadowRes = cascadeCount ? m_shadowAtlasRes : 0u;
+    m_stats.shadowCasters = casterCount;
+    m_stats.shadowDraws = shadowDraws;
+    m_stats.blobs = blobCount;
+    m_stats.probeScenes = probeScenes;
+    m_stats.probedInstances = probed;
+    m_stats.recordMs = sw.elapsedMs() - m_stats.shadowMs;
     m_slot = (m_slot + 1) % static_cast<u32>(m_slots.size());
 }
 

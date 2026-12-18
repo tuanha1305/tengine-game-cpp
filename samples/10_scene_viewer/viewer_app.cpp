@@ -12,8 +12,8 @@ using namespace te::rhi;
 
 namespace {
 const char* debugViewName(i32 v) {
-    static const char* names[] = {"tat", "normal", "albedo", "uv", "anh sang", "LOD", "HLOD"};
-    return v >= 0 && v < 7 ? names[v] : "?";
+    static const char* names[] = {"tat", "normal", "albedo", "uv", "anh sang", "LOD", "HLOD", "bong", "probe"};
+    return v >= 0 && v < 9 ? names[v] : "?";
 }
 } // namespace
 
@@ -442,7 +442,7 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     if (m_input.pressed(CycleDebugView)) {
         CVar* cv = CVarRegistry::find("r.debugView");
         if (cv) {
-            cv->setInt((cv->asInt() + 1) % 7);
+            cv->setInt((cv->asInt() + 1) % 9);
             TE_LOG_INFO("sample", "debug view %d (%s)", cv->asInt(), debugViewName(cv->asInt()));
         }
     }
@@ -576,7 +576,7 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
     f32 y = 8.0f * scale;
     const u32 white = DebugDraw::rgba(255, 255, 255), yellow = DebugDraw::rgba(255, 230, 120),
               grey = DebugDraw::rgba(200, 200, 200);
-    char lines[10][256];
+    char lines[12][256];
     u32 n = 0;
     const CVar* dv = CVarRegistry::find("r.debugView");
     std::snprintf(lines[n++], sizeof(lines[0]), "TEngine | %s %s | %.1f ms (%.0f fps) | %ux%u", rhi::backendName(m_dev->caps().backend),
@@ -585,6 +585,11 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
     std::snprintf(lines[n++], sizeof(lines[0]), "ve %u/%u | draw %u (skin %u, troi %u) | tri %.0fk | cull %.2f ms record %.2f ms | pso %u",
                   s.visible, s.renderables, s.drawCalls, s.skinnedDraws, s.skyDraws, static_cast<f64>(s.triangles) / 1e3,
                   static_cast<f64>(s.cullMs), static_cast<f64>(s.recordMs), s.pipelines);
+    std::snprintf(lines[n++], sizeof(lines[0]), "bong %s%s | caster %u, draw %u, %.2f ms | blob %u | bong tinh %s | probe %u scene, %u instance",
+                  s.shadowMode == 0 ? "blob" : s.shadowMode == 1 ? "CSM x1" : "CSM x2",
+                  s.shadowMode ? (s.shadowRes >= 2048 ? " 2048" : s.shadowRes >= 1024 ? " 1024" : s.shadowRes >= 512 ? " 512" : " <512") : "",
+                  s.shadowCasters, s.shadowDraws, s.shadowMs, s.blobs, s.staticShadow ? "co" : "khong", s.probeScenes,
+                  s.probedInstances);
     std::snprintf(lines[n++], sizeof(lines[0]), "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f) | cell %u/%u thay, %u chi tiet, hlod %u, PVS loai %u | load %u/%u%s",
                   static_cast<f64>(s.gpuVertexBytes) / 1e6, static_cast<f64>(s.gpuIndexBytes) / 1e6,
                   static_cast<f64>(s.gpuTextureBytes) / 1e6, static_cast<f64>(s.gpuUnusedBytes) / 1e6, s.cellsVisible, s.cells,

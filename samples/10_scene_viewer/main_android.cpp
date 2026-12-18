@@ -7,6 +7,7 @@
 #include <te/platform/android_host.h>
 
 #include "sample_android.h"
+#include <te/core/cvar.h>
 #include <te/platform/platform.h>
 
 #include <android/asset_manager.h>
@@ -68,6 +69,8 @@ struct State {
 
     void create() {
         destroy();
+        // Tier Mid mac dinh tren Android: CSM 1 cascade 1024 (chi caster dong) + bong tinh bake; may yeu -> r.shadow 0 (blob)
+        if (CVar* cv = CVarRegistry::find("r.shadow")) cv->setInt(1);
         DeviceDesc dd;
         dd.backend = sample::androidBackend(); // setprop debug.tengine.backend gles3
         char sceneProp[PROP_VALUE_MAX] = {};

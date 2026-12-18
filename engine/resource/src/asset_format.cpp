@@ -21,6 +21,7 @@ const char* assetTypeName(AssetType t) {
     case AssetType::Font: return "font";
     case AssetType::UiLayout: return "uilayout";
     case AssetType::VfxEffect: return "vfx";
+    case AssetType::LightBake: return "light";
     default: return "unknown";
     }
 }

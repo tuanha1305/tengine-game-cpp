@@ -112,6 +112,13 @@ struct SceneRenderStats {
     u32 skins = 0, skinsAnimated = 0, skinnedDraws = 0, skeletons = 0, animations = 0;
     u32 skinsLod = 0, skinsFrozen = 0; // anim LOD: bo qua frame nay (xa) / dung han (rat xa)
     f64 animMs = 0;
+    // Bong (roadmap 54): che do (0 blob, 1..2 CSM), so cascade ve, caster (instance) + draw trong pass bong, blob ve,
+    // scene dang cap bong tinh (bake) / probe, instance co probe, thoi gian ghi pass bong.
+    u32 shadowMode = 0, cascades = 0, shadowCasters = 0, shadowDraws = 0, blobs = 0;
+    u32 shadowRes = 0;
+    bool staticShadow = false;
+    u32 probeScenes = 0, probedInstances = 0;
+    f64 shadowMs = 0;
 };
 
 // Scene da nap vao SceneRenderer (0 = khong hop le). Nhieu scene cung luc (zone hien tai + zone ke).
@@ -236,6 +243,7 @@ private:
         float3x4 normal;
         AABB bounds;
         bool sky = false; // SceneRenderableFlag_Sky: ve theo camera, depth xa vo cuc, khong ghi depth
+        float4 probe0{0, 0, 0, 0}, probe1{0, 0, 0, 0}; // ambient probe (len rgb + skyVis, xuong rgb + co probe)
     };
     struct DrawItem {
         u64 key;
@@ -254,6 +262,10 @@ private:
         rhi::BindGroupHandle frameGroup;
         rhi::BufferHandle skinBuffer;    // palette moi skin instance (m_skinStride x maxSkinnedInstancesPerFrame)
         rhi::BindGroupHandle skinGroup;  // set 2, dynamic offset
+        rhi::BufferHandle shadowUbo;     // ShadowUbo x kMaxCascades (dynamic offset moi cascade)
+        rhi::BindGroupHandle shadowGroup;
+        rhi::BufferHandle blobBuffer;    // float4 (tam, ban kinh) x maxSkinnedInstancesPerFrame
+        bool frameGroupDirty = true;     // texture bong (tinh/atlas) doi -> tao lai frameGroup khi slot toi luot
     };
     // --- nap async ---
     struct PendingLoad { // dang giai nen trong ResourceSystem
@@ -343,6 +355,11 @@ private:
         bool clipLoop = true;
         f32 clipSpeed = 1.0f, clipBlendSec = 0.25f;
         u32 animSerial = 0; // tang moi playAnimation -> skin instance doi clip
+        // Bake anh sang (SceneHeader::lightBake, chi scene root identity): blob LightBake + texture bong tinh RG8.
+        Vector<u8> bake{systemAllocator(), MemTag::Renderer};
+        rhi::TextureHandle shadowTex;
+        bool hasBake = false;
+        bool dynamic = false; // root != identity hoac co skin: caster bong dong (CSM) moi tier
     };
     struct SkinInstance { // 1 bo xuong dang ve: (scene, node) -> pose + palette
         bool alive = false;
@@ -362,7 +379,13 @@ private:
         f32 pendingDt = 0.0f;   // dt don lai khi bi anim LOD bo qua frame
         AABB bounds;            // hop joint + radius (frame nay)
         u32 paletteOffset = ~0u; // byte offset trong skinBuffer frame nay (~0u = chua ghi)
+        float4 probe0{0, 0, 0, 0}, probe1{0, 0, 0, 0}; // probe tai vi tri instance (cap nhat moi frame)
     };
+    struct CasterItem { // renderable trong pass bong (1 cascade)
+        u32 renderable;
+        u32 lod;
+    };
+    static constexpr u32 kMaxCascades = 2;
 
     bool parseScene(Scene& sc);
     // Scene/cell can asset: da co -> ref, dang nap -> cho (ref khi tao), chua -> yeu cau nap. Ghi id vao list.
@@ -428,8 +451,22 @@ private:
     void evictEntry(Kind k, u32 index);
     void evictToBudget(u64 budget);
     rhi::PipelineHandle getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky, bool skinned);
+    rhi::PipelineHandle getShadowPipeline(const GpuMaterial& mat, u32 vertexStride, bool skinned);
     void cullAndSort(const SceneCamera& cam, const float4x4& viewProj);
     void destroyGpuResources();
+    // Bong / probe
+    bool renderableActive(const Renderable& r) const noexcept; // theo cell (chi tiet/proxy), khong frustum
+    void loadLightBake(Scene& sc, resource::AssetId id);
+    void releaseLightBake(Scene& sc);
+    bool sampleProbe(const float3& p, float4& probe0, float4& probe1) const noexcept;
+    void assignProbe(Renderable& r) noexcept;
+    void ensureShadowAtlas(u32 res, u32 cascades);
+    void refreshFrameGroup(FrameSlot& slot);
+    void markFrameGroupsDirty();
+    // Dung ma tran cascade quanh camera (ortho theo huong mat troi, snap texel) + gom caster.
+    void buildCascades(const SceneCamera& cam, const SceneLighting& light, u32 count, u32 res, float4x4* viewProj,
+                       f32* texelWorld);
+    void collectCasters(const SceneCamera& cam, const float4x4& viewProj, bool statics, Vector<CasterItem>& out);
 
     rhi::Device* m_dev = nullptr;
     resource::ResourceSystem* m_res = nullptr;
@@ -438,7 +475,16 @@ private:
     SceneRenderStats m_stats;
 
     rhi::ShaderHandle m_vs, m_vsSkinned, m_fs;
-    rhi::BindGroupLayoutHandle m_frameLayout, m_materialLayout, m_skinLayout, m_emptyLayout;
+    rhi::ShaderHandle m_vsShadow, m_vsShadowSkinned, m_fsShadow, m_vsBlob, m_fsBlob;
+    rhi::BindGroupLayoutHandle m_frameLayout, m_materialLayout, m_skinLayout, m_emptyLayout, m_shadowLayout;
+    rhi::SamplerHandle m_staticSampler, m_shadowSampler; // nearest clamp (bong tinh RG8) / compare linear (atlas D32)
+    rhi::TextureHandle m_noShadowTexture;                // RG8 1x1 (255,255) = troi
+    rhi::TextureHandle m_shadowAtlas;                    // D32 res*cascades x res
+    u32 m_shadowAtlasRes = 0, m_shadowAtlasCount = 0;
+    u32 m_shadowUboStride = 0;
+    rhi::PipelineHandle m_blobPipeline;
+    Vector<CasterItem> m_casters[kMaxCascades];
+    u32 m_staticScene = ~0u; // slot scene cap bong tinh frame nay (~0u = khong)
     u32 m_skinStride = 0; // byte palette 1 skin instance trong UBO (align uniformBufferAlignment)
     f32 m_time = 0.0f, m_dt = 0.0f;
     u32 m_skinFrame = 0; // dem frame cho anim LOD

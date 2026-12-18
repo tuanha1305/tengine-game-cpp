@@ -4,4 +4,6 @@ te_add_module(renderer
   PUBLIC_DEPS te::core te::rhi te::resource te::animation
   PRIVATE_DEPS te_stb
 )
-te_add_spirv_shaders(te_renderer SHADERS ${CMAKE_SOURCE_DIR}/shaders/scene.vert ${CMAKE_SOURCE_DIR}/shaders/scene_skinned.vert ${CMAKE_SOURCE_DIR}/shaders/scene.frag ${CMAKE_SOURCE_DIR}/shaders/debug.vert ${CMAKE_SOURCE_DIR}/shaders/debug.frag)
+te_add_spirv_shaders(te_renderer SHADERS ${CMAKE_SOURCE_DIR}/shaders/scene.vert ${CMAKE_SOURCE_DIR}/shaders/scene_skinned.vert ${CMAKE_SOURCE_DIR}/shaders/scene.frag ${CMAKE_SOURCE_DIR}/shaders/debug.vert ${CMAKE_SOURCE_DIR}/shaders/debug.frag
+  ${CMAKE_SOURCE_DIR}/shaders/shadow.vert ${CMAKE_SOURCE_DIR}/shaders/shadow_skinned.vert ${CMAKE_SOURCE_DIR}/shaders/shadow.frag
+  ${CMAKE_SOURCE_DIR}/shaders/blob.vert ${CMAKE_SOURCE_DIR}/shaders/blob.frag)

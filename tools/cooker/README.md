@@ -220,6 +220,15 @@ shape / 163k tam giác / 1205 instance (48 bỏ vì nhỏ) 6,5 MB (0,2 s); navme
 3577 poly / 7372 đỉnh, 581 KB (1,9 s). Fixture `ground.glb`: ctest `te_cooker_ground_physics` (1 shape 6 tam giác, 16 poly;
 sàn y = 1 là đảo riêng vì cao hơn `CLIMB`), `test_physics.cpp` đọc pak này qua fixture ctest `ground_pak`.
 
+## Bake ánh sáng theo zone (`cook_light.cpp`, `cook_bvh.h`)
+
+Mỗi zone (scene không skin, rộng ≥ 20 m) mặc định cook thêm **`light/<zone>`** (`AssetType::LightBake`, `LightBakeHeader` 192 B; `SceneHeader::lightBake` của scene trỏ tới) từ tam giác **gốc** opaque / alpha_test / unlit, không sky, không skin (BVH `TriBvh` trong `cook_bvh.h` dùng chung với PVS; alpha_test: tia chạm đọc alpha texture tại UV điểm chạm, qua `alphaCutoff` mới tính):
+
+- **Bản đồ bóng mặt trời tĩnh:** chiếu ortho theo `--sun X,Y,Z` (hướng tới mặt trời, mặc định `0.4,1,0.3` = `SceneLighting::lightDir`), mỗi texel 1 tia từ phía mặt trời, texel `--bake-texel` 0,5 m, cạnh tối đa `--bake-max` 2048 (vượt → texel ×2). Lưu depth 16 bit RG8 (hi, lo), 65535 = trời; `sunViewProj` + `depthBias` (1,5 texel theo chiều sâu) trong header để shader so sánh. Hàng 0 = ndc y +1.
+- **Probe SH L1 RGB:** lưới XZ bước `--probe-spacing` 8 m phủ hộp zone; mỗi probe tia xuống tìm mặt nằm ngang **thấp nhất** (|n.y| > 0,3: dưới mái/trong nhà), đặt cao 1,2 m, không có đất → `skyVisibility = -1`; `--bake-rays` 64 tia Fibonacci: không chạm = trời radiance 1 (xuống = 0,35), chạm = albedo trung bình material (baseColor × trung bình texture, ^2.2) × 0,35; `skyVisibility` = tỉ lệ tia nửa cầu trên không chạm. 12 hệ số (L00, L1-1 y, L10 z, L11 x) × RGB; `LightBakeView::evalSh` cho ambient = E/π (trời đều 1 → 1).
+
+`--no-bake` tắt. Song song theo `--threads`. `008_SZ`: bóng 870×820 (67 % sáng, 0,6 s) + probe 38×40 (1054 có đất, 0,2 s), 800k tam giác, 1,5 MB. Fixture `ground.glb`: 112×105 + 25 probe, `test_light.cpp` kiểm tra dưới mái tối / probe dưới mái skyVis 0,63 và vẽ offscreen Vulkan. Chưa: lightmap texture, bounce nhiều lần, probe nhiều tầng.
+
 ## Bank âm thanh theo zone (`--audio`, `cook_audio.cpp`)
 
 `--audio <file.txt>` (lặp lại được; `tools/unity_extract/export_audio.py` sinh từ catalog lacduong): dòng `zone <tên>`,
@@ -270,5 +279,5 @@ lingqi, swordqi + dot/glow/smoke/spark.png + ring.glb); fixture `tests/assets/vf
 
 ## Chưa làm (theo docs/06 §7)
 
-ETC2 (chỉ khi cần), ASTC cho texture UI/VFX, pad non-pow2, primitive Unity mặc định, nén clip (ozz) + clip từ UnityFS, instanced skinning,
+ETC2 (chỉ khi cần), ASTC cho texture UI/VFX, lightmap texture (mới có bóng tĩnh + probe), pad non-pow2, primitive Unity mặc định, nén clip (ozz) + clip từ UnityFS, instanced skinning,
 incremental cache, chạy song song (mới có PVS/texture), dictionary zstd, patch manifest.

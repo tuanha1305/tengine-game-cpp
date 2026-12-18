@@ -96,6 +96,20 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
             return false;
         }
     }
+    // --- 2d. bake anh sang tinh cua zone (bong mat troi + probe SH; tam giac goc, alpha texture goc) ---
+    resource::AssetId lightBakeId = resource::kInvalidAssetId;
+    if (m_opt.bake && scene.skinnedPrimitives == 0 && scene.skins.empty()) {
+        LightBakeOptions lo;
+        lo.sunDir = m_opt.sunDir;
+        lo.texelSize = m_opt.bakeTexel;
+        lo.maxShadowSize = m_opt.bakeMaxSize;
+        lo.probeSpacing = m_opt.probeSpacing;
+        lo.probeRays = m_opt.bakeRays;
+        lo.threads = m_opt.threads;
+        if (!cookZoneLight(scene, matClass, images, lo, pak, m_lightStats, lightBakeId)) {
+            return false;
+        }
+    }
     // --- 3. atlas: gop material cung shader class, remap UV (them anh/material moi vao scene) ---
     if (m_opt.atlas) {
         AtlasOptions ao;
@@ -527,6 +541,7 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
     }
     SceneHeader sh;
     sh.header.type = static_cast<u16>(AssetType::Scene);
+    sh.lightBake = lightBakeId;
     sh.bounds = sceneBounds.isValid() ? sceneBounds : AABB(float3{0, 0, 0}, float3{0, 0, 0});
     sh.nodeCount = static_cast<u32>(nodes.size());
     sh.renderableCount = static_cast<u32>(rends.size());

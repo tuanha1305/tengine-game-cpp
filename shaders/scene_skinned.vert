@@ -10,16 +10,24 @@ layout(location = 5) in vec4 inWorld2;
 layout(location = 6) in vec4 inNormal0;
 layout(location = 7) in vec4 inNormal1;
 layout(location = 8) in vec4 inNormal2;
-layout(location = 9) in uvec4 inJoints;    // RGBA8_UINT
-layout(location = 10) in vec4 inWeights;   // RGBA8_UNORM (tong = 1)
+layout(location = 9) in vec4 inProbe0;    // rgb ambient probe huong len, w = sky visibility
+layout(location = 10) in vec4 inProbe1;   // rgb ambient probe huong xuong, w = co probe (1)
+layout(location = 11) in uvec4 inJoints;   // RGBA8_UINT
+layout(location = 12) in vec4 inWeights;   // RGBA8_UNORM (tong = 1)
 
 layout(set = 0, binding = 0) uniform FrameData {
     mat4 viewProj;
-    vec4 cameraPos;
-    vec4 lightDir;
-    vec4 skyColor;
-    vec4 groundColor;
-    vec4 params;
+    vec4 cameraPos;   // xyz
+    vec4 lightDir;    // xyz = huong toi nguon sang (world), w = cuong do
+    vec4 skyColor;    // rgb ambient tren, w = ambient scale
+    vec4 groundColor; // rgb ambient duoi
+    vec4 params;      // x = time, y = debug view, z = che do bong dong (0 tat/blob, 1..2 so cascade), w = co bong tinh (1)
+    mat4 staticViewProj;  // world -> clip bong tinh (bake)
+    mat4 shadowViewProj0; // world -> clip cascade 0 (ortho, depth chuan [0,1], gan = 0)
+    mat4 shadowViewProj1; // cascade 1
+    vec4 shadowParams;    // x = 1/atlasW, y = 1/atlasH, z = normal offset c0 (m), w = normal offset c1 (m)
+    vec4 staticParams;    // x = 1/W, y = 1/H, z = depth bias, w = normal offset (m)
+    vec4 shadowMisc;      // x = do dam bong, y = so cascade, z = depth bias dong, w = dung probe (1)
 } frame;
 
 layout(set = 2, binding = 0) uniform SkinData {
@@ -30,6 +38,19 @@ layout(location = 0) out vec3 vNormal;
 layout(location = 1) out vec2 vUv;
 layout(location = 2) out vec3 vWorldPos;
 layout(location = 3) flat out vec2 vDebug; // x = lod (inNormal1.w), y = hlod (inNormal2.w)
+layout(location = 4) out vec3 vStatic;
+layout(location = 5) out vec3 vShadow0;
+layout(location = 6) out vec3 vShadow1;
+layout(location = 7) flat out vec4 vProbe0;
+layout(location = 8) flat out vec4 vProbe1;
+
+void shadowCoords(vec3 world, vec3 n, out vec3 st, out vec3 c0, out vec3 c1) {
+    vec3 nn = normalize(n);
+    vec4 s = frame.staticViewProj * vec4(world + nn * frame.staticParams.w, 1.0);
+    st = vec3(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5, s.z);
+    c0 = (frame.shadowViewProj0 * vec4(world + nn * frame.shadowParams.z, 1.0)).xyz;
+    c1 = (frame.shadowViewProj1 * vec4(world + nn * frame.shadowParams.w, 1.0)).xyz;
+}
 
 vec3 decodeOct(vec2 e) {
     vec3 n = vec3(e.xy, 1.0 - abs(e.x) - abs(e.y));
@@ -60,4 +81,7 @@ void main() {
     vUv = inUv;
     vWorldPos = world;
     vDebug = vec2(inNormal1.w, inNormal2.w);
+    shadowCoords(world, n, vStatic, vShadow0, vShadow1);
+    vProbe0 = inProbe0;
+    vProbe1 = inProbe1;
 }

@@ -47,6 +47,7 @@ void usage() {
               "                 [--font <file.ttf>]    (asset fonts/<ten>; dau tien them fonts/default, lap lai duoc)\n"
               "                 [--vfx <file.xml|dir>] (hieu ung particle XML -> asset vfx/<ten> + texture vfx/<anh> + mesh vfx/mesh/<glb>, lap lai duoc)\n"
               "                 [--no-collision] [--no-navmesh] [--nav-cell M] [--nav-agent R,H,CLIMB,SLOPE]  (collision BVH + navmesh Recast/Detour)\n"
+              "                 [--no-bake] [--sun X,Y,Z] [--bake-texel M] [--bake-max N] [--probe-spacing M] [--bake-rays N]  (light/<zone>: bong mat troi tinh + probe SH)\n"
               "--input lap lai duoc. Moi file .glb/.gltf -> 1 scene (zone) -> <output>/<zone>.pak; asset >= 2 zone dung\n"
               "-> <output>/<name>_shared.pak; kem <output>/<name>.manifest (mac dinh name = ten file/thu muc dau).");
 }
@@ -160,6 +161,26 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName, std::vector<
             o.collision = false;
         } else if (!std::strcmp(a, "--no-navmesh")) {
             o.navmesh = false;
+        } else if (!std::strcmp(a, "--no-bake")) {
+            o.bake = false;
+        } else if (!std::strcmp(a, "--sun")) {
+            if (!next(v)) return false;
+            if (std::sscanf(v.c_str(), "%f,%f,%f", &o.sunDir.x, &o.sunDir.y, &o.sunDir.z) != 3) {
+                std::fprintf(stderr, "--sun can X,Y,Z\n");
+                return false;
+            }
+        } else if (!std::strcmp(a, "--bake-texel")) {
+            if (!next(v)) return false;
+            o.bakeTexel = static_cast<f32>(std::atof(v.c_str()));
+        } else if (!std::strcmp(a, "--bake-max")) {
+            if (!next(v)) return false;
+            o.bakeMaxSize = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
+        } else if (!std::strcmp(a, "--probe-spacing")) {
+            if (!next(v)) return false;
+            o.probeSpacing = static_cast<f32>(std::atof(v.c_str()));
+        } else if (!std::strcmp(a, "--bake-rays")) {
+            if (!next(v)) return false;
+            o.bakeRays = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
         } else if (!std::strcmp(a, "--nav-cell")) {
             if (!next(v)) return false;
             o.navCell = static_cast<f32>(std::atof(v.c_str()));
@@ -431,6 +452,12 @@ int main(int argc, char** argv) {
                     ps.zones, ps.shapes, ps.instances, ps.instancesSkipped, ps.triangles,
                     static_cast<f64>(ps.collisionBytes) / 1e6, ps.collisionMs, ps.navPolys, ps.navVertices,
                     static_cast<f64>(ps.navBytes) / 1e3, ps.navMs);
+    }
+    if (cooker.lightStats().zones) {
+        const LightBakeStats& ls = cooker.lightStats();
+        TE_LOG_INFO("cooker", "light: %u zone; bong %ux%u (%.0f ms), %u probe (%u co dat, %u tia), %u tam giac, %.1f MB (%.0f ms)",
+                    ls.zones, ls.shadowWidth, ls.shadowHeight, ls.shadowMs, ls.probes, ls.probesValid, opt.bakeRays,
+                    ls.triangles, static_cast<f64>(ls.bytes) / 1e6, ls.probeMs);
     }
     if (rep.mesh.skeletons || rep.mesh.animations) {
         TE_LOG_INFO("cooker", "skin: %u skeleton (toi da %u joint), %u renderable skinned; %u clip, %u track, %u frame "
