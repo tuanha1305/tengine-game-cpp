@@ -46,6 +46,11 @@ struct SceneRendererConfig {
     f32 loadNearDistance = 40.0f;
     // Skinning: so skin instance toi da ve moi frame (palette kSkeletonMaxJoints x 48 B moi instance trong UBO).
     u32 maxSkinnedInstancesPerFrame = 256;
+    // Anim LOD (NPC dong): skin xa camera hon animLodDistance chi lay mau moi animLodInterval frame (dt gop lai, pose
+    // giu nguyen giua 2 lan); xa hon animFreezeDistance (0 = tat) khong lay mau (dung yen o pose cuoi / bind).
+    f32 animLodDistance = 40.0f;
+    u32 animLodInterval = 3;
+    f32 animFreezeDistance = 150.0f;
 };
 
 struct SceneCamera {
@@ -98,6 +103,7 @@ struct SceneRenderStats {
     // Skinning: skin instance dang song, skin dang phat clip, draw skinned frame nay, skeleton/clip trong cache,
     // thoi gian pose + palette CPU.
     u32 skins = 0, skinsAnimated = 0, skinnedDraws = 0, skeletons = 0, animations = 0;
+    u32 skinsLod = 0, skinsFrozen = 0; // anim LOD: bo qua frame nay (xa) / dung han (rat xa)
     f64 animMs = 0;
 };
 
@@ -122,6 +128,9 @@ public:
     // scene doc ngay (bounds san sang), mesh/material/texture giai nen tren worker cua ResourceSystem::jobs() (khong
     // co thi ngay tren thread goi) va len GPU dan trong update()/render(). Tra handle khong hop le neu scene hong.
     TE_API SceneHandle addScene(resource::AssetId sceneId);
+    // Them scene dat theo transform goc (prefab/NPC: root = translate * rotY * scale): moi node (va skin) nhan root
+    // truoc, bounds/cell doi theo. addScene(id) = root identity.
+    TE_API SceneHandle addScene(resource::AssetId sceneId, const float3x4& root);
     // Go 1 scene: renderable bien mat ngay, tai nguyen no giu giam ref; ve 0 -> LRU (xoa khi vuot ngan sach/trim()).
     TE_API void removeScene(SceneHandle h);
     // Tuong thich 1 scene: requestScene = go het + addScene; loadScene = requestScene + waitScene (dong bo);
@@ -302,6 +311,7 @@ private:
         u32 missing = 0; // renderable bo (thieu mesh / node sai)
         u32 renderables = 0;
         AABB bounds;
+        float3x4 root; // transform goc (addScene(id, root)); identity = khong gian glTF
         Stopwatch sw;
         Vector<float3x4> nodeWorld;
         Vector<PendingRenderable> records;
@@ -334,6 +344,7 @@ private:
         f32 speed = 1.0f, blendSec = 0.25f;
         bool loop = true;
         f32 radius = 0.0f;      // max skinRadius cua mesh dung skin nay
+        f32 pendingDt = 0.0f;   // dt don lai khi bi anim LOD bo qua frame
         AABB bounds;            // hop joint + radius (frame nay)
         u32 paletteOffset = ~0u; // byte offset trong skinBuffer frame nay (~0u = chua ghi)
     };
@@ -415,6 +426,7 @@ private:
     rhi::BindGroupLayoutHandle m_frameLayout, m_materialLayout, m_skinLayout, m_emptyLayout;
     u32 m_skinStride = 0; // byte palette 1 skin instance trong UBO (align uniformBufferAlignment)
     f32 m_time = 0.0f, m_dt = 0.0f;
+    u32 m_skinFrame = 0; // dem frame cho anim LOD
     bool m_hasTime = false;
     rhi::SamplerHandle m_sampler;
     rhi::TextureHandle m_whiteTexture;

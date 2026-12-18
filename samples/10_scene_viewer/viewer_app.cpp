@@ -143,8 +143,19 @@ bool ViewerApp::initScene(const char* sceneName) {
         }
     }
     const AABB& b = m_renderer.sceneBounds();
-    m_target = b.center();
+    m_target = m_hasTargetOverride ? m_targetOverride : b.center();
     const f32 radius = length(b.extents());
+    // NPC theo bang spawn cua zone (cook voi --spawns): them sau khi lay bounds de camera van khung theo zone
+    if (m_npc) {
+        char spath[256];
+        std::snprintf(spath, sizeof(spath), "spawns/%s", sceneName);
+        if (m_res.hasAsset(resource::makeAssetId(spath))) {
+            m_npcs.spawn(m_res, m_renderer, sceneName, m_animSpeed);
+            if (m_syncLoad) {
+                m_renderer.waitScene();
+            }
+        }
+    }
     // zone: trong canh (gan tuong thanh), khong nhin tu ngoai; nhan vat (pak co clip): nhin tu ngoai
     m_distance = radius * (m_distScale > 0.0f ? m_distScale : (m_clips.empty() ? 0.55f : 2.2f));
     m_near = max(0.1f, radius * 0.002f);
@@ -175,6 +186,7 @@ void ViewerApp::shutdown() {
         return;
     }
     m_dev->waitIdle();
+    m_npcs.despawn(m_renderer);
     m_renderer.shutdown();
     if (m_depth.isValid()) {
         m_dev->destroyTexture(m_depth);
@@ -321,7 +333,7 @@ void ViewerApp::logStats() const {
                 "visible %u/%u | draw %u | instance %u | tri %llu | lod %u/%u/%u/%u | cull %.2f ms record %.2f ms | "
                 "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f, xoa %u) | pipelines %u | dev buf %.1f tex %.1f MB | "
                 "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u, %u o nhom, %u bi che, PVS loai %u | "
-                "skin %u (%u anim, %.2f ms) draw skin %u | RSS %.0f MB",
+                "skin %u (%u anim, %u lod, %u dung, %.2f ms) draw skin %u | npc %u/%u | RSS %.0f MB",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
@@ -329,8 +341,8 @@ void ViewerApp::logStats() const {
                 s.pipelines, static_cast<double>(d.bufferBytes) / 1e6, static_cast<double>(d.textureBytes) / 1e6,
                 s.scenes, s.loadDone, s.loadTotal, m_renderer.isSceneReady() ? "" : " (dang nap)", s.cellsVisible,
                 s.cells, s.cellsDetail, s.cellsLoading, s.hlodVisible, s.cellGroups, s.cellsCovered, s.cellsPvsCulled,
-                s.skins, s.skinsAnimated, s.animMs, s.skinnedDraws,
-                static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
+                s.skins, s.skinsAnimated, s.skinsLod, s.skinsFrozen, s.animMs, s.skinnedDraws, m_npcs.stats().spawned,
+                m_npcs.stats().entries, static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
 }
 
 bool ViewerApp::saveScreenshotPpm(const char* path) {

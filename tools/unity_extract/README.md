@@ -61,6 +61,30 @@ Sau đó cooker (`tools/cooker/README.md`, mục skeleton): node tổ tiên có 
 `Bip01` áp đúng; `skinRadius` đo trong không gian joint (inverse bind × đỉnh) và bounds renderable skinned lấy từ joint
 ở bind pose, không phụ thuộc tư thế của node trong GLB.
 
+## export_spawns.py — vị trí NPC theo map → bảng spawn
+
+```
+python -X utf8 tools/unity_extract/export_spawns.py --lacduong D:/tengine-unity/TEngine/lacduong-threejs \
+    --resource3d D:/tengine-unity/TEngine/resource3d --map 008_SZ --out D:/tengine-unity/TEngine/resource3d-anim --inject
+te_cooker --input <resource3d>/map/levels/008_SZ.glb --input <resource3d-anim>/npc/008_SZ \
+    --spawns <resource3d-anim>/spawns/008_SZ.txt --output cooked --name zones --platform android --source-class reference \
+    --overrides tools/cooker/overrides/008_SZ.txt
+sample_10_scene_viewer --manifest cooked/zones.manifest --scene 008_SZ --target -66,50,52 --dist-scale 0.025
+```
+
+- Đọc `assets/maps/npc/<map>.json` (mục `type: quest` = `ClientSceneNpc`: prefab, `x/z` toạ độ bản đồ, `yaw` độ, tên tiếng
+  Việt, uid; `navigation` = điểm AutoSearch, bỏ) + `models/<prefab>.json` (GLB từng part, `scale`, `static`, clip mặc định).
+  Quy ước giống `map-npc.js`: vị trí glTF `(-x, nền, z)`, `rotation.y = -yaw°`, scale uniform. Trùng (prefab, x, z) (NPC
+  theo điều kiện nhiệm vụ) → 1 thể hiện. Cao độ **không có** trong bảng game (three.js raycast lúc chạy) → cooker đo nền.
+- `--inject`: 1 lần `decode_clips.py` cho mọi prefab của map (vai `idle/walk/run/alert`), rồi `inject_clips.py` từng GLB
+  (part đầu = thân) → `<out>/npc/<map>/<scene>.glb`, tên scene = `<stem GLB>_<prefab>` (vd `npc_duanyu1year_10000016`).
+  Không giải mã được clip / mô hình tĩnh → sao chép GLB, dòng spawn ghi `clip=none`.
+- Ghi `<out>/spawns/<map>.txt` (`zone`, mỗi dòng `npc scene= x= z= yaw= scale= clip= prefab= uid= name=`), cooker
+  `--spawns` (xem `tools/cooker/README.md`) → asset `spawns/<zone>`, runtime `world::NpcSpawner`.
+- `008_SZ`: 157 mục quest → 121 spawn (bỏ 14 trùng chỗ, 22 không có model/GLB thân), 88 prefab → 68 GLB có clip, 11 sao
+  chép (prefab tĩnh hoặc không có clip trong CharModelEx), 9 bỏ vì `resource3d` không có GLB thân (NPC kiểu người chơi
+  `close_*/face_*/hair_*`, `ride_tianma`). Cook: 121/121 trúng nền (27 trên sàn/bậc), 72 skeleton, 169 clip, 8 MB clip.
+
 ## Đã kiểm chứng (2026-12-18)
 
 | Model | Prefab | Joint (skin + tổ tiên) | Clip | Kết quả |
@@ -75,4 +99,6 @@ Fixture test không phụ thuộc tham chiếu: `tests/assets/clips/rigged_simpl
 ## Chưa làm
 
 Clip `Take 001` dạng lạ (assert trong `clips.py`), kênh Euler, `events` (bước chân/âm) và `floats`; retarget giữa rig
-khác tên xương; bảng clip của quái/boss (MonsterAttrExTable); nén clip (ozz) — xem roadmap Phase 2.
+khác tên xương; bảng clip của quái/boss (MonsterAttrExTable); nén clip (ozz); NPC nhiều part (thân + vũ khí/tóc/mặt),
+NPC kiểu người chơi (thân không có trong `resource3d`), điểm navigation, điều kiện nhiệm vụ/`conditions`, texture
+`prefab_variant` — xem roadmap Phase 2.

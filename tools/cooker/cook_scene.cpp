@@ -72,6 +72,16 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         const DecodedImage* d = imageOf(m.baseColorImage);
         matClass.push_back(classifyMaterial(m, d ? d->hasAlpha : false, d ? d->alphaCoverage : 1.0f));
     }
+    // --- 2b. bang spawn cua zone nay: do nen tren tam giac goc (truoc atlas/merge) ---
+    if (m_spawns) {
+        for (const SpawnSource& sp : *m_spawns) {
+            if (sp.zone != scene.name) continue;
+            if (!cookSpawnTable(sp, &scene, &matClass, pak, m_spawnStats)) {
+                return false;
+            }
+            m_spawnZonesDone.push_back(sp.zone);
+        }
+    }
     // --- 3. atlas: gop material cung shader class, remap UV (them anh/material moi vao scene) ---
     if (m_opt.atlas) {
         AtlasOptions ao;

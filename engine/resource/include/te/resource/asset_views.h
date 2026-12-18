@@ -270,4 +270,42 @@ struct AnimationView {
     }
 };
 
+
+struct SpawnTableView {
+    const SpawnHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static SpawnTableView parse(Span<const u8> b) noexcept {
+        SpawnTableView v;
+        if (!detail::checkHeader(b, AssetType::SpawnTable, sizeof(SpawnHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const SpawnHeader*>(b.data());
+        if (static_cast<u64>(h->entriesOffset) + static_cast<u64>(h->count) * sizeof(SpawnEntry) > b.size() ||
+            (h->entriesOffset & 7u) || static_cast<u64>(h->stringsOffset) + h->stringsSize > b.size() ||
+            h->stringsSize == 0 || b[h->stringsOffset + h->stringsSize - 1] != 0 || h->zoneNameOffset >= h->stringsSize) {
+            return v;
+        }
+        const auto* e = reinterpret_cast<const SpawnEntry*>(b.data() + h->entriesOffset);
+        for (u32 i = 0; i < h->count; ++i) {
+            if (e[i].nameOffset >= h->stringsSize) {
+                return v;
+            }
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    Span<const SpawnEntry> entries() const noexcept {
+        return Span<const SpawnEntry>(reinterpret_cast<const SpawnEntry*>(blob.data() + header->entriesOffset),
+                                      header->count);
+    }
+    const char* name(const SpawnEntry& e) const noexcept {
+        return reinterpret_cast<const char*>(blob.data() + header->stringsOffset + e.nameOffset);
+    }
+    const char* zoneName() const noexcept {
+        return reinterpret_cast<const char*>(blob.data() + header->stringsOffset + header->zoneNameOffset);
+    }
+};
+
 } // namespace te::resource

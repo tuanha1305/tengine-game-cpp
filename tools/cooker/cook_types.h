@@ -37,6 +37,7 @@ struct Options {
     bool singlePak = false;      // gop het vao 1 pak (manifest van ghi)
     f32 animFps = 30.0f;         // tan so lay mau clip animation (mau/giay)
     std::string overrides;  // file override theo ten node
+    std::vector<std::string> spawns; // file bang spawn NPC (--spawns, lap lai duoc; export_spawns.py)
     std::string textureDir; // thu muc texture cho override (rong = <glb>/../textures/<stem>)
 };
 

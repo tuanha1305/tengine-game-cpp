@@ -24,6 +24,8 @@ using namespace te::rhi;
 using namespace te::resource;
 
 namespace {
+constexpr te::float3x4 kIdentity3x4 = te::float3x4::identity();
+
 
 struct FrameUbo {
     float4x4 viewProj;
@@ -1094,7 +1096,7 @@ bool SceneRenderer::parseScene(Scene& sc) {
     sc.nodeWorld.resize(nodes.size());
     for (usize i = 0; i < nodes.size(); ++i) {
         const SceneNode& n = nodes[i];
-        sc.nodeWorld[i] = (n.parent == kSceneNoParent || n.parent >= i) ? n.local : sc.nodeWorld[n.parent] * n.local;
+        sc.nodeWorld[i] = (n.parent == kSceneNoParent || n.parent >= i) ? sc.root * n.local : sc.nodeWorld[n.parent] * n.local;
     }
     const Span<const SceneRenderable> rends = sv.renderables();
     sc.records.resize(rends.size());
@@ -1106,14 +1108,15 @@ bool SceneRenderer::parseScene(Scene& sc) {
         p.mesh = r.mesh;
         p.material = r.material;
         p.skeleton = (r.flags & SceneRenderableFlag_Skinned) ? r.skeleton : kInvalidAssetId;
-        p.bounds = r.worldBounds;
+        p.bounds = r.worldBounds.isValid() ? transform(sc.root, r.worldBounds) : r.worldBounds;
         p.hlod = (r.flags & SceneRenderableFlag_Hlod) != 0;
     }
     // cell: record thuoc cell nao; scene-level pending = global + HLOD + cell luon chi tiet
     const Span<const SceneCell> cells = sv.cells();
     sc.cells.reserve(cells.size());
     sc.cellSize = sv.header->cellSize;
-    if (sv.hasPvs() && m_cfg.pvs) {
+    const bool rootIdentity = std::memcmp(&sc.root, &kIdentity3x4, sizeof(float3x4)) == 0;
+    if (sv.hasPvs() && m_cfg.pvs && rootIdentity) { // PVS tinh trong luoi goc scene: scene dat theo root bo qua PVS
         sc.pvsStride = sv.header->pvsStride;
         sc.pvs.resize(static_cast<usize>(cells.size()) * sc.pvsStride);
         if (!sc.pvs.empty()) {
@@ -1123,7 +1126,7 @@ bool SceneRenderer::parseScene(Scene& sc) {
     for (usize ci = 0; ci < cells.size(); ++ci) {
         const SceneCell& scell = cells[ci];
         Cell cell;
-        cell.bounds = scell.bounds;
+        cell.bounds = scell.bounds.isValid() ? transform(sc.root, scell.bounds) : scell.bounds;
         cell.first = scell.firstRenderable;
         cell.count = scell.renderableCount;
         cell.hlodFirst = scell.firstHlod;
@@ -1181,6 +1184,7 @@ bool SceneRenderer::parseScene(Scene& sc) {
     if (!sc.bounds.isValid()) {
         sc.bounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
     }
+    sc.bounds = transform(sc.root, sc.bounds);
     return true;
 }
 
@@ -1906,6 +1910,10 @@ void SceneRenderer::cancelLoadsIfIdle() {
 }
 
 SceneHandle SceneRenderer::addScene(AssetId sceneId) {
+    return addScene(sceneId, float3x4::identity());
+}
+
+SceneHandle SceneRenderer::addScene(AssetId sceneId, const float3x4& root) {
     TE_ASSERT(m_initialized);
     u32 slot = ~0u;
     for (usize i = 0; i < m_scenes.size(); ++i) {
@@ -1926,6 +1934,7 @@ SceneHandle SceneRenderer::addScene(AssetId sceneId) {
     sc = Scene();
     sc.gen = gen;
     sc.id = sceneId;
+    sc.root = root;
     sc.sw.reset();
     m_nearReady = false;
     m_stats.loadNearReady = false;
@@ -2223,7 +2232,7 @@ u32 SceneRenderer::findOrCreateSkin(u32 slot, u32 node, u32 skeletonIdx) {
     s.scene = slot;
     s.node = node;
     s.skeleton = skeletonIdx;
-    s.world = float3x4::identity();
+    s.world = m_scenes[slot].root;
     s.animSerial = m_scenes[slot].animSerial - 1u; // khac -> updateSkins nhan clip cua scene ngay
     ++m_stats.skins;
     return idx;
@@ -2258,12 +2267,14 @@ void SceneRenderer::playAnimation(SceneHandle h, AssetId clip, bool loop, f32 sp
 
 void SceneRenderer::updateSkins() {
     if (m_skins.empty()) {
-        m_stats.skinsAnimated = 0;
+        m_stats.skinsAnimated = m_stats.skinsLod = m_stats.skinsFrozen = 0;
         m_stats.animMs = 0;
         return;
     }
     Stopwatch sw;
-    u32 animated = 0;
+    u32 animated = 0, lodSkipped = 0, frozen = 0;
+    ++m_skinFrame;
+    const u32 lodInterval = m_cfg.animLodInterval > 1 ? m_cfg.animLodInterval : 1u;
     for (usize i = 0; i < m_skins.size(); ++i) {
         SkinInstance& s = m_skins[i];
         s.paletteOffset = ~0u;
@@ -2274,6 +2285,20 @@ void SceneRenderer::updateSkins() {
         if (!skel.valid()) continue;
         const u32 n = skel.jointCount();
         const bool fresh = s.pose.size() != n;
+        // anim LOD: da co pose + khong doi clip -> xa thi thua frame, rat xa thi dung
+        if (!fresh && m_hasCam && s.animSerial == sc.animSerial && s.blendT >= 1.0f) {
+            const float3 q = s.bounds.isValid() ? min(max(m_camPos, s.bounds.min), s.bounds.max) : s.world.translation();
+            const f32 d = distance(q, m_camPos);
+            if (m_cfg.animFreezeDistance > 0.0f && d > m_cfg.animFreezeDistance) {
+                ++frozen;
+                continue;
+            }
+            if (d > m_cfg.animLodDistance && lodInterval > 1 && (m_skinFrame + static_cast<u32>(i)) % lodInterval != 0) {
+                s.pendingDt += m_dt;
+                ++lodSkipped;
+                continue;
+            }
+        }
         if (fresh) {
             s.pose.resize(n);
             s.prevPose.resize(n);
@@ -2306,7 +2331,8 @@ void SceneRenderer::updateSkins() {
                 }
             }
         }
-        s.time += m_dt * s.speed;
+        s.time += (m_dt + s.pendingDt) * s.speed;
+        s.pendingDt = 0.0f;
         animation::bindPose(skel, s.pose.span());
         if (s.clipIndex != ~0u && m_animations[s.clipIndex].alive) {
             const AnimationView clip = AnimationView::parse(m_animations[s.clipIndex].blob.span());
@@ -2337,6 +2363,8 @@ void SceneRenderer::updateSkins() {
         }
     }
     m_stats.skinsAnimated = animated;
+    m_stats.skinsLod = lodSkipped;
+    m_stats.skinsFrozen = frozen;
     m_stats.animMs = sw.elapsedMs();
 }
 

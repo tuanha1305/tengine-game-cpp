@@ -761,6 +761,68 @@ TEST_CASE("renderer: hot-reload - mesh doi nap lai scene giu handle, texture doi
 }
 #endif
 
+TEST_CASE("renderer: addScene(id, root) - node, bounds va skin doi theo root; anim LOD theo khoang cach (null device)") {
+    Fixture f;
+    ResourceSystem res;
+    ResourceConfig rc;
+    REQUIRE(res.init(rc));
+    REQUIRE(res.mountPakFromMemory(f.pakBytes.span()) == 0);
+    renderer::SceneRenderer r;
+    renderer::SceneRendererConfig cfg;
+    cfg.framesInFlight = 2;
+    cfg.animLodDistance = 20.0f;
+    cfg.animLodInterval = 2;
+    cfg.animFreezeDistance = 60.0f;
+    REQUIRE(r.init(f.dev, &res, cfg));
+    // scene tinh dat tai x = 100: bounds doi theo, camera nhin goc khong thay, nhin x = 100 thay
+    const float3x4 rootS = float3x4::trs(float3(100, 0, 0), quat::identity(), float3(1, 1, 1));
+    const renderer::SceneHandle hs = r.addScene(makeAssetId("scenes/s"), rootS);
+    REQUIRE(hs.isValid());
+    r.waitScene();
+    CHECK(r.sceneBounds(hs).min.x == doctest::Approx(90.0f));
+    CHECK(r.sceneBounds(hs).max.x == doctest::Approx(110.0f));
+    f.renderFrameAt(r, float3(0, 2, 12), float3(0, 0, 0), 0.0f);
+    const renderer::SceneRenderStats& s = r.stats();
+    CHECK(s.renderables == 3);
+    CHECK(s.visible == 0);
+    f.renderFrameAt(r, float3(100, 2, 12), float3(100, 0, 0), 0.0f);
+    CHECK(s.visible == 3);
+    r.removeScene(hs);
+    // scene skinned dat tai x = -50, xoay 90 do: skin world = root -> bounds joint quanh x = -50
+    const float3x4 rootK = float3x4::trs(float3(-50, 0, 0), quat::fromAxisAngle(float3::unitY(), radians(90.0f)),
+                                         float3(1, 1, 1));
+    const renderer::SceneHandle hk = r.addScene(makeAssetId("scenes/skin"), rootK);
+    REQUIRE(hk.isValid());
+    r.waitScene();
+    r.playAnimation(hk, makeAssetId("animations/spin"), true, 1.0f, 0.0f);
+    f32 t = 0.0f;
+    for (u32 i = 0; i < 20 && s.animations == 0; ++i) {
+        t += 0.05f;
+        f.renderFrameAt(r, float3(-50, 1, 8), float3(-50, 1, 0), t);
+    }
+    CHECK(s.skins == 1);
+    CHECK(s.skinsAnimated == 1);
+    CHECK(s.visible == 1);
+    f.renderFrameAt(r, float3(0, 1, 8), float3(0, 1, 0), t += 0.05f); // nhin goc: skin o x = -50 ngoai frustum
+    CHECK(s.visible == 0);
+    // anim LOD: camera cach 30 m (> 20) -> cu 2 frame lay mau 1 lan; cach 100 m (> 60) -> dung han
+    u32 sampled = 0, lod = 0;
+    for (u32 i = 0; i < 4; ++i) {
+        f.renderFrameAt(r, float3(-50, 1, 30), float3(-50, 1, 0), t += 0.05f);
+        sampled += s.skinsAnimated;
+        lod += s.skinsLod;
+    }
+    CHECK(sampled == 2);
+    CHECK(lod == 2);
+    f.renderFrameAt(r, float3(-50, 1, 100), float3(-50, 1, 0), t += 0.05f);
+    CHECK(s.skinsAnimated == 0);
+    CHECK(s.skinsFrozen == 1);
+    CHECK(s.skinnedDraws == 1); // van ve voi pose cu
+    r.removeScene(hk);
+    r.shutdown();
+    res.shutdown();
+}
+
 TEST_CASE("renderer: skinning - skeleton + clip async, skin instance theo (scene, node), go scene tha het (null device)") {
     Fixture f;
     ResourceSystem res;

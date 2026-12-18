@@ -39,6 +39,19 @@ if(TARGET te_cooker)
             --name fox --source-class production --platform desktop --texture-format rgba8)
 endif()
 
+# Bang spawn: --spawns dat 3 Fox vao zone ground.glb (fixture tong hop: dat y=0 splat, san y=1, mai y=5): A tren san,
+# B tren dat (mai cao > 2,5 m bi bo), C ngoai hop -> giu y file (y= cho san, khong tinh 'khong do'). Fox la scene prefab
+# -> khong thanh zone (manifest 1 zone, 1 pak; kiem tra o test_resource_pak).
+if(TARGET te_cooker)
+  add_test(NAME te_cooker_ground_spawns
+    COMMAND te_cooker --input ${CMAKE_SOURCE_DIR}/tests/assets/gltf/ground.glb --input ${CMAKE_SOURCE_DIR}/tests/assets/gltf/Fox.glb
+            --spawns ${CMAKE_SOURCE_DIR}/tests/assets/spawns/ground.txt
+            --output ${CMAKE_BINARY_DIR}/cooked_test/ground_spawns --name ground --source-class production --platform desktop
+            --texture-format rgba8 --no-hlod --no-pvs)
+  set_tests_properties(te_cooker_ground_spawns PROPERTIES
+                       PASS_REGULAR_EXPRESSION "spawn 'spawns/ground': 3 NPC .* do nen 2 \\(1 tren san\\), 0 khong do, 6 tam giac")
+endif()
+
 # unity_extract: ghep clip JSON (dinh dang lacduong-threejs) vao GLB co skin, roi cooker phai giu node to tien co animation
 # (Z_UP/Armature cua RiggedSimple) lam joint. Can Python 3 (chi thu vien chuan).
 find_package(Python3 COMPONENTS Interpreter QUIET)

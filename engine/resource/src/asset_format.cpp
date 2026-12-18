@@ -12,6 +12,7 @@ const char* assetTypeName(AssetType t) {
     case AssetType::Scene: return "scene";
     case AssetType::Skeleton: return "skeleton";
     case AssetType::Animation: return "animation";
+    case AssetType::SpawnTable: return "spawn_table";
     default: return "unknown";
     }
 }

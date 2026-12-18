@@ -36,6 +36,7 @@ void usage() {
               "                 [--hlod-levels N] [--no-pvs] [--pvs-rays N]  (HLOD nhieu muc: o nhom 128/256 m; PVS theo cell)\n"
               "                 [--single-pak]  (gop het vao 1 pak thay vi 1 pak/zone + pak chung)\n"
               "                 [--anim-fps N]  (tan so lay mau clip animation, mac dinh 30)\n"
+              "                 [--spawns <file>]  (bang spawn NPC theo zone, lap lai duoc; tools/unity_extract/export_spawns.py)\n"
               "--input lap lai duoc. Moi file .glb/.gltf -> 1 scene (zone) -> <output>/<zone>.pak; asset >= 2 zone dung\n"
               "-> <output>/<name>_shared.pak; kem <output>/<name>.manifest (mac dinh name = ten file/thu muc dau).");
 }
@@ -127,6 +128,9 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName, std::vector<
             o.animFps = static_cast<f32>(std::atof(v.c_str()));
         } else if (!std::strcmp(a, "--overrides")) {
             if (!next(o.overrides)) return false;
+        } else if (!std::strcmp(a, "--spawns")) {
+            if (!next(v)) return false;
+            o.spawns.push_back(v);
         } else if (!std::strcmp(a, "--texture-dir")) {
             if (!next(o.textureDir)) return false;
         } else if (!std::strcmp(a, "--help") || !std::strcmp(a, "-h")) {
@@ -231,6 +235,16 @@ int main(int argc, char** argv) {
     pak.setSourceClass(opt.sourceClass);
     pak.setCompression(resource::PakCompression::Zstd, opt.zstdLevel);
     SceneCooker cooker(opt, texEncoder);
+    std::vector<SpawnSource> spawns;
+    for (const std::string& sp : opt.spawns) {
+        SpawnSource src;
+        if (!loadSpawns(sp.c_str(), src)) {
+            return 1;
+        }
+        TE_LOG_INFO("cooker", "spawn '%s': zone %s, %zu NPC", sp.c_str(), src.zone.c_str(), src.items.size());
+        spawns.push_back(std::move(src));
+    }
+    cooker.setSpawns(&spawns);
     CookReport rep;
     for (const fs::path& f : files) {
         const std::string fstr = f.string();
@@ -256,6 +270,14 @@ int main(int argc, char** argv) {
             applyOverrides(ov, texDir, scene);
         }
         if (!cooker.cook(scene, pak, rep)) {
+            return 1;
+        }
+    }
+    // bang spawn ma zone khong nam trong lan cook nay: ghi khong do nen (y tu file / 0)
+    for (const SpawnSource& sp : spawns) {
+        if (cooker.spawnCooked(sp.zone)) continue;
+        TE_LOG_WARN("cooker", "spawn '%s': zone '%s' khong co trong --input -> khong do nen", sp.file.c_str(), sp.zone.c_str());
+        if (!cookSpawnTable(sp, nullptr, nullptr, pak, cooker.spawnStats())) {
             return 1;
         }
     }
@@ -299,6 +321,11 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(rep.mesh.hlodTrianglesOut), rep.mesh.hlodLevels, rep.mesh.groupCells,
                 rep.mesh.groupMeshes, static_cast<unsigned long long>(rep.mesh.groupTrianglesOut), rep.mesh.pvsVisiblePairs,
                 rep.mesh.pvsPairs, rep.mesh.pvsMs);
+    if (cooker.spawnStats().tables) {
+        const SpawnCookStats& ss = cooker.spawnStats();
+        TE_LOG_INFO("cooker", "spawn: %u bang, %u NPC; do nen %u (%u tren san), %u khong do", ss.tables, ss.entries,
+                    ss.grounded, ss.onFloor, ss.noGround);
+    }
     if (rep.mesh.skeletons || rep.mesh.animations) {
         TE_LOG_INFO("cooker", "skin: %u skeleton (toi da %u joint), %u renderable skinned; %u clip, %u track, %u frame "
                     "(%.0f fps), %.1f KB",

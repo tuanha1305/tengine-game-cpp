@@ -110,3 +110,56 @@ TEST_CASE("animation: wrapTime, blendPose, track khong khop joint") {
     sampleClip(clip, map.span(), 1.0f, Span<JointPose>(pose, 2));
     CHECK(pose[0].rotation == quat::identity());
 }
+
+TEST_CASE("resource: SpawnTableView parse + tu choi blob sai") {
+    SpawnHeader h;
+    h.header.type = static_cast<u16>(AssetType::SpawnTable);
+    h.count = 2;
+    h.entriesOffset = alignUp(static_cast<u32>(sizeof(SpawnHeader)), 16u);
+    h.stringsOffset = h.entriesOffset + 2 * static_cast<u32>(sizeof(SpawnEntry));
+    const char strings[] = "\0" "008_SZ\0" "Lu Khang\0";
+    h.stringsSize = sizeof(strings);
+    h.zoneNameOffset = 1;
+    h.header.size = alignUp(h.stringsOffset + h.stringsSize, 16u);
+    Vector<u8> b;
+    b.resize(h.header.size);
+    std::memset(b.data(), 0, b.size());
+    std::memcpy(b.data(), &h, sizeof(h));
+    SpawnEntry e[2];
+    e[0].position = float3(-210, 3.5f, 84);
+    e[0].yaw = radians(75.0f);
+    e[0].scene = makeAssetId("scenes/npc_a");
+    e[0].clip = makeAssetId("animations/npc_a/idle");
+    e[0].nameOffset = 8;
+    e[0].uid = 10000730;
+    e[0].flags = SpawnFlag_Grounded;
+    e[1].scene = makeAssetId("scenes/npc_b");
+    e[1].flags = SpawnFlag_Static;
+    std::memcpy(b.data() + h.entriesOffset, e, sizeof(e));
+    std::memcpy(b.data() + h.stringsOffset, strings, sizeof(strings));
+    const SpawnTableView v = SpawnTableView::parse(b.span());
+    REQUIRE(v.valid());
+    CHECK(v.entries().size() == 2);
+    CHECK(std::strcmp(v.zoneName(), "008_SZ") == 0);
+    CHECK(std::strcmp(v.name(v.entries()[0]), "Lu Khang") == 0);
+    CHECK(v.name(v.entries()[1])[0] == '\0');
+    CHECK(v.entries()[0].uid == 10000730u);
+    CHECK((v.entries()[1].flags & SpawnFlag_Static) != 0u);
+    auto copyOf = [&]() {
+        Vector<u8> c;
+        c.resize(b.size());
+        std::memcpy(c.data(), b.data(), b.size());
+        return c;
+    };
+    {
+        Vector<u8> bad = copyOf();
+        reinterpret_cast<SpawnEntry*>(bad.data() + h.entriesOffset)[1].nameOffset = h.stringsSize; // ngoai string table
+        CHECK_FALSE(SpawnTableView::parse(bad.span()).valid());
+    }
+    {
+        Vector<u8> bad = copyOf();
+        reinterpret_cast<SpawnHeader*>(bad.data())->count = 1000; // tran blob
+        CHECK_FALSE(SpawnTableView::parse(bad.span()).valid());
+    }
+    CHECK(std::strcmp(assetTypeName(AssetType::SpawnTable), "spawn_table") == 0);
+}

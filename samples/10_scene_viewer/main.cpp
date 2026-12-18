@@ -6,6 +6,8 @@
 //      [--hot-reload] (theo doi file pak/manifest; cook lai trong luc chay -> asset doi tu nap lai)
 //      [--anim <clip>|none] [--anim-speed S] (scene skinned: phat clip "animations/<scene>/<clip>"; mac dinh clip dau; F2 doi clip)
 //      [--dist-scale S] (khoang cach orbit ban dau = ban kinh canh x S; mac dinh zone 0.55, nhan vat 2.2)
+//      [--no-npc] (khong them NPC tu bang spawn "spawns/<scene>" du pak co)
+//      [--target x,y,z] (tam orbit / cho dung ban dau thay vi tam canh; soi NPC: --target -66,3,52 --dist-scale 0.02)
 // Phim: chuot trai keo = xoay, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo.
 #include "sample_util.h"
 #include "viewer_app.h"
@@ -33,6 +35,9 @@ int main(int argc, char** argv) {
     resource::PakOpenMode pakMode = resource::PakOpenMode::Auto;
     bool loadPriority = true;
     bool hotReload = false;
+    bool npc = true;
+    bool hasTarget = false;
+    float3 target;
     const char* animName = nullptr;
     f32 animSpeed = 1.0f;
     f32 distScale = 0.0f;
@@ -58,6 +63,10 @@ int main(int argc, char** argv) {
             loadPriority = false;
         } else if (std::strcmp(argv[i], "--hot-reload") == 0) {
             hotReload = true;
+        } else if (std::strcmp(argv[i], "--no-npc") == 0) {
+            npc = false;
+        } else if (std::strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
+            hasTarget = std::sscanf(argv[++i], "%f,%f,%f", &target.x, &target.y, &target.z) == 3;
         } else if (std::strcmp(argv[i], "--near-dist") == 0 && i + 1 < argc) {
             nearDist = static_cast<f32>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--anim") == 0 && i + 1 < argc) {
@@ -106,6 +115,8 @@ int main(int argc, char** argv) {
     app.setHotReload(hotReload);
     app.setAnimation(animName, animSpeed);
     app.setDistanceScale(distScale);
+    app.setNpc(npc);
+    if (hasTarget) app.setTarget(target);
     const bool ok = manifestPath ? app.initWithManifest(dev, manifestPath, sceneName)
                                  : app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName);
     if (!ok) {

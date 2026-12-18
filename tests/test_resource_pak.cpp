@@ -421,6 +421,58 @@ TEST_CASE("resource: bo pak theo zone + manifest (PakSetWriter -> mount/unmount 
         CHECK(mv.header->sceneCount == 1);
         CHECK(mv.sceneDeps(mv.scenes()[0]).size() == 1);
     }
+    SUBCASE("bang spawn: scene NPC khong thanh zone, vao pak cua zone dat no") {
+        // zone za co bang spawn dat NPC "scenes/npc" (mesh b, mat); npc + clip + mesh b -> za.pak; za/zb cung dung
+        // mesh a + mat (tex) -> chung.
+        auto makeSpawn = [](const char* zone, AssetId scene, AssetId clip) {
+            SpawnHeader h;
+            h.header.type = static_cast<u16>(AssetType::SpawnTable);
+            h.count = 1;
+            h.entriesOffset = alignUp(static_cast<u32>(sizeof(SpawnHeader)), 16u);
+            h.stringsOffset = h.entriesOffset + static_cast<u32>(sizeof(SpawnEntry));
+            h.stringsSize = static_cast<u32>(std::strlen(zone) + 2);
+            h.zoneNameOffset = 1;
+            h.header.size = alignUp(h.stringsOffset + h.stringsSize, 16u);
+            Vector<u8> b;
+            b.resize(h.header.size);
+            std::memset(b.data(), 0, b.size());
+            std::memcpy(b.data(), &h, sizeof(h));
+            SpawnEntry e;
+            e.scene = scene;
+            e.clip = clip;
+            std::memcpy(b.data() + h.entriesOffset, &e, sizeof(e));
+            std::memcpy(b.data() + h.stringsOffset + 1, zone, std::strlen(zone));
+            return b;
+        };
+        PakSetWriter ws;
+        const AssetId npc = makeAssetId("scenes/npc"), clip = makeAssetId("animations/npc/idle");
+        REQUIRE(ws.add("meshes/a", AssetType::Mesh, blobA.span()));
+        REQUIRE(ws.add("meshes/b", AssetType::Mesh, blobB.span()));
+        REQUIRE(ws.add("textures/t", AssetType::Texture, blobT.span()));
+        REQUIRE(ws.add("materials/m", AssetType::Material, makeMat("m", tex).span()));
+        REQUIRE(ws.add("scenes/za", AssetType::Scene, makeScene(mA, mat).span()));
+        REQUIRE(ws.add("scenes/zb", AssetType::Scene, makeScene(mA, mat).span()));
+        REQUIRE(ws.add("scenes/npc", AssetType::Scene, makeScene(mB, mat).span()));
+        REQUIRE(ws.add("animations/npc/idle", AssetType::Animation, Span<const u8>(blobT.data(), 200)));
+        REQUIRE(ws.add("spawns/za", AssetType::SpawnTable, makeSpawn("za", npc, clip).span()));
+        PakSetWriter::Output out;
+        REQUIRE(ws.build("zones", out));
+        CHECK(out.zones == 2); // za, zb (npc khong phai zone)
+        REQUIRE(out.paks.size() == 3);
+        CHECK(std::strcmp(out.paks[0].name, "za.pak") == 0);
+        CHECK(out.paks[0].assets == 5); // scene za, spawn, scene npc, mesh b, clip
+        CHECK(out.paks[1].assets == 1); // scene zb
+        CHECK(out.paks[2].assets == 3); // mesh a, mat, tex (ca 2 zone)
+        const ManifestView mv = ManifestView::parse(out.manifest.span());
+        REQUIRE(mv.valid());
+        CHECK(mv.header->sceneCount == 2);
+        CHECK(mv.findScene(npc) == nullptr);
+        const ManifestAsset* maN = mv.findAsset(npc);
+        REQUIRE(maN);
+        CHECK(maN->pak == 0);
+        CHECK(mv.findAsset(makeAssetId("spawns/za"))->pak == 0);
+        CHECK(mv.findAsset(clip)->pak == 0);
+    }
     SUBCASE("nhieu zone: pak rieng + pak chung, manifest, mount/unmount theo scene") {
         const char* dir = "te_test_zones";
         std::filesystem::create_directories(dir);

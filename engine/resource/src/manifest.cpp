@@ -124,10 +124,31 @@ void appendBytes(Vector<u8>& out, const void* p, usize n) {
 bool PakSetWriter::build(const char* baseName, Output& out) {
     out = Output();
     const u32 n = static_cast<u32>(m_items.size());
-    // 1. zone = asset Scene (theo thu tu them)
+    // 0. scene duoc bang spawn tham chieu = prefab (NPC) cua zone, khong phai zone rieng
+    Vector<AssetId> prefabScenes;
+    for (u32 i = 0; i < n; ++i) {
+        if (m_items[i].type != AssetType::SpawnTable) continue;
+        const SpawnTableView tv = SpawnTableView::parse(m_items[i].blob.span());
+        if (!tv.valid()) {
+            TE_LOG_ERROR("manifest", "bang spawn '%s' hong", m_strings.data() + m_items[i].pathOffset);
+            return false;
+        }
+        for (const SpawnEntry& e : tv.entries()) {
+            bool seen = false;
+            for (usize k = 0; k < prefabScenes.size() && !seen; ++k) seen = prefabScenes[k] == e.scene;
+            if (!seen) prefabScenes.pushBack(e.scene);
+        }
+    }
+    auto isPrefabScene = [&](AssetId id) {
+        for (usize k = 0; k < prefabScenes.size(); ++k) {
+            if (prefabScenes[k] == id) return true;
+        }
+        return false;
+    };
+    // 1. zone = asset Scene (theo thu tu them), tru scene prefab
     Vector<u32> sceneItems;
     for (u32 i = 0; i < n; ++i) {
-        if (m_items[i].type == AssetType::Scene) {
+        if (m_items[i].type == AssetType::Scene && !isPrefabScene(m_items[i].id)) {
             sceneItems.pushBack(i);
         }
     }
@@ -152,9 +173,8 @@ bool PakSetWriter::build(const char* baseName, Output& out) {
             z = kShared;
         }
     };
-    for (u32 zi = 0; zi < zoneCount; ++zi) {
-        const Item& sc = m_items[sceneItems[zi]];
-        zoneOf[sceneItems[zi]] = zi;
+    // scene (zone hoac prefab) keo theo mesh/material/texture/skeleton no dung
+    auto markScene = [&](const Item& sc, u32 zi) {
         const SceneView sv = SceneView::parse(sc.blob.span());
         if (!sv.valid()) {
             TE_LOG_ERROR("manifest", "scene '%s' hong", m_strings.data() + sc.pathOffset);
@@ -163,6 +183,9 @@ bool PakSetWriter::build(const char* baseName, Output& out) {
         for (const SceneRenderable& r : sv.renderables()) {
             mark(r.mesh, zi);
             mark(r.material, zi);
+            if (r.flags & SceneRenderableFlag_Skinned) {
+                mark(r.skeleton, zi);
+            }
             if (const u32* mi = m_index.find(r.material)) {
                 const MaterialView mv = MaterialView::parse(m_items[*mi].blob.span());
                 if (mv.valid()) {
@@ -172,6 +195,43 @@ bool PakSetWriter::build(const char* baseName, Output& out) {
                             mark(mv.header->layerTextures[k], zi);
                         }
                     }
+                }
+            }
+        }
+        return true;
+    };
+    for (u32 zi = 0; zi < zoneCount; ++zi) {
+        zoneOf[sceneItems[zi]] = zi;
+        if (!markScene(m_items[sceneItems[zi]], zi)) {
+            return false;
+        }
+    }
+    // bang spawn "spawns/<zone>" thuoc zone "scenes/<zone>"; scene prefab + clip no phat theo zone do
+    for (u32 i = 0; i < n; ++i) {
+        if (m_items[i].type != AssetType::SpawnTable) continue;
+        const char* path = m_strings.data() + m_items[i].pathOffset;
+        const char* stem = std::strrchr(path, '/');
+        char scenePath[256];
+        std::snprintf(scenePath, sizeof(scenePath), "scenes/%s", stem ? stem + 1 : path);
+        const u32* zoneItem = m_index.find(makeAssetId(scenePath));
+        u32 zi = kNone;
+        for (u32 z = 0; z < zoneCount && zoneItem; ++z) {
+            if (sceneItems[z] == *zoneItem) zi = z;
+        }
+        if (zi == kNone) {
+            TE_LOG_WARN("manifest", "bang spawn '%s' khong co zone '%s' trong bo pak -> pak chung", path, scenePath);
+            zoneOf[i] = kShared;
+            zi = kShared;
+        } else {
+            zoneOf[i] = zi;
+        }
+        const SpawnTableView tv = SpawnTableView::parse(m_items[i].blob.span());
+        for (const SpawnEntry& e : tv.entries()) {
+            mark(e.scene, zi);
+            mark(e.clip, zi);
+            if (const u32* si = m_index.find(e.scene)) {
+                if (!markScene(m_items[*si], zi)) {
+                    return false;
                 }
             }
         }

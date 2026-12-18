@@ -1,4 +1,5 @@
 #pragma once
+#include "cook_spawns.h"
 #include "cook_texture.h"
 #include "cook_types.h"
 
@@ -22,9 +23,19 @@ public:
     SceneCooker(const Options& opt, TextureEncoder& texEncoder) : m_opt(opt), m_texEncoder(texEncoder) {}
     // scene bi sua tai cho (atlas/merge them anh, material, mesh, node).
     bool cook(ImportedScene& scene, resource::PakSetWriter& pak, CookReport& report);
+    // Bang spawn (--spawns): zone trung ten scene -> cook ngay trong cook() (do nen bang tam giac cua zone).
+    void setSpawns(const std::vector<SpawnSource>* spawns) { m_spawns = spawns; }
+    bool spawnCooked(const std::string& zone) const {
+        for (const std::string& z : m_spawnZonesDone) if (z == zone) return true;
+        return false;
+    }
+    SpawnCookStats& spawnStats() { return m_spawnStats; }
 
 private:
     const Options& m_opt;
+    const std::vector<SpawnSource>* m_spawns = nullptr;
+    std::vector<std::string> m_spawnZonesDone;
+    SpawnCookStats m_spawnStats;
     TextureEncoder& m_texEncoder;
     HashMap<u64, resource::AssetId> m_textureByHash; // pixelHash -> asset id
     HashMap<u64, resource::AssetId> m_meshByHash;    // contentHash -> asset id

@@ -4,6 +4,7 @@
 #include <te/renderer/scene_renderer.h>
 #include <te/resource/resource.h>
 #include <te/rhi/rhi.h>
+#include <te/world/npc_spawner.h>
 
 struct ViewerInput {
     te::f32 orbitDx = 0, orbitDy = 0; // radian
@@ -40,6 +41,13 @@ public:
     }
     // Khoang cach orbit ban dau = ban kinh canh x scale (0 = tu chon: zone 0.55, nhan vat 2.2).
     void setDistanceScale(te::f32 scale) { m_distScale = scale; }
+    // NPC: bang spawn "spawns/<scene>" (neu co trong pak) -> them scene NPC tai vi tri that, phat idle. false = bo qua.
+    void setNpc(bool on) { m_npc = on; }
+    // Tam orbit ban dau (mac dinh tam canh); khoang cach van = ban kinh canh x dist-scale.
+    void setTarget(te::float3 t) {
+        m_targetOverride = t;
+        m_hasTargetOverride = true;
+    }
     bool init(te::rhi::Device* dev, te::Span<const char* const> pakPaths, const char* sceneName);
     // Manifest bo pak theo zone: chi mount pak ma zone can; --scene2 mount them pak zone 2 va go pak zone 1.
     bool initWithManifest(te::rhi::Device* dev, const char* manifestPath, const char* sceneName);
@@ -87,6 +95,10 @@ private:
     const char* m_animName = nullptr;
     te::f32 m_animSpeed = 1.0f;
     te::f32 m_distScale = 0.0f;
+    bool m_npc = true;
+    bool m_hasTargetOverride = false;
+    te::float3 m_targetOverride;
+    te::world::NpcSpawner m_npcs;
     te::Vector<te::resource::AssetId> m_clips; // clip cua scene 1 (de F2 doi)
     te::u32 m_clipCursor = 0;
     te::renderer::SceneHandle m_scene1, m_scene2Handle;

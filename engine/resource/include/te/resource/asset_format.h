@@ -16,7 +16,9 @@ constexpr u32 fourcc(char a, char b, char c, char d) noexcept {
            (static_cast<u32>(static_cast<u8>(c)) << 16) | (static_cast<u32>(static_cast<u8>(d)) << 24);
 }
 
-enum class AssetType : u16 { Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Skeleton = 5, Animation = 6, Count };
+enum class AssetType : u16 {
+    Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Skeleton = 5, Animation = 6, SpawnTable = 7, Count
+};
 TE_API const char* assetTypeName(AssetType t);
 
 // Nguon goc asset (docs/06 §0). Reference khong bao gio duoc vao build Release: cooker chan khi --release,
@@ -24,8 +26,8 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 4; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
-                                        //    SceneRenderable::skeleton, MeshHeader::skinRadius
+inline constexpr u16 kAssetVersion = 5; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+                                        //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -277,6 +279,39 @@ struct AnimationHeader {
     u32 nameOffset = 0;   // ten clip
 };
 static_assert(sizeof(AnimationHeader) == 48);
+
+// ---------------------------------------------------------------------------
+// SpawnTable: bang dat NPC/vat the cua 1 zone ("spawns/<zone>"): moi entry = scene con (prefab da cook, "scenes/<ten>")
+// dat tai position (world cua zone, y da do nen trong cooker) xoay yaw quanh +Y, scale deu, clip phat vong
+// ("animations/<scene>/<clip>", kInvalidAssetId = bind pose). world/ NpcSpawner doc bang nay -> addScene(scene, root).
+// ---------------------------------------------------------------------------
+enum SpawnFlags : u32 {
+    SpawnFlag_Grounded = 1u << 0, // y lay tu ray do nen (khong co: y tu file / 0)
+    SpawnFlag_Static = 1u << 1,   // mo hinh tinh (khong skin/clip)
+};
+
+struct SpawnEntry {
+    float3 position;
+    f32 yaw = 0.0f; // radian quanh +Y
+    AssetId scene = kInvalidAssetId;
+    AssetId clip = kInvalidAssetId;
+    f32 scale = 1.0f;
+    u32 flags = 0;      // SpawnFlags
+    u32 nameOffset = 0; // ten hien thi (UTF-8, debug/UI)
+    u32 uid = 0;        // id NPC trong bang game (0 = khong)
+};
+static_assert(sizeof(SpawnEntry) == 48);
+
+struct SpawnHeader {
+    AssetHeader header;
+    u32 count = 0;
+    u32 entriesOffset = 0; // SpawnEntry[count]
+    u32 stringsOffset = 0;
+    u32 stringsSize = 0;
+    u32 zoneNameOffset = 0; // ten zone
+    u32 pad[3] = {};
+};
+static_assert(sizeof(SpawnHeader) == 48);
 
 // ---------------------------------------------------------------------------
 // Pak: container nhieu asset, moi entry nen zstd rieng (hoac khong nen). Table + string table o cuoi file.
