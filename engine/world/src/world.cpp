@@ -1,5 +1,7 @@
 #include <te/world/world.h>
 
+#include <te/resource/asset_views.h>
+
 #include <te/core/assert.h>
 #include <te/core/log.h>
 #include <te/core/time.h>
@@ -27,7 +29,9 @@ void WorldSystem::shutdown() {
         return;
     }
     despawnNpcs();
+    unloadZoneAudio(0.0f);
     unloadZonePhysics();
+    m_audio = nullptr;
     if (m_renderer) {
         for (Entity e : m_reg.view<SceneInstance>()) {
             const SceneInstance& si = m_reg.get<SceneInstance>(e);
@@ -186,6 +190,144 @@ bool WorldSystem::loadZonePhysics(const char* zone) {
 void WorldSystem::unloadZonePhysics() {
     m_collision.clear();
     m_nav.clear();
+}
+
+void WorldSystem::attachAudio(audio::AudioSystem* a) {
+    m_audio = a;
+}
+
+bool WorldSystem::loadZoneAudio(const char* zone, f32 fadeSec) {
+    unloadZoneAudio(fadeSec);
+    if (!m_audio || !m_res) return false;
+    char path[256];
+    std::snprintf(path, sizeof(path), "audio/%s", zone);
+    const resource::AssetId bankId = resource::makeAssetId(path);
+    Vector<u8> blob;
+    if (!m_res->hasAsset(bankId) || !m_res->loadBlob(bankId, blob, resource::AssetType::AudioBank)) {
+        return false;
+    }
+    const resource::AudioBankView bank = resource::AudioBankView::parse(blob.span());
+    if (!bank.valid()) {
+        TE_LOG_WARN("world", "zone '%s': bank audio sai dinh dang", zone);
+        return false;
+    }
+    // clip: nap 1 lan theo AssetId (nhieu nguon dung chung 1 clip)
+    struct Loaded {
+        resource::AssetId id;
+        audio::ClipHandle clip;
+    };
+    Vector<Loaded> loaded(systemAllocator(), MemTag::Audio);
+    auto clipFor = [&](resource::AssetId id) -> audio::ClipHandle {
+        if (id == resource::kInvalidAssetId) return {};
+        for (usize i = 0; i < loaded.size(); ++i) {
+            if (loaded[i].id == id) return loaded[i].clip;
+        }
+        Vector<u8> cb;
+        audio::ClipHandle h;
+        if (m_res->hasAsset(id) && m_res->loadBlob(id, cb, resource::AssetType::AudioClip)) {
+            h = m_audio->loadClip(cb.span(), zone);
+            if (h.isValid()) m_zoneClips.pushBack(h);
+        } else {
+            TE_LOG_WARN("world", "zone '%s': thieu clip audio %llx", zone, static_cast<unsigned long long>(id));
+        }
+        loaded.pushBack(Loaded{id, h});
+        return h;
+    };
+    const audio::ClipHandle music = clipFor(bank.header->music);
+    const audio::ClipHandle ambient = clipFor(bank.header->ambient);
+    if (music.isValid()) {
+        m_audio->playBgm(music, fadeSec);
+    }
+    if (ambient.isValid()) {
+        audio::PlayDesc d;
+        d.bus = audio::AudioBus::Ambient;
+        d.loop = true;
+        d.priority = 250;
+        d.fadeInSec = fadeSec;
+        m_ambientVoice = m_audio->play(ambient, d);
+    }
+    m_audioRoot = createEntity("audio");
+    u32 sources = 0;
+    for (const resource::AudioSourceEntry& e : bank.entries()) {
+        const audio::ClipHandle c = clipFor(e.clip);
+        if (!c.isValid()) continue;
+        LocalTransform lt;
+        lt.position = e.position;
+        const Entity ent = createEntity(bank.string(e.nameOffset), lt, m_audioRoot);
+        AudioSourceComponent src;
+        src.clip = c;
+        src.nearDistance = e.nearDistance;
+        src.farDistance = e.farDistance;
+        src.volume = e.volume;
+        src.pitch = e.pitch;
+        src.loop = (e.flags & resource::AudioSourceFlag_Loop) != 0;
+        src.autoPlay = (e.flags & resource::AudioSourceFlag_Auto) != 0;
+        src.id = e.id;
+        m_reg.emplace<AudioSourceComponent>(ent, src);
+        ++sources;
+    }
+    m_stats.audioSources = sources;
+    TE_LOG_INFO("world", "zone '%s': audio nhac %s, moi truong %s, %u nguon dat, %u clip", zone, music.isValid() ? "co" : "khong",
+                ambient.isValid() ? "co" : "khong", sources, static_cast<u32>(m_zoneClips.size()));
+    return true;
+}
+
+void WorldSystem::unloadZoneAudio(f32 fadeSec) {
+    if (m_audio) {
+        if (m_ambientVoice.isValid()) m_audio->stop(m_ambientVoice, fadeSec);
+        if (m_zoneClips.size()) m_audio->playBgm(audio::ClipHandle{}, fadeSec); // fade bai cu
+        if (valid(m_audioRoot) && m_reg.valid(m_audioRoot)) {
+            for (Entity e : m_reg.view<AudioSourceComponent>()) {
+                const AudioSourceComponent& src = m_reg.get<AudioSourceComponent>(e);
+                if (src.voice.isValid()) m_audio->stop(src.voice, fadeSec);
+            }
+        }
+        for (usize i = 0; i < m_zoneClips.size(); ++i) m_audio->unloadClip(m_zoneClips[i]); // giai phong khi voice dung
+    }
+    m_zoneClips.clear();
+    m_ambientVoice = {};
+    if (valid(m_audioRoot) && m_reg.valid(m_audioRoot)) destroyEntity(m_audioRoot);
+    m_audioRoot = kNullEntity;
+    m_stats.audioSources = 0;
+    m_stats.audioVoices = 0;
+}
+
+void WorldSystem::updateAudio(float3 listenerPos, float3 listenerForward, float3 listenerUp) {
+    if (!m_audio) return;
+    m_audio->setListener(listenerPos, listenerForward, listenerUp);
+    u32 voices = 0;
+    for (Entity e : m_reg.view<AudioSourceComponent>()) {
+        AudioSourceComponent& src = m_reg.get<AudioSourceComponent>(e);
+        const float3 pos = m_reg.all_of<WorldTransform>(e) ? m_reg.get<WorldTransform>(e).position()
+                                                           : m_reg.get<LocalTransform>(e).position;
+        const f32 dist = length(pos - listenerPos);
+        if (src.voice.isValid() && !m_audio->isPlaying(src.voice)) src.voice = {};
+        if (src.voice.isValid()) {
+            if (dist > src.farDistance * 2.0f) {
+                m_audio->stop(src.voice, 0.3f);
+                src.voice = {};
+            } else {
+                m_audio->setVoicePosition(src.voice, pos);
+                ++voices;
+            }
+        } else if (src.autoPlay && dist < src.farDistance * 1.5f && (src.loop || !src.played)) {
+            audio::PlayDesc d;
+            d.bus = audio::AudioBus::Ambient;
+            d.spatial = true;
+            d.position = pos;
+            d.nearDistance = src.nearDistance;
+            d.farDistance = src.farDistance;
+            d.volume = src.volume;
+            d.pitch = src.pitch;
+            d.loop = src.loop;
+            d.priority = 100;
+            d.fadeInSec = 0.2f;
+            src.voice = m_audio->play(src.clip, d);
+            src.played = true;
+            if (src.voice.isValid()) ++voices;
+        }
+    }
+    m_stats.audioVoices = voices;
 }
 
 Entity WorldSystem::createCharacter(const char* name, const CharacterDesc& desc, float3 position, f32 yaw) {

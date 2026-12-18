@@ -24,6 +24,7 @@ struct WorldStats {
     u32 sceneRootsSynced = 0;  // setSceneRoot goi trong update() cuoi
     f64 updateMs = 0.0;
     CharacterStats characters;  // update() cuoi
+    u32 audioSources = 0, audioVoices = 0; // nguon am cua zone / dang phat (updateAudio() cuoi)
 };
 
 // Tao nhan vat (nguoi choi/NPC di chuyen) tu scene prefab "scenes/<prefab>" + clip "animations/<prefab>/idle|walk|run".
@@ -77,6 +78,15 @@ public:
     const NpcSpawner& npcs() const noexcept { return m_npcs; }
     Entity npcRoot() const noexcept { return m_npcRoot; }
 
+    // Am thanh zone: bank "audio/<zone>" -> BGM (bus Bgm, crossfade), am moi truong (bus Ambient, lap), nguon dat
+    // trong canh = entity con nhom "audio" (AudioSourceComponent). Can attachAudio + attachRenderer(res). false = khong co bank.
+    TE_API void attachAudio(audio::AudioSystem* audio);
+    audio::AudioSystem* audio() const noexcept { return m_audio; }
+    TE_API bool loadZoneAudio(const char* zone, f32 fadeSec = 1.0f);
+    TE_API void unloadZoneAudio(f32 fadeSec = 0.5f);
+    // Moi frame sau update(): dat nguoi nghe (camera) va bat/tat nguon theo khoang cach.
+    TE_API void updateAudio(float3 listenerPos, float3 listenerForward, float3 listenerUp);
+
     // Collision + navmesh cua zone ("collision/<zone>", "navmesh/<zone>"; thieu cai nao bo cai do). true = co it nhat 1.
     TE_API bool loadZonePhysics(const char* zone);
     TE_API void unloadZonePhysics();
@@ -108,6 +118,10 @@ private:
     Entity m_npcRoot = kNullEntity;
     physics::CollisionMesh m_collision;
     nav::NavMesh m_nav;
+    audio::AudioSystem* m_audio = nullptr;
+    Entity m_audioRoot = kNullEntity;
+    Vector<audio::ClipHandle> m_zoneClips{systemAllocator(), MemTag::Audio}; // clip cua bank (giai phong khi doi zone)
+    audio::VoiceHandle m_ambientVoice;
     bool m_initialized = false;
 };
 

@@ -138,6 +138,27 @@ add_library(te_stb INTERFACE)
 target_include_directories(te_stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
 
 # ---------------------------------------------------------------------------
+# miniaudio (docs/02 §4.10): engine am thanh header-only, backend he dieu hanh nap luc chay (dlopen) tru Apple (link
+# framework, MA_NO_RUNTIME_LINKING). Vorbis qua extras/stb_vorbis.c trong cung repo. 1 TU rieng engine/audio/src/miniaudio_impl.cpp.
+# ---------------------------------------------------------------------------
+CPMAddPackage(
+  NAME miniaudio
+  GITHUB_REPOSITORY mackron/miniaudio
+  GIT_TAG 0.11.26
+  DOWNLOAD_ONLY YES)
+add_library(te_miniaudio INTERFACE)
+target_include_directories(te_miniaudio SYSTEM INTERFACE "${miniaudio_SOURCE_DIR}")
+if(APPLE)
+  target_link_libraries(te_miniaudio INTERFACE "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
+  if(NOT TE_PLATFORM_IOS)
+    target_link_libraries(te_miniaudio INTERFACE "-framework AudioUnit")
+  endif()
+  target_compile_definitions(te_miniaudio INTERFACE MA_NO_RUNTIME_LINKING=1)
+elseif(UNIX AND NOT ANDROID)
+  target_link_libraries(te_miniaudio INTERFACE ${CMAKE_DL_LIBS} m)
+endif()
+
+# ---------------------------------------------------------------------------
 # Tool offline (cooker): cgltf (header-only), meshoptimizer.
 # ---------------------------------------------------------------------------
 if(TE_BUILD_TOOLS AND TE_HOST_DESKTOP)

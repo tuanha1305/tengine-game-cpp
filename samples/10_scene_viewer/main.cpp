@@ -13,7 +13,7 @@
 //      [--player <prefab>|--no-player] (nguoi choi tai tam orbit, camera theo sau, click dat = di toi; mac dinh npc_duanyu1year
 //      khi pak co collision/navmesh cua zone) [--goto x,y,z] (tu ra lenh di toi o frame 10)
 //      [--debug-view N] (0 tat, 1 normal, 2 albedo, 3 uv, 4 anh sang, 5 LOD, 6 HLOD; CVar r.debugView)
-//      [--no-hud] (tat overlay stats) [--no-shapes] (tat capsule/duong di debug 3D)
+//      [--no-hud] (tat overlay stats) [--no-shapes] (tat capsule/duong di debug 3D) [--no-audio] (khong mo thiet bi am thanh)
 // Phim: chuot trai keo = xoay, click = di toi, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo,
 //       F2 = clip, F3 = debug view, F4 = HUD, F5 = hinh debug.
 #include "sample_util.h"
@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
     const char* quests = nullptr;
     bool hasTarget = false;
     float3 gotoP;
-    bool hud = true, shapes = true;
+    bool hud = true, shapes = true, audioOn = true;
     bool hasGoto = false;
     const char* player = "npc_duanyu1year";
     float3 target;
@@ -94,6 +94,8 @@ int main(int argc, char** argv) {
             if (CVar* cv = CVarRegistry::find("r.debugView")) cv->setInt(std::atoi(argv[++i]));
         } else if (std::strcmp(argv[i], "--no-hud") == 0) {
             hud = false;
+        } else if (std::strcmp(argv[i], "--no-audio") == 0) {
+            audioOn = false;
         } else if (std::strcmp(argv[i], "--no-shapes") == 0) {
             shapes = false;
         } else if (std::strcmp(argv[i], "--near-dist") == 0 && i + 1 < argc) {
@@ -150,6 +152,7 @@ int main(int argc, char** argv) {
     app.setPlayer(player);
     if (hasGoto) app.setGoto(gotoP);
     app.setHud(hud, shapes);
+    app.setAudio(audioOn);
     const bool ok = manifestPath ? app.initWithManifest(dev, manifestPath, sceneName)
                                  : app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName);
     if (!ok) {

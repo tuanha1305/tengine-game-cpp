@@ -1,6 +1,7 @@
 // te_cooker: asset pipeline offline (docs/02 §4.14, docs/06 §7).
 // Phase 1 lat 1: glTF -> texture (RGBA8 + mip, dedupe) / mesh (meshoptimizer, quantize, LOD) / material (phan loai
 // theo ten) / scene -> pak zstd. Chua: ASTC/ETC2, atlas/merge material, cell split, incremental cache.
+#include "cook_audio.h"
 #include "cook_overrides.h"
 #include "cook_scene.h"
 #include "import_gltf.h"
@@ -37,6 +38,7 @@ void usage() {
               "                 [--single-pak]  (gop het vao 1 pak thay vi 1 pak/zone + pak chung)\n"
               "                 [--anim-fps N]  (tan so lay mau clip animation, mac dinh 30)\n"
               "                 [--spawns <file>]  (bang spawn NPC theo zone, lap lai duoc; tools/unity_extract/export_spawns.py)\n"
+              "                 [--audio <file>]  (bank am thanh zone: nhac/moi truong/nguon dat, lap lai duoc; export_audio.py)\n"
               "                 [--no-collision] [--no-navmesh] [--nav-cell M] [--nav-agent R,H,CLIMB,SLOPE]  (collision BVH + navmesh Recast/Detour)\n"
               "--input lap lai duoc. Moi file .glb/.gltf -> 1 scene (zone) -> <output>/<zone>.pak; asset >= 2 zone dung\n"
               "-> <output>/<name>_shared.pak; kem <output>/<name>.manifest (mac dinh name = ten file/thu muc dau).");
@@ -132,6 +134,9 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName, std::vector<
         } else if (!std::strcmp(a, "--spawns")) {
             if (!next(v)) return false;
             o.spawns.push_back(v);
+        } else if (!std::strcmp(a, "--audio")) {
+            if (!next(v)) return false;
+            o.audio.push_back(v);
         } else if (!std::strcmp(a, "--no-collision")) {
             o.collision = false;
         } else if (!std::strcmp(a, "--no-navmesh")) {
@@ -295,6 +300,19 @@ int main(int argc, char** argv) {
         if (!cookSpawnTable(sp, nullptr, nullptr, pak, cooker.spawnStats())) {
             return 1;
         }
+    }
+    // bank am thanh theo zone (doc lap voi scene)
+    AudioCookStats audioStats;
+    for (const std::string& af : opt.audio) {
+        AudioSource as;
+        if (!loadAudioBank(af.c_str(), as) || !cookAudioBank(as, pak, audioStats)) {
+            return 1;
+        }
+    }
+    if (audioStats.banks) {
+        TE_LOG_INFO("cooker", "audio: %u bank, %u clip (%.1f MB), %u nguon dat, %u thieu (%.0f ms)", audioStats.banks,
+                    audioStats.clips, static_cast<f64>(audioStats.clipBytes) / 1e6, audioStats.sources, audioStats.missing,
+                    audioStats.ms);
     }
     Stopwatch swPak;
     resource::PakSetWriter::Output out;

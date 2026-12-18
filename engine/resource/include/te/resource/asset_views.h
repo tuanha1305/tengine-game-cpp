@@ -352,6 +352,65 @@ struct NavMeshView {
     Span<const u8> data() const noexcept { return {blob.data() + header->dataOffset, header->dataSize}; }
 };
 
+struct AudioClipView {
+    const AudioClipHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static AudioClipView parse(Span<const u8> b) noexcept {
+        AudioClipView v;
+        if (!detail::checkHeader(b, AssetType::AudioClip, sizeof(AudioClipHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const AudioClipHeader*>(b.data());
+        if (static_cast<u64>(h->dataOffset) + h->dataSize > b.size() || h->dataSize == 0 || h->channels == 0 ||
+            h->codec > AudioCodec_Wav) {
+            return v;
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    Span<const u8> data() const noexcept { return {blob.data() + header->dataOffset, header->dataSize}; }
+    f32 durationSec() const noexcept {
+        return header->sampleRate ? static_cast<f32>(header->frames) / static_cast<f32>(header->sampleRate) : 0.0f;
+    }
+};
+
+struct AudioBankView {
+    const AudioBankHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static AudioBankView parse(Span<const u8> b) noexcept {
+        AudioBankView v;
+        if (!detail::checkHeader(b, AssetType::AudioBank, sizeof(AudioBankHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const AudioBankHeader*>(b.data());
+        if (static_cast<u64>(h->entriesOffset) + static_cast<u64>(h->count) * sizeof(AudioSourceEntry) > b.size() ||
+            (h->entriesOffset & 7u) || static_cast<u64>(h->stringsOffset) + h->stringsSize > b.size() ||
+            h->stringsSize == 0 || b[h->stringsOffset + h->stringsSize - 1] != 0 || h->zoneNameOffset >= h->stringsSize) {
+            return v;
+        }
+        const auto* e = reinterpret_cast<const AudioSourceEntry*>(b.data() + h->entriesOffset);
+        for (u32 i = 0; i < h->count; ++i) {
+            if (e[i].nameOffset >= h->stringsSize) {
+                return v;
+            }
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    Span<const AudioSourceEntry> entries() const noexcept {
+        return Span<const AudioSourceEntry>(reinterpret_cast<const AudioSourceEntry*>(blob.data() + header->entriesOffset),
+                                            header->count);
+    }
+    const char* string(u32 offset) const noexcept {
+        return reinterpret_cast<const char*>(blob.data() + header->stringsOffset + offset);
+    }
+    const char* zoneName() const noexcept { return string(header->zoneNameOffset); }
+};
+
 struct SpawnTableView {
     const SpawnHeader* header = nullptr;
     Span<const u8> blob;

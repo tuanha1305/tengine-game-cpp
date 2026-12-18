@@ -220,6 +220,16 @@ shape / 163k tam giác / 1205 instance (48 bỏ vì nhỏ) 6,5 MB (0,2 s); navme
 3577 poly / 7372 đỉnh, 581 KB (1,9 s). Fixture `ground.glb`: ctest `te_cooker_ground_physics` (1 shape 6 tam giác, 16 poly;
 sàn y = 1 là đảo riêng vì cao hơn `CLIMB`), `test_physics.cpp` đọc pak này qua fixture ctest `ground_pak`.
 
+## Bank âm thanh theo zone (`--audio`, `cook_audio.cpp`)
+
+`--audio <file.txt>` (lặp lại được; `tools/unity_extract/export_audio.py` sinh từ catalog lacduong): dòng `zone <tên>`,
+`music file=...`, `ambient file=...`, `source id= x= y= z= near= far= volume= pitch= loop= auto= file= name=...`.
+Đường dẫn file tương đối với file txt; chỉ Ogg Vorbis / WAV. Mỗi file → asset `AudioClip` `audio/<zone>/<stem>`
+(byte giữ nguyên, metadata kênh/tần số/số frame đọc bằng decoder miniaudio → file hỏng bị báo ngay; cờ `Stream` cho
+nhạc/môi trường ≥ 10 s), bank → `AudioBank` `audio/<zone>`; `PakSetWriter` xếp cả hai vào pak của zone. Không cần
+import scene (cook độc lập). `008_SZ`: 1 bank, 3 clip 1,1 MB, 6 nguồn đặt, 22 ms. Fixture: `tests/assets/audio/ground.txt`
++ `beep.wav` (sine tự sinh) trong ctest `te_cooker_ground_spawns`; `test_audio.cpp` đọc lại bank từ `ground.pak`.
+
 ## Chưa làm (theo docs/06 §7)
 
 ETC2 (chỉ khi cần), pad non-pow2, primitive Unity mặc định, nén clip (ozz) + clip từ UnityFS, instanced skinning,

@@ -38,6 +38,7 @@ struct Options {
     f32 animFps = 30.0f;         // tan so lay mau clip animation (mau/giay)
     std::string overrides;  // file override theo ten node
     std::vector<std::string> spawns; // file bang spawn NPC (--spawns, lap lai duoc; export_spawns.py)
+    std::vector<std::string> audio;  // file bank am thanh zone (--audio, lap lai duoc; export_audio.py)
     bool collision = true;       // collision/<zone> (BVH tam giac tinh)
     bool navmesh = true;         // navmesh/<zone> (Recast -> Detour)
     f32 navCell = 0.3f;          // canh o Recast (m)

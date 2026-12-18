@@ -1,6 +1,7 @@
 #pragma once
 // Sample 10: xem scene da cook (pak) bang SceneRenderer qua world/: scene + NPC la entity (WorldSystem), camera la
 // entity co CameraComponent dieu khien boi OrbitRig, phim/chuot/cham gop qua InputMap (cung binding desktop + Android).
+#include <te/audio/audio.h>
 #include <te/core/core.h>
 #include <te/platform/input.h>
 #include <te/platform/touch.h>
@@ -58,6 +59,10 @@ public:
     // click/cham xuong dat = di toi do (navmesh/<scene>). nullptr = tat. Can collision/navmesh cua zone trong pak.
     void setPlayer(const char* prefab) { m_playerPrefab = prefab; }
     // Tu dong ra lenh di toi (x,y,z) o frame 10 (kiem tra click-to-move khong can chuot).
+    // Am thanh: bank "audio/<zone>" (BGM + moi truong + nguon dat) qua te::audio; false = khong mo thiet bi.
+    void setAudio(bool on) { m_audioOn = on; }
+    // App vao nen (Android pause): tam dung am thanh.
+    void setPaused(bool paused) { m_audio.setPaused(paused); }
     // HUD overlay (F4) va hinh debug 3D (F5) luc khoi dong.
     void setHud(bool hud, bool shapes) {
         m_hud = hud;
@@ -104,6 +109,8 @@ private:
     te::resource::ResourceSystem m_res;
     te::renderer::SceneRenderer m_renderer;
     te::renderer::DebugDraw m_debug; // overlay: HUD stats + capsule/duong di nguoi choi
+    te::audio::AudioSystem m_audio;
+    bool m_audioOn = true;
     bool m_hud = true, m_debugShapes = true;
     te::f32 m_frameMsSmooth = 0.0f;
     bool m_syncLoad = false;

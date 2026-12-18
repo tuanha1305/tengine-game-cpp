@@ -1,6 +1,7 @@
 #pragma once
 // Component cot loi cua world/ (docs/02 §4.6). POD nho, khong con tro so huu; he thong (transform.h, camera.h,
 // WorldSystem) thao tac qua Registry.
+#include <te/audio/audio.h>
 #include <te/core/math/all.h>
 #include <te/renderer/scene_renderer.h>
 #include <te/resource/asset_format.h>
@@ -111,5 +112,17 @@ struct Locomotion {
 
 // Nguoi choi dieu khien (1 entity): camera theo sau, click-to-move.
 struct PlayerTag {};
+
+// Nguon am dat trong canh (AudioBank cua zone): phat khi nguoi nghe vao tam (far * 1,5), dung khi ra xa (far * 2).
+struct AudioSourceComponent {
+    audio::ClipHandle clip;
+    audio::VoiceHandle voice; // dang phat (khong hop le = im)
+    f32 nearDistance = 5.0f, farDistance = 10.0f;
+    f32 volume = 1.0f, pitch = 1.0f;
+    bool loop = true;
+    bool autoPlay = true;
+    bool played = false; // nguon 1 lan (khong loop) da phat
+    u32 id = 0;
+};
 
 } // namespace te::world

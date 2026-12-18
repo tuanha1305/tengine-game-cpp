@@ -18,7 +18,7 @@ constexpr u32 fourcc(char a, char b, char c, char d) noexcept {
 
 enum class AssetType : u16 {
     Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Skeleton = 5, Animation = 6, SpawnTable = 7,
-    Collision = 8, NavMesh = 9, Count
+    Collision = 8, NavMesh = 9, AudioClip = 10, AudioBank = 11, Count
 };
 TE_API const char* assetTypeName(AssetType t);
 
@@ -27,9 +27,9 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 7; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+inline constexpr u16 kAssetVersion = 8; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
                                         //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable; 6: SpawnEntry 64 B
-                                        //    (dieu kien nhiem vu); 7: Collision + NavMesh
+                                        //    (dieu kien nhiem vu); 7: Collision + NavMesh; 8: AudioClip + AudioBank
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -406,6 +406,61 @@ struct NavMeshHeader {
     u32 vertexCount = 0;
 };
 static_assert(sizeof(NavMeshHeader) == 80);
+
+// ---------------------------------------------------------------------------
+// AudioClip "audio/<zone>/<ten>" (hoac "audio/<ten>"): du lieu nen giu nguyen (Ogg Vorbis / WAV PCM); runtime giai ma
+// bang miniaudio (te/audio). Metadata doc truoc o cooker de runtime biet kenh/tan so/do dai khong can mo decoder.
+// ---------------------------------------------------------------------------
+enum AudioCodec : u8 { AudioCodec_Ogg = 0, AudioCodec_Wav = 1 };
+enum AudioClipFlags : u32 {
+    AudioClipFlag_Stream = 1u << 0, // dai (BGM/moi truong): giai ma dan, khong giai nen san
+};
+struct AudioClipHeader {
+    AssetHeader header; // flags = AudioClipFlags
+    u32 dataOffset = 0; // byte du lieu nen (align 16)
+    u32 dataSize = 0;
+    u32 sampleRate = 0;
+    u32 frames = 0; // so frame PCM (0 = chua biet)
+    u8 codec = AudioCodec_Ogg;
+    u8 channels = 1;
+    u8 pad[2] = {};
+    u32 reserved[3] = {};
+};
+static_assert(sizeof(AudioClipHeader) == 48);
+
+// ---------------------------------------------------------------------------
+// AudioBank "audio/<zone>": nhac nen + am moi truong + nguon am dat trong canh (vi tri, near/far) cua zone.
+// Cook tu file text "audio/<zone>.txt" (tools/unity_extract/export_audio.py) qua te_cooker --audio.
+// ---------------------------------------------------------------------------
+enum AudioSourceFlags : u32 {
+    AudioSourceFlag_Loop = 1u << 0,
+    AudioSourceFlag_Auto = 1u << 1, // tu phat khi nguoi nghe vao tam (far * 1,5)
+};
+struct AudioSourceEntry {
+    float3 position;
+    f32 nearDistance = 5.0f; // trong near: am luong day du
+    f32 farDistance = 10.0f; // ngoai far: im
+    f32 volume = 1.0f;
+    AssetId clip = kInvalidAssetId;
+    f32 pitch = 1.0f;
+    u32 flags = 0;      // AudioSourceFlags
+    u32 nameOffset = 0; // ten (UTF-8, debug)
+    u32 id = 0;         // id trong bang game (0 = khong)
+};
+static_assert(sizeof(AudioSourceEntry) == 48);
+
+struct AudioBankHeader {
+    AssetHeader header;
+    AssetId music = kInvalidAssetId;   // BGM lap (audio/<zone>/<id>), kInvalidAssetId = khong
+    AssetId ambient = kInvalidAssetId; // am moi truong lap
+    u32 count = 0;
+    u32 entriesOffset = 0; // AudioSourceEntry[count] (align 16)
+    u32 stringsOffset = 0;
+    u32 stringsSize = 0;
+    u32 zoneNameOffset = 0;
+    u32 pad[3] = {};
+};
+static_assert(sizeof(AudioBankHeader) == 64);
 
 // ---------------------------------------------------------------------------
 // Pak: container nhieu asset, moi entry nen zstd rieng (hoac khong nen). Table + string table o cuoi file.

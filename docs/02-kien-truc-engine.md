@@ -226,6 +226,8 @@ Xem chi tiết kỹ thuật ở [03-rendering-mobile.md](03-rendering-mobile.md)
 
 miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance attenuation, bus (BGM/SFX/UI/Voice) với ducking, streaming Vorbis cho BGM, SFX PCM ngắn giải nén sẵn, chạy trên thread riêng ưu tiên cao. Bank theo world cell / combat context.
 
+*Đã làm (`te/audio/audio.h`):* `AudioSystem` trên miniaudio 0.11 (`ma_engine`, backend hệ điều hành nạp lúc chạy; Apple link framework): 6 bus (`ma_sound_group`, Master là cha), voice pool cố định lấy chỗ theo ưu tiên, mỗi voice = `ma_decoder` đọc thẳng blob Ogg/WAV trong RAM (stb_vorbis) + `ma_sound`, nguồn 3D linear near/far với listener = camera, BGM crossfade, fade-out rồi giải phóng, `setPaused` khi vào nền, `noDevice` + `readPcm` cho test. Asset `AudioClip` (byte gốc + kênh/tần số/số frame) và `AudioBank` theo zone (nhạc, môi trường, nguồn đặt trong cảnh) → `world::WorldSystem::loadZoneAudio/updateAudio`. Chưa: ducking, PCM giải nén sẵn, bank theo cell/combat.
+
 ### 4.11 `ui/`
 
 - Retained-mode tree: `Widget` (POD-ish) với layout Yoga, style (9-slice, màu, font), input hit test, anim (tween) chạy C++. Logic ở Luau; **data binding một chiều** từ ViewModel Luau → widget qua bảng binding cook sẵn.

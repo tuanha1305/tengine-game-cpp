@@ -79,5 +79,9 @@ HUD debug (`renderer::DebugDraw`) bật sẵn trên Android: góc trái trên hi
 vị trí người chơi (chữ scale 2 với màn ≥ 1000 px cao); capsule + đường navmesh của người chơi vẽ bằng đường 3D.
 Overlay vẽ ở pass riêng sau scene (LoadOp::Load), đúng hướng với pre-rotation Vulkan.
 
+Âm thanh: `te::audio` (miniaudio) mở AAudio (fallback OpenSL) lúc `ViewerApp::init`; zone có bank `audio/<zone>` thì phát
+nhạc + môi trường + nguồn 3D theo camera (`008_SZ`: 2 voice nền + nguồn nước khi lại gần). `main_android.cpp` gọi
+`setPaused` khi activity pause/resume (AAudio dừng stream). MuMu: log `audio AAudio N voice`.
+
 Lưu ý: CI job Android chỉ build thư viện engine bằng CMake thuần (không Gradle, không prefab) → host
 GameActivity và APK chưa được build trên CI. Chưa chạy trên điện thoại thật.

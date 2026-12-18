@@ -173,10 +173,15 @@ extern "C" void android_main(android_app* androidApp) {
     platform::TouchGesture gesture;
     f32 touchDrag = 0.0f, touchPan = 0.0f, touchPinch = 0.0f; // cong don 1 luot cham de log
 
+    bool paused = false;
     for (;;) {
         const bool idle = !host.hasSurface() || !host.isResumed() || !st.appReady;
         if (!host.pollEvents(idle)) {
             break;
+        }
+        if (st.appReady && paused != !host.isResumed()) { // vao/ra nen: tam dung am thanh
+            paused = !host.isResumed();
+            st.app.setPaused(paused);
         }
         if (!st.appReady || !host.hasSurface() || !host.isResumed()) {
             continue;

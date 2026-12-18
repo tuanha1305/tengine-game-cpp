@@ -117,6 +117,19 @@ sample_10_scene_viewer --manifest cooked/zones.manifest --scene 008_SZ --target 
   thay texture (Âu Dương Tu `npc_chenfuzhi02`, Huyền Cơ Thần Tướng, Thực Cốt Độc Cáp, Thụy Bà Bà, Tiểu Ngải). Cook:
   132/132 trúng nền (27 trên sàn). Part gắn xương kiểm bằng prefab 10001828 Hư Trúc (031_LY: `npc_2026chun_ji` → `Bone016`).
 
+## export_audio.py — bank âm thanh theo map
+
+```
+python -X utf8 tools/unity_extract/export_audio.py --lacduong D:/tengine-unity/TEngine/lacduong-threejs \
+  --map 008_SZ --out D:/tengine-unity/TEngine/resource3d-anim
+```
+
+Đọc `assets/maps/audio/<map>.json` (pipeline `audio_catalog.py` của lacduong: `music`/`ambient` = id track, `conditional`
+= AudioSource đặt trong cảnh với `position` **đã ở không gian three.js/glTF** (không đổi dấu x như spawn), `near`/`far`,
+`volume`, `pitch`, `loop`), chép các Ogg (đã giải mã từ FSB5 bởi lacduong) sang `<out>/audio/<map>/` và ghi
+`<out>/audio/<map>.txt` cho `te_cooker --audio`. `008_SZ`: nhạc 10012, môi trường 10716, 6 nguồn nước (`HJ_Chengshi_Neihe`).
+Tài nguyên tham chiếu: ngoài repo, không commit.
+
 ## Đã kiểm chứng (2026-12-18)
 
 | Model | Prefab | Joint (skin + tổ tiên) | Clip | Kết quả |

@@ -1,0 +1,7 @@
+# Fixture ctest te_cooker_ground_spawns (--audio): bank am thanh zone ground. beep.wav = sine 440 Hz 0,25 s tu sinh
+# (khong phai tai nguyen tham chieu). music/ambient lap; source = nguon dat trong canh (near/far m, vi tri glTF).
+zone ground
+music file=beep.wav
+ambient file=beep.wav
+source id=1 x=10 y=1 z=5 near=2 far=8 volume=0.8 loop=1 auto=1 file=beep.wav name=Tieng bip tren san
+source id=2 x=-10 y=0 z=-10 near=3 far=12 volume=1 loop=0 auto=0 file=beep.wav name=Bip mot lan

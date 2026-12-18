@@ -119,6 +119,14 @@ bool ViewerApp::initScene(const char* sceneName) {
         return false;
     }
     m_world.attachRenderer(&m_renderer, &m_res);
+    if (m_audioOn) {
+        audio::AudioConfig ac;
+        if (!m_audio.init(ac)) {
+            TE_LOG_WARN("sample", "audio: khong mo duoc thiet bi -> tat am thanh");
+        } else {
+            m_world.attachAudio(&m_audio);
+        }
+    }
     bindInput();
     char path[256];
     std::snprintf(path, sizeof(path), "scenes/%s", sceneName);
@@ -183,6 +191,9 @@ bool ViewerApp::initScene(const char* sceneName) {
     m_rig.minDistance = m_near * 4.0f;
     // collision + navmesh cua zone; nguoi choi tai tam orbit, camera theo sau
     const bool zonePhysics = m_world.loadZonePhysics(sceneName);
+    if (m_audio.isInitialized() && !m_world.loadZoneAudio(sceneName)) {
+        TE_LOG_INFO("sample", "audio: zone '%s' khong co bank 'audio/%s' (cook voi --audio)", sceneName, sceneName);
+    }
     if (m_playerPrefab && m_playerPrefab[0] && zonePhysics) {
         char ppath[256];
         std::snprintf(ppath, sizeof(ppath), "scenes/%s", m_playerPrefab);
@@ -287,7 +298,8 @@ void ViewerApp::shutdown() {
         return;
     }
     m_dev->waitIdle();
-    m_world.shutdown(); // go NPC + scene entity khoi renderer
+    m_world.shutdown(); // go NPC + scene entity khoi renderer (+ dung am thanh zone)
+    m_audio.shutdown();
     m_debug.shutdown();
     m_renderer.shutdown();
     if (m_depth.isValid()) {
@@ -376,8 +388,11 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
         m_rig.target = m_world.registry().get<world::LocalTransform>(m_player).position + float3(0.0f, 1.5f, 0.0f);
     }
     world::setLocal(m_world.registry(), m_camera, m_rig.transform());
-    if (hasPlayer) {
-        world::updateTransforms(m_world.registry()); // camera entity: transform ngay frame nay
+    world::updateTransforms(m_world.registry()); // camera entity: transform ngay frame nay (camera theo nguoi choi, nguoi nghe)
+    if (m_audio.isInitialized()) {
+        const world::WorldTransform& lw = m_world.registry().get<world::WorldTransform>(m_camera);
+        m_world.updateAudio(lw.position(), lw.forward(), lw.up());
+        m_audio.update(dt);
     }
     renderer::SceneCamera cam;
     const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height ? height : 1u);
@@ -490,9 +505,11 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
                   static_cast<f64>(s.gpuVertexBytes) / 1e6, static_cast<f64>(s.gpuIndexBytes) / 1e6,
                   static_cast<f64>(s.gpuTextureBytes) / 1e6, static_cast<f64>(s.gpuUnusedBytes) / 1e6, s.cellsVisible, s.cells,
                   s.cellsDetail, s.hlodVisible, s.cellsPvsCulled, s.loadDone, s.loadTotal, m_renderer.isSceneReady() ? "" : " (dang nap)");
-    std::snprintf(lines[n++], sizeof(lines[0]), "skin %u (anim %u, lod %u, dung %u, %.2f ms) | npc %u/%u | world %u entity %.2f ms | RSS %.0f MB",
+    std::snprintf(lines[n++], sizeof(lines[0]), "skin %u (anim %u, lod %u, dung %u, %.2f ms) | npc %u/%u | world %u entity %.2f ms | audio %s %u/%u voice, %u nguon | RSS %.0f MB",
                   s.skins, s.skinsAnimated, s.skinsLod, s.skinsFrozen, static_cast<f64>(s.animMs), m_world.npcs().stats().spawned,
                   m_world.npcs().stats().entries, m_world.stats().entities, static_cast<f64>(m_world.stats().updateMs),
+                  m_audio.isInitialized() ? m_audio.stats().backend : "tat", m_audio.stats().voicesActive,
+                  m_audio.isInitialized() ? m_audio.stats().voicesStarted : 0u, m_world.stats().audioSources,
                   static_cast<f64>(platform::queryProcessResidentBytes()) / 1e6);
     if (hasPlayer) {
         const float3 p = m_world.registry().get<world::LocalTransform>(m_player).position;
@@ -536,7 +553,7 @@ void ViewerApp::logStats() const {
                 "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f, xoa %u) | pipelines %u | dev buf %.1f tex %.1f MB | "
                 "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u, %u o nhom, %u bi che, PVS loai %u | "
                 "skin %u (%u anim, %u lod, %u dung, %.2f ms) draw skin %u | npc %u/%u (an %u) | world %u entity, %u transform, "
-                "%u root dong bo, %.2f ms%s | RSS %.0f MB",
+                "%u root dong bo, %.2f ms%s | audio %s %u voice (%u phat, %u lay cho) %u nguon | RSS %.0f MB",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
@@ -547,7 +564,9 @@ void ViewerApp::logStats() const {
                 s.skins, s.skinsAnimated, s.skinsLod, s.skinsFrozen, s.animMs, s.skinnedDraws,
                 m_world.npcs().stats().spawned, m_world.npcs().stats().entries, m_world.npcs().stats().hiddenQuest,
                 m_world.stats().entities, m_world.stats().transformsUpdated, m_world.stats().sceneRootsSynced,
-                m_world.stats().updateMs, playerText, static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
+                m_world.stats().updateMs, playerText, m_audio.isInitialized() ? m_audio.stats().backend : "tat",
+                m_audio.stats().voicesActive, m_audio.stats().voicesStarted, m_audio.stats().voicesStolen,
+                m_world.stats().audioSources, static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
 }
 
 void ViewerApp::setQuests(const char* spec) {

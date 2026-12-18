@@ -14,6 +14,7 @@ add_executable(te_tests
   test_debug_draw.cpp
   test_animation.cpp
   test_physics.cpp
+  test_audio.cpp
   test_world_core.cpp
   test_world_npc.cpp
   test_runtime_engine.cpp
@@ -48,13 +49,14 @@ endif()
 # B tren dat (mai cao > 2,5 m bi bo), C ngoai hop -> giu y file (y= cho san, khong tinh 'khong do'). Fox la scene prefab
 # -> khong thanh zone (manifest 1 zone, 1 pak; kiem tra o test_resource_pak).
 if(TARGET te_cooker)
+  # + --audio: bank am thanh zone (tests/assets/audio/ground.txt, beep.wav) -> te_tests (test_audio.cpp) doc lai
   add_test(NAME te_cooker_ground_spawns
     COMMAND te_cooker --input ${CMAKE_SOURCE_DIR}/tests/assets/gltf/ground.glb --input ${CMAKE_SOURCE_DIR}/tests/assets/gltf/Fox.glb
-            --spawns ${CMAKE_SOURCE_DIR}/tests/assets/spawns/ground.txt
+            --spawns ${CMAKE_SOURCE_DIR}/tests/assets/spawns/ground.txt --audio ${CMAKE_SOURCE_DIR}/tests/assets/audio/ground.txt
             --output ${CMAKE_BINARY_DIR}/cooked_test/ground_spawns --name ground --source-class production --platform desktop
             --texture-format rgba8 --no-hlod --no-pvs)
   set_tests_properties(te_cooker_ground_spawns PROPERTIES FIXTURES_SETUP ground_pak
-                       PASS_REGULAR_EXPRESSION "spawn 'spawns/ground': 4 NPC .* \\(1 theo nhiem vu\\); do nen 3 \\(1 tren san\\), 0 khong do, 6 tam giac")
+                       PASS_REGULAR_EXPRESSION "spawn 'spawns/ground': 4 NPC .* \\(1 theo nhiem vu\\); do nen 3 \\(1 tren san\\), 0 khong do, 6 tam giac.*audio: 1 bank, 1 clip \\(0.0 MB\\), 2 nguon dat, 0 thieu")
   # cung lan cook: collision/ground (1 shape 6 tam giac) + navmesh/ground (Recast: dat 40 m + san + mai -> >= 10 poly);
   # te_tests (test_physics.cpp) doc pak nay qua fixture ground_pak
   add_test(NAME te_cooker_ground_physics

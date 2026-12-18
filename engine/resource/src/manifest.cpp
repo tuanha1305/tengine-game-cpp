@@ -206,14 +206,25 @@ bool PakSetWriter::build(const char* baseName, Output& out) {
             return false;
         }
     }
-    // "spawns/<zone>", "collision/<zone>", "navmesh/<zone>" thuoc zone "scenes/<zone>"; bang spawn keo theo scene prefab + clip
+    // "spawns/<zone>", "collision/<zone>", "navmesh/<zone>", "audio/<zone>[/<clip>]" thuoc zone "scenes/<zone>"; bang spawn
+    // keo theo scene prefab + clip
     for (u32 i = 0; i < n; ++i) {
         const AssetType ty = m_items[i].type;
-        if (ty != AssetType::SpawnTable && ty != AssetType::Collision && ty != AssetType::NavMesh) continue;
+        if (ty != AssetType::SpawnTable && ty != AssetType::Collision && ty != AssetType::NavMesh &&
+            ty != AssetType::AudioBank && ty != AssetType::AudioClip) {
+            continue;
+        }
         const char* path = m_strings.data() + m_items[i].pathOffset;
-        const char* stem = std::strrchr(path, '/');
         char scenePath[256];
-        std::snprintf(scenePath, sizeof(scenePath), "scenes/%s", stem ? stem + 1 : path);
+        if (ty == AssetType::AudioClip) { // audio/<zone>/<clip>: zone = doan giua (clip "audio/<ten>" khong zone -> pak chung)
+            const char* first = std::strchr(path, '/');
+            const char* second = first ? std::strchr(first + 1, '/') : nullptr;
+            if (!second) continue;
+            std::snprintf(scenePath, sizeof(scenePath), "scenes/%.*s", static_cast<int>(second - first - 1), first + 1);
+        } else {
+            const char* stem = std::strrchr(path, '/');
+            std::snprintf(scenePath, sizeof(scenePath), "scenes/%s", stem ? stem + 1 : path);
+        }
         const u32* zoneItem = m_index.find(makeAssetId(scenePath));
         u32 zi = kNone;
         for (u32 z = 0; z < zoneCount && zoneItem; ++z) {

@@ -3,5 +3,5 @@ te_add_module(world
   HEADERS include/te/world/world.h include/te/world/npc_spawner.h include/te/world/entity.h
           include/te/world/components.h include/te/world/transform.h include/te/world/camera.h
           include/te/world/input_map.h include/te/world/character.h
-  PUBLIC_DEPS te::core te::platform te::resource te::renderer te::physics EnTT::EnTT
+  PUBLIC_DEPS te::core te::platform te::resource te::renderer te::physics te::audio EnTT::EnTT
 )

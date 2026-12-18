@@ -15,6 +15,8 @@ const char* assetTypeName(AssetType t) {
     case AssetType::SpawnTable: return "spawn_table";
     case AssetType::Collision: return "collision";
     case AssetType::NavMesh: return "navmesh";
+    case AssetType::AudioClip: return "audioclip";
+    case AssetType::AudioBank: return "audiobank";
     default: return "unknown";
     }
 }
