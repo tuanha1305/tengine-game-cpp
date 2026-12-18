@@ -282,6 +282,23 @@ TEST_CASE("script: binding te.ui (man hinh ui/test, headless) + su kien ui:<Hand
         end
         te.on("ui:OnGo", function(s, idx) assert(s == S); taps += 1 end)
         te.on("ui:OnRow", function(s, idx) assert(s == S); rowIndex = idx end)
+        -- o nhap: onChange/onSubmit nhan (screen, text); te.ui.value doc/dat, focus/blur/focused
+        typed = ""
+        submitted = nil
+        te.on("ui:OnTyping", function(s, text) assert(s == S); typed = text end)
+        te.on("ui:OnChat", function(s, text)
+            assert(s == S)
+            submitted = text .. "|" .. te.ui.value(S, te.ui.find(S, "chat"))
+            te.ui.value(S, te.ui.find(S, "chat"), "") -- xoa o sau khi gui
+            te.ui.blur()
+        end)
+        function checkInput()
+            assert(typed == "hi", "typed " .. typed)
+            assert(submitted == "hi|hi", "submitted " .. tostring(submitted))
+            assert(te.ui.value(S, te.ui.find(S, "chat")) == "", "da xoa")
+            assert(te.ui.focused() == false, "da bo focus")
+            assert(te.ui.focus(S, te.ui.find(S, "chat")) and te.ui.focused(), "focus lai")
+        end
     )");
     REQUIRE(m.isValid());
     CHECK(sys.callFunction(m, "open", Span<const f64>(std::initializer_list<f64>{static_cast<f64>(sh.value)}.begin(), 1)));
@@ -302,6 +319,13 @@ TEST_CASE("script: binding te.ui (man hinh ui/test, headless) + su kien ui:<Hand
     uiSys.pointer(lr.x + 10.0f, lr.y + 44.0f + 5.0f, false);
     sys.update(0.016f);
     CHECK(sys.callFunction(m, "check", Span<const f64>(std::initializer_list<f64>{1.0, 1.0}.begin(), 2)));
+    CHECK(sys.stats().errors == 0);
+    // o nhap: focus -> go "hi" -> Enter: hook nhan text, script xoa + bo focus
+    REQUIRE(uiSys.focus(sh, uiSys.find(sh, "chat")));
+    CHECK(uiSys.textInput("hi"));
+    CHECK(uiSys.key(ui::UiKey::Enter));
+    sys.update(0.016f);
+    CHECK(sys.callFunction(m, "checkInput", Span<const f64>()));
     CHECK(sys.stats().errors == 0);
     sys.shutdown();
     uiSys.shutdown();

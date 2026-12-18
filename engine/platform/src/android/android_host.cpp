@@ -3,8 +3,11 @@
 #include <te/platform/android_host.h>
 
 #include <android/input.h>
+#include <android/keycodes.h>
+#include <game-text-input/gametextinput.h>
 #include <android/looper.h>
 #include <jni.h>
+#include <cstring>
 #include <android/native_window.h>
 #include <game-activity/native_app_glue/android_native_app_glue.h>
 
@@ -120,6 +123,16 @@ void AndroidHost::handleCmd(int32_t cmd) {
         m_destroyed = true;
         emit(AndroidEvent::Destroy);
         break;
+    case APP_CMD_EDITOR_ACTION: // nut Enter/Gui/Xong tren ban phim ao (IME_ACTION_*)
+        m_imeEnter = true;
+        break;
+    case APP_CMD_SOFTWARE_KB_VIS_CHANGED: // nguoi dung dong ban phim (Back) -> bao app bo focus o nhap
+        if (m_softKeyboard && m_app->activity && !GameActivity_isSoftwareKeyboardVisible(m_app->activity)) {
+            m_softKeyboard = false;
+            m_imeDismissed = true;
+            TE_LOG_INFO("android", "ban phim ao: nguoi dung dong");
+        }
+        break;
     default: break;
     }
 }
@@ -184,11 +197,72 @@ bool AndroidHost::pollEvents(bool block) {
         if (ib->motionEventsCount) {
             android_app_clear_motion_events(ib);
         }
+        for (u64 i = 0; i < ib->keyEventsCount; ++i) {
+            const GameActivityKeyEvent& k = ib->keyEvents[i];
+            if (k.action == AKEY_EVENT_ACTION_DOWN && (k.keyCode == AKEYCODE_ENTER || k.keyCode == AKEYCODE_NUMPAD_ENTER)) {
+                m_imeEnter = true;
+            }
+        }
         if (ib->keyEventsCount) {
             android_app_clear_key_events(ib);
         }
     }
+    // IME (GameTextInput) sua van ban: glue dat co textInputState, doc trang thai moi qua callback dong bo.
+    if (m_app->textInputState && m_app->activity) {
+        m_app->textInputState = 0;
+        GameActivity_getTextInputState(m_app->activity, &AndroidHost::imeStateCb, this);
+    }
     return !m_destroyed;
+}
+
+void AndroidHost::imeStateCb(void* ctx, const GameTextInputState* state) {
+    AndroidHost* self = static_cast<AndroidHost*>(ctx);
+    if (!self || !state) return;
+    const char* src = state->text_UTF8 ? state->text_UTF8 : "";
+    usize n = state->text_length > 0 ? static_cast<usize>(state->text_length) : 0;
+    if (n >= sizeof(self->m_imeText)) n = sizeof(self->m_imeText) - 1;
+    // IME bao Enter bang ky tu xuong dong trong van ban (mot so ban phim): coi nhu Enter + bo ky tu.
+    char buf[sizeof(self->m_imeText)];
+    usize out = 0;
+    for (usize i = 0; i < n; ++i) {
+        if (src[i] == '\n') {
+            self->m_imeEnter = true;
+            continue;
+        }
+        buf[out++] = src[i];
+    }
+    buf[out] = '\0';
+    if (std::strcmp(buf, self->m_imeText) != 0) {
+        std::memcpy(self->m_imeText, buf, out + 1);
+        self->m_imeChanged = true;
+    }
+}
+
+void AndroidHost::setSoftKeyboard(bool on) {
+    if (on == m_softKeyboard || !m_app || !m_app->activity) return;
+    m_softKeyboard = on;
+    if (on) {
+        GameActivity_setImeEditorInfo(m_app->activity, TYPE_CLASS_TEXT, IME_ACTION_SEND, IME_FLAG_NO_FULLSCREEN);
+        GameActivity_showSoftInput(m_app->activity, 0);
+    } else {
+        GameActivity_hideSoftInput(m_app->activity, 0);
+    }
+    TE_LOG_INFO("android", "ban phim ao: %s", on ? "hien" : "an");
+}
+
+void AndroidHost::setImeText(const char* utf8) {
+    if (!m_app || !m_app->activity) return;
+    const char* s = utf8 ? utf8 : "";
+    usize n = std::strlen(s);
+    if (n >= sizeof(m_imeText)) n = sizeof(m_imeText) - 1;
+    std::memcpy(m_imeText, s, n);
+    m_imeText[n] = '\0';
+    GameTextInputState st;
+    st.text_UTF8 = m_imeText;
+    st.text_length = static_cast<int32_t>(n);
+    st.selection.start = st.selection.end = static_cast<int32_t>(n);
+    st.composingRegion.start = st.composingRegion.end = SPAN_UNDEFINED;
+    GameActivity_setTextInputState(m_app->activity, &st);
 }
 
 const char* AndroidHost::internalDataPath() const {

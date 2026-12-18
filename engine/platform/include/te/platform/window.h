@@ -42,6 +42,9 @@ public:
         m_hook = hook;
         m_hookUser = user;
     }
+    // Bat/tat nhan chu go (SDL_StartTextInput): khi bat, InputState::text nhan UTF-8 moi frame (o nhap UI dang focus).
+    void setTextInput(bool on);
+    bool textInput() const noexcept { return m_textInput; }
 
     // Vulkan
     Span<const char* const> vulkanInstanceExtensions() const;
@@ -65,6 +68,7 @@ private:
     void* m_glContext = nullptr; // SDL_GLContext
     InputState m_input;
     EventHook m_hook = nullptr;
+    bool m_textInput = false;
     void* m_hookUser = nullptr;
     u32 m_width = 0, m_height = 0, m_pixelWidth = 0, m_pixelHeight = 0;
 };

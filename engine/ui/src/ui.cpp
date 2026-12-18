@@ -255,6 +255,20 @@ struct UiSystem::Impl {
     bool ptrDown = false, ptrScrolled = false;
     f32 ptrX = 0.0f, ptrY = 0.0f, ptrStartX = 0.0f, ptrStartY = 0.0f, ptrLastX = 0.0f, ptrLastY = 0.0f;
     u32 capScreen = ~0u, capWidget = kUiNoWidget;
+    // o Input dang focus (chu go vao day); caretTime de nhay con tro
+    u32 focusScreen = ~0u, focusWidget = kUiNoWidget;
+    f32 caretTime = 0.0f;
+    bool hasFocus() const {
+        return focusScreen < screens.size() && screens[focusScreen].alive && focusWidget < screens[focusScreen].widgets.size() &&
+               screens[focusScreen].widgets[focusWidget].d.type == static_cast<u8>(UiNodeType::Input);
+    }
+    void blur() {
+        focusScreen = ~0u;
+        focusWidget = kUiNoWidget;
+    }
+    static bool textLike(u8 type) {
+        return type == static_cast<u8>(UiNodeType::Text) || type == static_cast<u8>(UiNodeType::Button) || type == static_cast<u8>(UiNodeType::Input);
+    }
 
     f32 dp() const { return owner->m_dp; }
 
@@ -486,8 +500,8 @@ struct UiSystem::Impl {
         setPos(d.bottom, YGEdgeBottom);
         if (d.gap != 0.0f) YGNodeStyleSetGap(n, YGGutterAll, d.gap);
         if (d.aspectRatio > 0.0f) YGNodeStyleSetAspectRatio(n, d.aspectRatio);
-        if (d.type == static_cast<u8>(UiNodeType::Text) || d.type == static_cast<u8>(UiNodeType::Button)) {
-            // Button co chu: do theo chu khi khong co kich thuoc
+        if (textLike(d.type)) {
+            // Button/Input co chu: do theo chu khi khong co kich thuoc
             YGNodeSetMeasureFunc(n, &Impl::measureText);
         }
         YGNodeStyleSetDisplay(n, w.visible ? YGDisplayFlex : YGDisplayNone);
@@ -626,7 +640,7 @@ struct UiSystem::Impl {
         s.arena.pushBack('\0');
         s.nodeCount = static_cast<u32>(nodes.size());
         for (u32 i = 0; i < nodes.size(); ++i) {
-            initWidget(s, si, i, nodes[i], v.string(nodes[i].textOffset));
+            initWidget(s, si, i, nodes[i], nodes[i].type == static_cast<u8>(UiNodeType::Input) ? "" : v.string(nodes[i].textOffset));
         }
         for (u32 i = 0; i < nodes.size(); ++i) {
             const u16 p = nodes[i].parent;
@@ -698,6 +712,7 @@ struct UiSystem::Impl {
             capScreen = ~0u;
             capWidget = kUiNoWidget;
         }
+        if (focusScreen < screens.size() && &screens[focusScreen] == &s) blur();
     }
 
     // --- view model ---
@@ -974,13 +989,14 @@ struct UiSystem::Impl {
         }
         return kUiNoWidget;
     }
-    void pushEvent(UiEventType type, u32 si, u32 wi, i32 index, const char* handler) {
+    void pushEvent(UiEventType type, u32 si, u32 wi, i32 index, const char* handler, const char* text = nullptr) {
         UiEvent e;
         e.type = type;
         e.screen = handleOf(si, screens[si].gen);
         e.widget = wi;
         e.index = index;
         std::snprintf(e.handler, sizeof(e.handler), "%s", handler ? handler : "");
+        if (text) std::snprintf(e.text, sizeof(e.text), "%s", text);
         events.pushBack(e);
         ++owner->m_stats.events;
     }
@@ -1036,10 +1052,13 @@ struct UiSystem::Impl {
             for (u32 i = 0; i < 3; ++i) quad(xs[i], ys[j], xs[i + 1], ys[j + 1], us[i], vs4[j], us[i + 1], vs4[j + 1], color);
         }
     }
-    void drawText(const Screen& s, const Widget& w, const UiRect& r, u32 color, const Clip& clip) {
+    // textOverride: ve chuoi khac chu cua widget (placeholder/mat khau). caretX/Y/H: vi tri cuoi chu (con tro Input);
+    // chuoi rong + caret -> chi tinh vi tri dau dong, khong ve.
+    void drawText(const Screen& s, const Widget& w, const UiRect& r, u32 color, const Clip& clip, const char* textOverride = nullptr,
+                  f32* caretX = nullptr, f32* caretY = nullptr, f32* caretH = nullptr) {
         if (!fontCount) return;
-        const char* text = s.arena.data() + w.textOff;
-        if (!text[0]) return;
+        const char* text = textOverride ? textOverride : s.arena.data() + w.textOff;
+        if (!text[0] && !caretX) return;
         const f32 dpv = dp();
         const u32 font = fontByName(str(s, w.d.fontOffset));
         const u32 sizePx = max(1u, static_cast<u32>(w.d.fontSize * dpv + 0.5f));
@@ -1048,10 +1067,17 @@ struct UiSystem::Impl {
         layoutText(font, sizePx, text, std::strlen(text), boxW > 0.0f ? boxW : -1.0f, w.d.maxLines,
                    (w.d.flags & resource::UiNodeFlag_Ellipsis) != 0, lineScratch);
         const SizeMetrics m = metricsFor(font, sizePx);
-        const f32 totalH = static_cast<f32>(lineScratch.size()) * m.lineHeight;
+        const usize nLines = lineScratch.empty() ? 1u : lineScratch.size();
+        const f32 totalH = static_cast<f32>(nLines) * m.lineHeight;
         f32 y = r.y + padT;
         if (w.d.valign == 1) y += (boxH - totalH) * 0.5f;
         else if (w.d.valign == 2) y += boxH - totalH;
+        if (caretX) {
+            *caretX = floor(r.x + padL + (w.d.textAlign == 1 ? boxW * 0.5f : w.d.textAlign == 2 ? boxW : 0.0f) + 0.5f);
+            *caretY = y;
+            *caretH = m.lineHeight;
+        }
+        if (!text[0]) return;
         batch(1, true, clip);
         const f32 inv = 1.0f / static_cast<f32>(atlasSize);
         for (const TextLine& ln : lineScratch) {
@@ -1085,6 +1111,10 @@ struct UiSystem::Impl {
                     put('.');
                 }
             }
+            if (caretX) {
+                *caretX = x;
+                *caretY = y;
+            }
             y += m.lineHeight;
         }
     }
@@ -1110,6 +1140,8 @@ struct UiSystem::Impl {
         if (w.d.type == static_cast<u8>(UiNodeType::Image) && w.texImage != ~0u) drawImage(r, w.texImage, w.d.slice, tint, clip);
         if (w.d.type == static_cast<u8>(UiNodeType::Text) || w.d.type == static_cast<u8>(UiNodeType::Button)) {
             drawText(s, w, r, mulAlpha(w.d.color, opacity), clip);
+        } else if (w.d.type == static_cast<u8>(UiNodeType::Input)) {
+            drawInput(s, wi, r, opacity, clip);
         }
         if (w.d.type == static_cast<u8>(UiNodeType::List)) {
             const Clip lc = clipIntersect(clip, Clip{r.x, r.y, r.x + r.w, r.y + r.h});
@@ -1118,6 +1150,36 @@ struct UiSystem::Impl {
             return;
         }
         for (u32 c = w.firstChild; c != kUiNoWidget; c = s.widgets[c].nextSibling) drawWidget(s, c, clip, opacity);
+    }
+
+    // Input: gia tri (hoac placeholder mo khi rong; mat khau -> '*'), con tro nhay 0,6/1 s khi focus.
+    void drawInput(const Screen& s, u32 wi, const UiRect& r, f32 opacity, const Clip& clip) {
+        const Widget& w = s.widgets[wi];
+        const bool foc = focusScreen < screens.size() && &screens[focusScreen] == &s && focusWidget == wi;
+        const char* val = s.arena.data() + w.textOff;
+        f32 cx = r.x, cy = r.y, ch = r.h;
+        if (!val[0]) {
+            const resource::UiLayoutView v = resource::UiLayoutView::parse(s.blob.span());
+            drawText(s, w, r, mulAlpha(w.d.color, opacity * 0.45f), clip, v.string(w.d.textOffset));
+            drawText(s, w, r, 0, clip, "", &cx, &cy, &ch); // chi lay vi tri dau dong
+        } else {
+            char masked[256];
+            const char* shown = val;
+            if (w.d.flags & resource::UiNodeFlag_Password) {
+                usize n = 0;
+                for (const char* p = val; *p && n + 1 < sizeof(masked); ++p) {
+                    if ((static_cast<u8>(*p) & 0xC0u) != 0x80u) masked[n++] = '*';
+                }
+                masked[n] = '\0';
+                shown = masked;
+            }
+            drawText(s, w, r, mulAlpha(w.d.color, opacity), clip, shown, &cx, &cy, &ch);
+        }
+        if (foc && caretTime - floor(caretTime) < 0.6f) {
+            batch(0, false, clip);
+            const f32 cw = max(1.0f, floor(dp() + 0.5f));
+            quad(cx, cy, cx + cw, cy + ch, 0.5f, 0.5f, 0.5f, 0.5f, mulAlpha(w.d.color, opacity));
+        }
     }
 
     bool initGpu() {
@@ -1581,9 +1643,11 @@ bool UiSystem::pointer(f32 x, f32 y, bool down) {
         } else if (im->hitAny(x, y, false, si, wi)) {
             im->capScreen = si; // tren panel: giu de app khong nhan click
             im->capWidget = kUiNoWidget;
+            im->blur();
         } else {
             im->capScreen = ~0u;
             im->capWidget = kUiNoWidget;
+            im->blur();
         }
     }
     const bool captured = im->capScreen != ~0u;
@@ -1613,7 +1677,11 @@ bool UiSystem::pointer(f32 x, f32 y, bool down) {
             if (!im->ptrScrolled && im->contains(w.rect, x, y)) {
                 const resource::UiLayoutView v = resource::UiLayoutView::parse(s.blob.span());
                 const u32 lw = im->listAncestor(s, im->capWidget);
-                if (w.d.type == static_cast<u8>(UiNodeType::Button) && w.itemIndex < 0) {
+                if (w.d.type == static_cast<u8>(UiNodeType::Input)) {
+                    im->focusScreen = im->capScreen; // tap vao o nhap = focus (nut khac khong bo focus -> nut "Gui" doc duoc chu)
+                    im->focusWidget = im->capWidget;
+                    im->caretTime = 0.0f;
+                } else if (w.d.type == static_cast<u8>(UiNodeType::Button) && w.itemIndex < 0) {
                     im->pushEvent(UiEventType::Tap, im->capScreen, im->capWidget, -1, v.string(w.d.onTapOffset));
                 } else if (lw != kUiNoWidget) {
                     // hang cua List: index theo hang chua diem
@@ -1657,11 +1725,135 @@ bool UiSystem::pollEvent(UiEvent& out) {
     return true;
 }
 
+// --- Input ---
+bool UiSystem::focused() const noexcept { return m_impl && m_impl->hasFocus(); }
+
+bool UiSystem::focus(ScreenHandle h, u32 wi) {
+    const u32 si = m_impl ? m_impl->screenIndex(h) : ~0u;
+    if (si == ~0u || wi >= m_impl->screens[si].widgets.size()) return false;
+    if (m_impl->screens[si].widgets[wi].d.type != static_cast<u8>(UiNodeType::Input)) return false;
+    m_impl->focusScreen = si;
+    m_impl->focusWidget = wi;
+    m_impl->caretTime = 0.0f;
+    return true;
+}
+
+void UiSystem::blur() {
+    if (m_impl) m_impl->blur();
+}
+
+bool UiSystem::setInputText(ScreenHandle h, u32 wi, const char* text) {
+    const u32 si = m_impl ? m_impl->screenIndex(h) : ~0u;
+    if (si == ~0u || wi >= m_impl->screens[si].widgets.size()) return false;
+    Impl::Screen& s = m_impl->screens[si];
+    if (s.widgets[wi].d.type != static_cast<u8>(UiNodeType::Input)) return false;
+    m_impl->setWidgetText(s, wi, text ? text : "");
+    return true;
+}
+
+const char* UiSystem::focusedText() const noexcept {
+    if (!m_impl || !m_impl->hasFocus()) return "";
+    const Impl::Screen& s = m_impl->screens[m_impl->focusScreen];
+    return s.arena.data() + s.widgets[m_impl->focusWidget].textOff;
+}
+
+bool UiSystem::setFocusedText(const char* text) {
+    Impl* im = m_impl;
+    if (!im || !im->hasFocus()) return false;
+    Impl::Screen& s = im->screens[im->focusScreen];
+    Impl::Widget& w = s.widgets[im->focusWidget];
+    const usize maxLen = w.d.maxLength ? w.d.maxLength : 255u;
+    char buf[512];
+    usize n = 0;
+    const char* src = text ? text : "";
+    const usize len = std::strlen(src);
+    for (usize i = 0; i < len;) { // cat theo ky tu UTF-8 nguyen ven, bo ky tu dieu khien
+        u32 cp = 0;
+        const usize adv = decodeUtf8(src + i, len - i, cp);
+        if (adv == 0) break;
+        if (cp >= 0x20 && cp != 0x7F) {
+            if (n + adv > maxLen || n + adv > sizeof(buf) - 1) break;
+            std::memcpy(buf + n, src + i, adv);
+            n += adv;
+        }
+        i += adv;
+    }
+    buf[n] = '\0';
+    if (std::strcmp(buf, s.arena.data() + w.textOff) == 0) return true;
+    im->setWidgetText(s, im->focusWidget, buf);
+    im->caretTime = 0.0f;
+    const resource::UiLayoutView v = resource::UiLayoutView::parse(s.blob.span());
+    if (w.d.onItemTapOffset) im->pushEvent(UiEventType::Change, im->focusScreen, im->focusWidget, -1, v.string(w.d.onItemTapOffset), buf);
+    return true;
+}
+
+bool UiSystem::textInput(const char* utf8) {
+    Impl* im = m_impl;
+    if (!im || !utf8 || !im->hasFocus()) return false;
+    Impl::Screen& s = im->screens[im->focusScreen];
+    Impl::Widget& w = s.widgets[im->focusWidget];
+    const char* cur = s.arena.data() + w.textOff;
+    const usize maxLen = w.d.maxLength ? w.d.maxLength : 255u;
+    char buf[512];
+    usize n = std::strlen(cur);
+    if (n > sizeof(buf) - 1) n = sizeof(buf) - 1;
+    std::memcpy(buf, cur, n);
+    const usize inLen = std::strlen(utf8);
+    for (usize i = 0; i < inLen;) {
+        u32 cp = 0;
+        const usize adv = decodeUtf8(utf8 + i, inLen - i, cp);
+        if (adv == 0) break;
+        if (cp >= 0x20 && cp != 0x7F) { // bo ky tu dieu khien (Enter/Tab di qua key())
+            if (n + adv > maxLen || n + adv > sizeof(buf) - 1) break;
+            std::memcpy(buf + n, utf8 + i, adv);
+            n += adv;
+        }
+        i += adv;
+    }
+    buf[n] = '\0';
+    if (std::strcmp(buf, cur) == 0) return true;
+    im->setWidgetText(s, im->focusWidget, buf);
+    im->caretTime = 0.0f;
+    const resource::UiLayoutView v = resource::UiLayoutView::parse(s.blob.span());
+    if (w.d.onItemTapOffset) im->pushEvent(UiEventType::Change, im->focusScreen, im->focusWidget, -1, v.string(w.d.onItemTapOffset), buf);
+    return true;
+}
+
+bool UiSystem::key(UiKey k) {
+    Impl* im = m_impl;
+    if (!im || !im->hasFocus()) return false;
+    Impl::Screen& s = im->screens[im->focusScreen];
+    Impl::Widget& w = s.widgets[im->focusWidget];
+    const char* cur = s.arena.data() + w.textOff;
+    const resource::UiLayoutView v = resource::UiLayoutView::parse(s.blob.span());
+    switch (k) {
+    case UiKey::Backspace: {
+        usize n = std::strlen(cur);
+        if (n == 0) return true;
+        do {
+            --n;
+        } while (n > 0 && (static_cast<u8>(cur[n]) & 0xC0u) == 0x80u); // lui het byte noi tiep UTF-8
+        char buf[512];
+        if (n > sizeof(buf) - 1) n = sizeof(buf) - 1;
+        std::memcpy(buf, cur, n);
+        buf[n] = '\0';
+        im->setWidgetText(s, im->focusWidget, buf);
+        im->caretTime = 0.0f;
+        if (w.d.onItemTapOffset) im->pushEvent(UiEventType::Change, im->focusScreen, im->focusWidget, -1, v.string(w.d.onItemTapOffset), buf);
+        return true;
+    }
+    case UiKey::Enter: im->pushEvent(UiEventType::Submit, im->focusScreen, im->focusWidget, -1, v.string(w.d.onTapOffset), cur); return true;
+    case UiKey::Escape: im->blur(); return true;
+    }
+    return false;
+}
+
 // --- frame ---
 void UiSystem::update(f32 dt, u32 width, u32 height) {
-    TE_UNUSED(dt);
     Impl* im = m_impl;
     if (!im) return;
+    im->caretTime += max(dt, 0.0f);
+    if (im->caretTime > 1000.0f) im->caretTime -= 1000.0f;
     Stopwatch sw;
     if (im->cfg.dpScale <= 0.0f && width && height) {
         const f32 s = clamp(min(static_cast<f32>(width) / 1280.0f, static_cast<f32>(height) / 720.0f), 0.5f, 4.0f);
@@ -1671,7 +1863,7 @@ void UiSystem::update(f32 dt, u32 width, u32 height) {
                 if (!sc.alive) continue;
                 sc.layoutDirty = true;
                 for (Impl::Widget& w : sc.widgets) {
-                    if (w.yg && (w.d.type == static_cast<u8>(UiNodeType::Text) || w.d.type == static_cast<u8>(UiNodeType::Button))) YGNodeMarkDirty(w.yg);
+                    if (w.yg && Impl::textLike(w.d.type)) YGNodeMarkDirty(w.yg);
                 }
             }
         }

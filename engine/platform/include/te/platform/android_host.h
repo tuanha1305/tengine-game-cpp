@@ -9,6 +9,7 @@
 
 struct android_app;
 struct ANativeWindow;
+struct GameTextInputState;
 
 namespace te::platform {
 
@@ -55,11 +56,36 @@ public:
     void* jniEnv();
     void* javaActivity() const;
 
+    // Ban phim ao (GameTextInput): bat/tat khi o nhap UI co focus. Van ban IME giu trong host (UTF-8, toi da 255 B):
+    // setImeText() dong bo chu cua o nhap sang IME (dat con tro cuoi); takeImeTextChanged() true 1 lan khi IME sua
+    // (doc imeText()); takeImeEnter() true 1 lan khi nguoi dung bam Enter/Done tren ban phim.
+    void setSoftKeyboard(bool on);
+    bool softKeyboard() const noexcept { return m_softKeyboard; }
+    void setImeText(const char* utf8);
+    const char* imeText() const noexcept { return m_imeText; }
+    bool takeImeTextChanged() noexcept {
+        const bool c = m_imeChanged;
+        m_imeChanged = false;
+        return c;
+    }
+    bool takeImeEnter() noexcept {
+        const bool e = m_imeEnter;
+        m_imeEnter = false;
+        return e;
+    }
+    // true 1 lan khi nguoi dung tu dong ban phim (Back): app nen bo focus o nhap.
+    bool takeImeDismissed() noexcept {
+        const bool d = m_imeDismissed;
+        m_imeDismissed = false;
+        return d;
+    }
+
 private:
     static void onAppCmd(android_app* app, int32_t cmd);
     void handleCmd(int32_t cmd);
     void emit(AndroidEvent e);
     void refreshSize();
+    static void imeStateCb(void* ctx, const GameTextInputState* state);
 
     android_app* m_app = nullptr;
     ANativeWindow* m_window = nullptr;
@@ -70,6 +96,8 @@ private:
     bool m_resumed = false, m_focused = false, m_destroyed = false;
     void* m_jniEnv = nullptr;
     bool m_jniAttached = false;
+    char m_imeText[256] = {};
+    bool m_softKeyboard = false, m_imeChanged = false, m_imeEnter = false, m_imeDismissed = false;
 };
 
 } // namespace te::platform

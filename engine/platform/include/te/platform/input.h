@@ -7,7 +7,7 @@ namespace te::platform {
 
 enum class KeyCode : u16 {
     Unknown = 0, Escape, Space, Enter, Tab, Left, Right, Up, Down, W, A, S, D, Q, E, F1, F2, F3, F4, F5,
-    Num1, Num2, Num3, Num4, Count
+    Num1, Num2, Num3, Num4, Backspace, Count
 };
 
 struct InputState {
@@ -18,6 +18,7 @@ struct InputState {
     bool quitRequested = false;
     bool resized = false;
     bool minimized = false;
+    char text[32] = {}; // chu go trong frame nay (UTF-8, khi Window::setTextInput(true)); rong = khong co
 };
 
 } // namespace te::platform

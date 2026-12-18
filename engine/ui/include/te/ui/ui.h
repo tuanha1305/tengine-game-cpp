@@ -35,14 +35,17 @@ struct FontHandle {
 };
 inline constexpr u32 kUiNoWidget = ~0u;
 
-enum class UiEventType : u8 { Tap = 0, ItemTap };
+enum class UiEventType : u8 { Tap = 0, ItemTap, Submit, Change };
 struct UiEvent {
     UiEventType type = UiEventType::Tap;
     ScreenHandle screen;
     u32 widget = kUiNoWidget;
     i32 index = -1;        // ItemTap: chi so item trong List
-    char handler[32] = {}; // onTap / onItemTap trong XML
+    char handler[32] = {}; // onTap / onItemTap / onSubmit / onChange trong XML
+    char text[160] = {};   // Submit / Change: noi dung o Input (UTF-8, cat neu dai)
 };
+// Phim dieu khien cho o Input dang focus (chu thuong di qua textInput()).
+enum class UiKey : u8 { Backspace = 0, Enter, Escape };
 
 // Item cua List: cac truong "item.<key>" ma template binding doc.
 struct UiField {
@@ -107,6 +110,16 @@ public:
     // dang giu con tro (bam xuong tren widget) de app bo qua click/keo. Su kien doc bang pollEvent. ---
     TE_API bool pointer(f32 x, f32 y, bool down);
     TE_API void wheel(f32 x, f32 y, f32 deltaLines);
+    // O nhap (Input): tap vao o = focus (host mo ban phim ao khi focused()), chu go vao textInput (UTF-8, bo ky tu dieu
+    // khien), Backspace xoa 1 ky tu, Enter -> su kien Submit(onSubmit, text), Escape bo focus. Moi lan chu doi -> Change(onChange).
+    TE_API bool textInput(const char* utf8);     // false = khong co o nao focus
+    TE_API bool key(UiKey k);                     // false = khong co o nao focus
+    TE_API bool focused() const noexcept;         // dang co o Input focus
+    TE_API bool focus(ScreenHandle s, u32 inputWidget);
+    TE_API void blur();
+    TE_API bool setInputText(ScreenHandle s, u32 inputWidget, const char* text); // dat gia tri (khong phat Change)
+    TE_API const char* focusedText() const noexcept; // gia tri o dang focus ("" neu khong co)
+    TE_API bool setFocusedText(const char* text);    // IME Android: dat toan bo noi dung o dang focus (phat Change)
     TE_API bool hitTest(f32 x, f32 y) const; // tren widget nhin thay (co nen/anh/bat tap)
     TE_API bool pollEvent(UiEvent& out);
 

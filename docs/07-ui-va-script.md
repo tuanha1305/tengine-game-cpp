@@ -70,7 +70,7 @@
 | `Text` | Chữ | `text`, `font`, `size`, `color`, `align`, `maxLines`, `ellipsis`, `outline`, `shadow`, `rich` |
 | `Button` | Image/Text + state | `text`, `image`, `pressedTint`, `disabledTint`, `enabled`, `onTap`, `onLongPress` |
 | `Toggle`, `Slider`, `ProgressBar` | Điều khiển cơ bản | `value`, `min`, `max`, `onChange`, `fillImage` |
-| `Input` | Ô nhập (IME native qua platform) | `placeholder`, `maxLength`, `password`, `onSubmit`, `onChange` |
+| `Input` | Ô nhập (IME native qua platform). *Đã làm:* `placeholder` (`@str`), `maxLength` (0 = 255), `password` (`*`), `onSubmit` → `ui:<Handler>(screen, text)` khi Enter/Done, `onChange` mỗi lần sửa; desktop SDL3 text input + Backspace/Esc, Android bàn phím ảo GameTextInput (`AndroidHost::setSoftKeyboard/setImeText`); con trỏ nhấp nháy, chạm ngoài = bỏ focus, phím scene bị chặn khi đang nhập | `placeholder`, `maxLength`, `password`, `onSubmit`, `onChange` |
 | `ScrollView` | Cuộn 1 trục | `orientation`, `inertia`, `scrollbar` |
 | `List` / `Grid` | Danh sách ảo hoá | `items`, `itemTemplate`, `virtualized`, `spacing`, `columns`, `onItemTap` |
 | `TabBar` | Tab | `items`, `selected`, `onChange` |
@@ -207,7 +207,7 @@ return Shop
 | `Timer` | `after(s, fn)`, `every(s, fn)`, coroutine `wait(s)` cho quest script |
 | `Str` | `get(key, ...)` localization + format |
 
-*Đã làm (binding tay, chưa codegen):* `te.log/warn/time/dt/on/emit/schedule/every/cancel`, `te.cvar`, `te.world.*`, `te.audio.*`, `te.ui.*`, `te.vfx.*` (trong `te_script`); tầng framework (roadmap 71) đăng ký thêm qua `ScriptConfig::registerExtra`: `te.net.state()/rtt()/ownId()/entities()/entity(id)/position(id)/name(id)/hp(id)/chat(text, kênh)/send(id, bytes)` và `te.combat.define{ {id, name, cooldownMs, range, castMs, baseDamage, vfxCast, vfxHit, anim}, ... }/skills()/skill(id)/cast(id) → ok, lý do/target()/setTarget(id)/cycleTarget([tầm])/cooldown(id)`; sự kiện `combat:target(netId)`, `combat:cast(skillId, targetId)`, `combat:hit(caster, target, damage, skillId)`, `combat:reject(skillId, mã)`, `net:stage(tên)`, `net:chat(from, text, kênh)`. Ví dụ `samples/10_scene_viewer/scripts/combat.luau`.
+*Đã làm (binding tay, chưa codegen):* `te.log/warn/time/dt/on/emit/schedule/every/cancel`, `te.cvar`, `te.world.*`, `te.audio.*`, `te.ui.*` (`open/close/set/setItems/find/text/visible/scroll` + ô nhập `value(s, w [, text])/focus(s, w)/blur()/focused()`; sự kiện `ui:<Handler>(screen, index)` cho Tap/ItemTap và `ui:<Handler>(screen, text)` cho Submit/Change), `te.vfx.*` (trong `te_script`); tầng framework (roadmap 71) đăng ký thêm qua `ScriptConfig::registerExtra`: `te.net.state()/rtt()/ownId()/entities()/entity(id)/position(id)/name(id)/hp(id)/chat(text, kênh)/send(id, bytes)` và `te.combat.define{ {id, name, cooldownMs, range, castMs, baseDamage, vfxCast, vfxHit, anim}, ... }/skills()/skill(id)/cast(id) → ok, lý do/target()/setTarget(id)/cycleTarget([tầm])/cooldown(id)`; sự kiện `combat:target(netId)`, `combat:cast(skillId, targetId)`, `combat:hit(caster, target, damage, skillId)`, `combat:reject(skillId, mã)`, `net:stage(tên)`, `net:chat(from, text, kênh)`. Ví dụ `samples/10_scene_viewer/scripts/combat.luau`.
 
 ### 5.3 Ràng buộc hiệu năng & an toàn
 
@@ -246,6 +246,6 @@ return Shop
 | Phase | Việc |
 |---|---|
 | 1 | Batcher + Text + Image/Panel/Button, `.uib` loader, cooker XML tối thiểu, hot-reload desktop |
-| 2 | Yoga layout đầy đủ, List ảo hoá, Input IME, style/anim, Luau VM + binding codegen, ViewModel binding, editor preview |
+| 2 | Yoga layout đầy đủ, List ảo hoá, Input IME (*đã làm*, roadmap 65: SDL3 + GameTextInput), style/anim, Luau VM + binding codegen, ViewModel binding, editor preview |
 | 3 | Canvas3D, WorldAnchor, localization, hot-update pak, device remote |
 | 4 | HarfBuzz tuỳ chọn, rich text (icon inline, link), accessibility cơ bản (scale chữ) |

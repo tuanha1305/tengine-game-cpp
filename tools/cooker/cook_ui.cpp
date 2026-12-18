@@ -260,6 +260,11 @@ struct Builder {
             d.flags |= UiNodeFlag_HitTest;
             d.textAlign = 1;
             d.valign = 1;
+        } else if (tag == "Input") {
+            d.type = static_cast<u8>(UiNodeType::Input);
+            d.flags |= UiNodeFlag_HitTest | UiNodeFlag_Clip;
+            d.valign = 1;
+            d.maxLines = 1;
         } else if (tag == "List") {
             d.type = static_cast<u8>(UiNodeType::List);
             d.flags |= UiNodeFlag_HitTest | UiNodeFlag_Clip | UiNodeFlag_Virtualized;
@@ -358,6 +363,13 @@ struct Builder {
                 if (a.as_bool()) d.flags |= UiNodeFlag_Ellipsis;
             } else if (n == "onTap") d.onTapOffset = str(v);
             else if (n == "onItemTap") d.onItemTapOffset = str(v);
+            else if (n == "placeholder") d.textOffset = str(ctx.resolveStr(v)); // Input: chu mo khi rong
+            else if (n == "onSubmit") d.onTapOffset = str(v);                     // Input: Enter / nut gui
+            else if (n == "onChange") d.onItemTapOffset = str(v);                 // Input: moi lan chu doi
+            else if (n == "maxLength") d.maxLength = static_cast<u16>(a.as_uint());
+            else if (n == "password") {
+                if (a.as_bool()) d.flags |= UiNodeFlag_Password;
+            }
             else if (n == "items") {
                 if (b) bind(idx, UiBindAttr::Items, path);
             } else if (n == "spacing") d.spacing = a.as_float();

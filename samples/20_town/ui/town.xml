@@ -1,0 +1,68 @@
+<!-- Man hinh sample 20_town (cook: te_cooker --ui samples/20_town/ui; script scripts/town.luau dieu khien qua te.ui).
+     HUD goc trai, nut ben phai, chat goc duoi trai (o nhap Input + nut Gui + 2 cau nhanh), cua so tui do / NPC, hop thoai
+     NPC giua duoi. Don vi dp (720p = 1.0). -->
+<Screen name="town" layer="hud">
+  <Panel id="root" width="100%" height="100%">
+    <Column id="top" position="absolute" left="12" top="12" width="430" gap="4" padding="8" background="@tex/panel" slice="8">
+      <Row alignItems="center" justifyContent="space-between">
+        <Text text="@str/title" size="20" color="#F2E6C9"/>
+        <Text text="{{hud.zone}}" size="14" color="#D6B25E"/>
+      </Row>
+      <Text text="{{hud.info}}" size="13" color="#E8E0D0" maxLines="2" ellipsis="true"/>
+      <Text text="{{hud.town}}" size="13" color="#A8D8A0" maxLines="1" ellipsis="true"/>
+    </Column>
+    <Column id="side" position="absolute" right="12" top="120" width="120" gap="8">
+      <Button text="@str/bag" height="40" background="@tex/btn" slice="6" color="#2A1A08" size="16" onTap="OnBag"/>
+      <Button text="@str/npc" height="40" background="@tex/btn" slice="6" color="#2A1A08" size="16" onTap="OnNpcList"/>
+      <Button text="{{hud.chatBtn}}" height="40" background="@tex/btn" slice="6" color="#2A1A08" size="16" onTap="OnChatToggle"/>
+    </Column>
+    <Column id="chat" position="absolute" left="12" bottom="12" width="440" padding="8" gap="6" background="@tex/panel" slice="8" visible="{{chat.visible}}">
+      <List id="chatList" height="150" items="{{chat.items}}" itemTemplate="@tpl/chat_item" spacing="2" virtualized="true" onItemTap="OnChatItem"/>
+      <Row gap="6" alignItems="center">
+        <Input id="chatInput" flexGrow="1" height="36" placeholder="@str/chatHint" maxLength="120" background="#1A120AE0" color="#F2E6C9" size="15" padding="6" onSubmit="OnChatSubmit"/>
+        <Button text="@str/send" width="70" height="36" background="@tex/btn" slice="6" color="#2A1A08" size="15" onTap="OnChatSend"/>
+      </Row>
+      <Row gap="6">
+        <Button text="@str/quick1" flexGrow="1" height="30" background="@tex/btn" slice="6" color="#2A1A08" size="13" onTap="OnQuick1"/>
+        <Button text="@str/quick2" flexGrow="1" height="30" background="@tex/btn" slice="6" color="#2A1A08" size="13" onTap="OnQuick2"/>
+      </Row>
+    </Column>
+    <Column id="bag" position="absolute" right="140" top="120" width="300" padding="10" gap="6" background="@tex/panel" slice="8" visible="{{inv.visible}}">
+      <Row alignItems="center" justifyContent="space-between">
+        <Text text="@str/bagTitle" size="18" color="#F2E6C9"/>
+        <Text text="{{inv.info}}" size="13" color="#D6B25E"/>
+      </Row>
+      <List id="bagList" height="220" items="{{inv.items}}" itemTemplate="@tpl/inv_item" spacing="3" virtualized="true" onItemTap="OnInvItem"/>
+      <Text text="@str/bagHint" size="12" color="#B8B0A0"/>
+    </Column>
+    <Column id="npcs" position="absolute" right="140" top="120" width="300" padding="10" gap="6" background="@tex/panel" slice="8" visible="{{npcs.visible}}">
+      <Text text="@str/npcTitle" size="18" color="#F2E6C9"/>
+      <List id="npcList" height="240" items="{{npcs.items}}" itemTemplate="@tpl/npc_item" spacing="3" virtualized="true" onItemTap="OnNpc"/>
+    </Column>
+    <Column id="dlg" position="absolute" left="25%" right="25%" bottom="40" padding="12" gap="8" background="@tex/panel" slice="8" visible="{{dlg.visible}}">
+      <Text text="{{dlg.name}}" size="18" color="#D6B25E"/>
+      <Text text="{{dlg.text}}" size="15" color="#F2E6C9" maxLines="4"/>
+      <Button text="{{dlg.opt1}}" height="34" background="@tex/btn" slice="6" color="#2A1A08" size="14" visible="{{dlg.has1}}" onTap="OnDlg1"/>
+      <Button text="{{dlg.opt2}}" height="34" background="@tex/btn" slice="6" color="#2A1A08" size="14" visible="{{dlg.has2}}" onTap="OnDlg2"/>
+      <Button text="{{dlg.opt3}}" height="34" background="@tex/btn" slice="6" color="#2A1A08" size="14" visible="{{dlg.has3}}" onTap="OnDlg3"/>
+    </Column>
+  </Panel>
+  <Template name="chat_item" height="22">
+    <Row alignItems="center" gap="4">
+      <Text text="{{item.who}}" size="13" color="#D6B25E"/>
+      <Text text="{{item.text}}" size="13" color="#F2E6C9" flexGrow="1" maxLines="1" ellipsis="true"/>
+    </Row>
+  </Template>
+  <Template name="inv_item" height="34">
+    <Row background="@tex/row" slice="2" padding="6" alignItems="center" gap="6">
+      <Text text="{{item.name}}" size="15" color="#F2E6C9" flexGrow="1" maxLines="1" ellipsis="true"/>
+      <Text text="{{item.count}}" size="13" color="#D6B25E"/>
+    </Row>
+  </Template>
+  <Template name="npc_item" height="34">
+    <Row background="@tex/row" slice="2" padding="6" alignItems="center" gap="6">
+      <Text text="{{item.name}}" size="15" color="#F2E6C9" flexGrow="1" maxLines="1" ellipsis="true"/>
+      <Text text="{{item.dist}}" size="13" color="#D6B25E"/>
+    </Row>
+  </Template>
+</Screen>

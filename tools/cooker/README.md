@@ -255,7 +255,7 @@ asset `UiLayout` `ui/<stem>` (docs/07 §2–3): cây widget flatten DFS thành `
 `{{đường.dẫn}}` (Text/Visible/Image/Items/Color/Opacity) và bảng string; runtime không parse XML. Phần tử: `Screen`
 (gốc, `name`, `layer`), `Panel`/`Column`/`Row`, `Image` (`src`, `slice`, `tint`), `Text` (`text`, `font`, `size`, `color`,
 `align`, `valign`, `maxLines`, `ellipsis`), `Button` (`onTap`, chữ căn giữa), `List` (`items`, `itemTemplate="@tpl/<tên>"`,
-`spacing`, `orientation`, `virtualized`, `onItemTap`), `Spacer`, `Template` (`height`/`width` cố định = kích thước hàng).
+`spacing`, `orientation`, `virtualized`, `onItemTap`), `Input` (ô nhập: `placeholder` (`@str` được), `maxLength` (0 = 255), `password`, `onSubmit`, `onChange`; cờ HitTest + Clip, 1 dòng), `Spacer`, `Template` (`height`/`width` cố định = kích thước hàng).
 Thuộc tính layout dùng tên Yoga (`width/height/min*/max*` px|%|auto, `flexGrow/Shrink/Basis`, `flexDirection`,
 `justifyContent`, `alignItems/Self`, `flexWrap`, `position`, `left/top/right/bottom`, `margin*`, `padding*`, `gap`,
 `aspectRatio`, `display`), chung `id`, `visible`, `opacity`, `clip`, `hitTest`, `background` (`#RRGGBB[AA]` hoặc `@tex/`).

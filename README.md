@@ -35,6 +35,7 @@ ctest --preset windows-gcc-debug
 ./build/windows-gcc-release/samples/03_rhi_stress/sample_03_rhi_stress     # benchmark 10k draw: --objects N --mode dynamic|instanced|indirect|all --vsync
 ./build/windows-gcc-debug/samples/04_net_echo/sample_04_net_echo --latency 80 --loss 5  # server dev + client KCP/XChaCha20 cùng process, mô phỏng mạng; --mode server/client chạy 2 máy
 ./build/windows-gcc-debug/tools/devserver/te_devserver --port 7788 --bots 12 --spawn -66,50,52 --manifest cooked/zones.manifest --zone 008_SZ  # server dev MMO (AOI, snapshot 20 Hz, skill); viewer nối bằng --server 127.0.0.1:7788 (Tab đổi mục tiêu, 1/2/3 kỹ năng, scripts/combat.luau)
+./build/windows-gcc-debug/samples/20_town/sample_20_town --manifest cooked/zones.manifest --scene 008_SZ --crowd 60  # thị trấn: 60 dân đi lại (world::Crowd), UI túi đồ/chat có ô nhập, NPC đối thoại Luau (samples/20_town)
 ./build/windows-gcc-debug/tools/editor/te_editor --manifest cooked/zones.manifest --scene 008_SZ --placements cooked/008_SZ.teplace  # editor ImGui = viewer + panel (F10): đặt object, material, CVar, play-in-editor, thiết bị remote cổng 7790 (viewer khác/điện thoại nối --remote host:7790)
 ```
 
@@ -69,7 +70,7 @@ Pak ASTC chạy được trên PC không có ASTC nhờ giải nén phần mềm
 engine/   core platform rhi resource renderer world animation physics vfx audio ui script net runtime
 framework/  MMO client stack (IGame), replication, patch, server dev, combat, remote, placements   editor/  te::editor (ImGui qua RHI + panel)
 tools/      cooker devserver editor shaderc reflect unity_extract
-samples/    00_headless 01_triangle 02_textured_mesh 03_rhi_stress 10_scene_viewer common/   tests/   doctest (+ golden GPU)
+samples/    00_headless 01_triangle 02_textured_mesh 03_rhi_stress 10_scene_viewer 20_town common/   tests/   doctest (+ golden GPU)
 shaders/    GLSL (Phase 0) + compiled/ (.spv.h + .msl.h + .glsl.h)   platforms/ android ios desktop
 ```
 

@@ -64,7 +64,7 @@ TEST_CASE("ui: uib + font tu ground.pak (fixture cooker --ui --font)") {
     const resource::UiLayoutView v = resource::UiLayoutView::parse(blob.span());
     REQUIRE(v.valid());
     CHECK(std::strcmp(v.name(), "test") == 0);
-    CHECK(v.nodes().size() == 14);
+    CHECK(v.nodes().size() == 15);
     CHECK(v.bindings().size() == 5);
     const Span<const resource::UiNodeData> n = v.nodes();
     CHECK(n[0].parent == resource::kUiNoNode); // Screen -> Panel 100%
@@ -91,6 +91,17 @@ TEST_CASE("ui: uib + font tu ground.pak (fixture cooker --ui --font)") {
     CHECK(buttons == 1);
     CHECK(lists == 1);
     CHECK(templates == 1);
+    u32 inputs = 0;
+    for (const resource::UiNodeData& d : n) {
+        if (d.type != static_cast<u8>(resource::UiNodeType::Input)) continue;
+        ++inputs;
+        CHECK((d.flags & resource::UiNodeFlag_HitTest) != 0);
+        CHECK(std::strcmp(v.string(d.textOffset), "Di") == 0); // placeholder @str/go
+        CHECK(std::strcmp(v.string(d.onTapOffset), "OnChat") == 0);
+        CHECK(std::strcmp(v.string(d.onItemTapOffset), "OnTyping") == 0);
+        CHECK(d.maxLength == 12);
+    }
+    CHECK(inputs == 1);
     // texture UI RGBA8 + font
     Vector<u8> tex;
     REQUIRE(res.loadBlob(resource::makeAssetId("ui/icon"), tex, resource::AssetType::Texture));
@@ -276,6 +287,74 @@ TEST_CASE("ui: list ao hoa + su kien tap") {
     CHECK(ui.stats().screens == 0);
 }
 
+TEST_CASE("ui: o nhap Input: focus bang tap, go chu UTF-8, Backspace, maxLength, Enter -> Submit, Esc bo focus") {
+    Fixture f(nullptr, 1.0f);
+    if (!f.ok) return;
+    UiSystem& ui = f.ui;
+    ui.update(0.0f, 1280, 720);
+    const u32 inp = ui.find(f.screen, "chat"), btn = ui.find(f.screen, "btn");
+    REQUIRE(inp != kUiNoWidget);
+    CHECK_FALSE(ui.focused());
+    CHECK_FALSE(ui.textInput("abc")); // chua focus -> bo
+    CHECK(std::strcmp(ui.widgetText(f.screen, inp), "") == 0); // gia tri rong (placeholder nam trong uib)
+    UiRect r;
+    REQUIRE(ui.widgetRect(f.screen, inp, r));
+    CHECK(r.h == 32.0f);
+    CHECK(ui.pointer(r.x + 5.0f, r.y + 5.0f, true));
+    CHECK(ui.pointer(r.x + 5.0f, r.y + 5.0f, false));
+    CHECK(ui.focused());
+    UiEvent e;
+    CHECK_FALSE(ui.pollEvent(e)); // tap vao o nhap = focus, khong phai Tap
+    CHECK(ui.textInput("xin "));
+    CHECK(ui.textInput("ch\xC3\xA0o\n")); // "chào" + xuong dong (bo)
+    CHECK(std::strcmp(ui.focusedText(), "xin ch\xC3\xA0o") == 0);
+    REQUIRE(ui.pollEvent(e));
+    CHECK(e.type == UiEventType::Change);
+    CHECK(std::strcmp(e.handler, "OnTyping") == 0);
+    CHECK(std::strcmp(e.text, "xin ") == 0);
+    REQUIRE(ui.pollEvent(e));
+    CHECK(std::strcmp(e.text, "xin ch\xC3\xA0o") == 0);
+    CHECK(ui.key(UiKey::Backspace)); // xoa 'o'
+    CHECK(std::strcmp(ui.focusedText(), "xin ch\xC3\xA0") == 0);
+    CHECK(ui.key(UiKey::Backspace)); // xoa ca 2 byte cua 'à'
+    CHECK(std::strcmp(ui.focusedText(), "xin ch") == 0);
+    REQUIRE(ui.pollEvent(e));
+    REQUIRE(ui.pollEvent(e));
+    CHECK(ui.textInput("abcdefghijklmnop")); // maxLength 12 byte -> cat
+    CHECK(std::strlen(ui.focusedText()) == 12);
+    REQUIRE(ui.pollEvent(e));
+    CHECK(ui.key(UiKey::Enter));
+    REQUIRE(ui.pollEvent(e));
+    CHECK(e.type == UiEventType::Submit);
+    CHECK(std::strcmp(e.handler, "OnChat") == 0);
+    CHECK(std::strcmp(e.text, "xin chabcdef") == 0);
+    CHECK(ui.focused()); // Enter giu focus (script tu xoa chu / bo focus)
+    CHECK(ui.setInputText(f.screen, inp, ""));
+    CHECK(std::strcmp(ui.widgetText(f.screen, inp), "") == 0);
+    CHECK_FALSE(ui.pollEvent(e)); // dat gia tri khong phat Change
+    CHECK(ui.key(UiKey::Escape));
+    CHECK_FALSE(ui.focused());
+    CHECK_FALSE(ui.key(UiKey::Enter));
+    // tap nut: giu focus (nut "Gui" doc duoc chu); tap panel trong: bo focus
+    CHECK(ui.focus(f.screen, inp));
+    CHECK_FALSE(ui.focus(f.screen, btn)); // khong phai Input
+    UiRect br;
+    REQUIRE(ui.widgetRect(f.screen, btn, br));
+    ui.pointer(br.x + 5.0f, br.y + 5.0f, true);
+    ui.pointer(br.x + 5.0f, br.y + 5.0f, false);
+    CHECK(ui.focused());
+    REQUIRE(ui.pollEvent(e));
+    CHECK(e.type == UiEventType::Tap);
+    ui.pointer(100.0f, 100.0f, true);
+    ui.pointer(100.0f, 100.0f, false);
+    CHECK_FALSE(ui.focused());
+    // dong man hinh -> het focus
+    CHECK(ui.focus(f.screen, inp));
+    ui.close(f.screen);
+    CHECK_FALSE(ui.focused());
+    CHECK(std::strcmp(ui.focusedText(), "") == 0);
+}
+
 TEST_CASE("ui: ve offscreen Vulkan (panel + chu + anh)") {
     using namespace rhi;
     DeviceDesc dd;
@@ -328,7 +407,7 @@ TEST_CASE("ui: ve offscreen Vulkan (panel + chu + anh)") {
         srt.preRotation = float4x4::identity();
         ui.render(srt);
         CHECK(ui.stats().draws >= 3); // panel mau + nen 9-slice/anh + chu
-        CHECK(ui.stats().draws <= 8);
+        CHECK(ui.stats().draws <= 10); // + o nhap (nen mau + placeholder)
         CHECK(ui.stats().vertices > 6);
         CHECK(ui.stats().glyphs >= 8);
         Vector<u8> px(systemAllocator(), MemTag::Ui);

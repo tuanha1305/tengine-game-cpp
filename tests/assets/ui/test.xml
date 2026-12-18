@@ -10,6 +10,7 @@
         <Text id="status" text="an" visible="{{hud.showStatus}}" size="14"/>
       </Row>
       <List id="list" flexGrow="1" items="{{npc.items}}" itemTemplate="@tpl/row" spacing="4" virtualized="true" onItemTap="OnRow"/>
+      <Input id="chat" height="32" placeholder="@str/go" maxLength="12" background="#222222" color="#FFFFFF" size="16" onSubmit="OnChat" onChange="OnTyping"/>
     </Column>
   </Panel>
   <Template name="row" height="40">

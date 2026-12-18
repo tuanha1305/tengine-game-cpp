@@ -503,7 +503,7 @@ static_assert(sizeof(FontHeader) == 48);
 // tro toi qua templateNode. Kich thuoc la dp (720p = 1.0). Chuoi UTF-8 NUL trong bang string (offset 0 = "").
 // ---------------------------------------------------------------------------
 inline constexpr u16 kUiNoNode = 0xFFFFu;
-enum class UiNodeType : u8 { Panel = 0, Image, Text, Button, List, Spacer, Template, Count };
+enum class UiNodeType : u8 { Panel = 0, Image, Text, Button, List, Spacer, Template, Input, Count };
 enum UiUnit : u8 { UiUnit_Undefined = 0, UiUnit_Point, UiUnit_Percent, UiUnit_Auto };
 struct UiDim {
     f32 value = 0.0f;
@@ -520,6 +520,7 @@ enum UiNodeFlags : u16 {
     UiNodeFlag_Template = 1u << 5,
     UiNodeFlag_Horizontal = 1u << 6, // List cuon ngang
     UiNodeFlag_Wrap = 1u << 7,       // flexWrap
+    UiNodeFlag_Password = 1u << 8,   // Input: hien * thay chu
 };
 // Gia tri enum khop Yoga: flexDirection 0 column,1 column-reverse,2 row,3 row-reverse; justify 0 flex-start,1 center,
 // 2 flex-end,3 space-between,4 space-around,5 space-evenly; align 0 auto,1 flex-start,2 center,3 flex-end,4 stretch;
@@ -535,6 +536,7 @@ struct UiNodeData {
     u8 valign = 0;    // Text: 0 top, 1 middle, 2 bottom
     u16 flags = UiNodeFlag_Visible;
     u16 parent = kUiNoNode;
+    // Input: textOffset = placeholder, onTapOffset = onSubmit, onItemTapOffset = onChange, maxLength = so byte UTF-8 toi da
     u32 idOffset = 0, textOffset = 0, fontOffset = 0, onTapOffset = 0, onItemTapOffset = 0;
     UiDim width, height, minWidth, minHeight, maxWidth, maxHeight, flexBasis, left, top, right, bottom;
     f32 margin[4] = {};  // L T R B (dp)
@@ -548,7 +550,7 @@ struct UiNodeData {
     u16 slice = 0;                        // px bien 9-slice (0 = keo gian)
     u16 maxLines = 0;                     // 0 = khong gioi han
     u16 templateNode = kUiNoNode;         // List: goc Template
-    u16 reserved = 0;
+    u16 maxLength = 0;                    // Input: 0 = 255
 };
 static_assert(sizeof(UiNodeData) == 216);
 

@@ -246,8 +246,11 @@ bool ViewerApp::initScene(const char* sceneName) {
     }
     if (m_script.isInitialized()) {
         // module trong pak (cook --script, ten "scripts/viewer") + file nguon ngoai (--script, hot-reload)
-        const char* modules[] = {"scripts/viewer", "scripts/combat"}; // combat: ky nang + VFX theo su kien te.net/te.combat
-        for (const char* modName : modules) {
+        static const char* const kDefaultModules[] = {"scripts/viewer", "scripts/combat"}; // combat: ky nang + VFX theo su kien te.net/te.combat
+        const char* const* modules = m_scriptModules ? m_scriptModules : kDefaultModules;
+        const u32 moduleCount = m_scriptModules ? m_scriptModuleCount : 2u;
+        for (u32 mi = 0; mi < moduleCount; ++mi) {
+            const char* modName = modules[mi];
             const resource::AssetId sid = resource::makeAssetId(modName);
             Vector<u8> blob{systemAllocator(), MemTag::Script};
             if (m_res.hasAsset(sid) && m_res.loadBlob(sid, blob, resource::AssetType::Script)) {
@@ -298,11 +301,11 @@ bool ViewerApp::initScene(const char* sceneName) {
         if (!m_ui.loadFontAsset("fonts/default").isValid()) {
             TE_LOG_INFO("sample", "ui: khong co 'fonts/default' (cook voi --font) -> UI khong co chu");
         }
-        if (m_res.hasAsset(resource::makeAssetId("ui/viewer"))) {
-            m_uiScreen = m_ui.openAsset("ui/viewer");
+        if (m_res.hasAsset(resource::makeAssetId(m_uiScreenName))) {
+            m_uiScreen = m_ui.openAsset(m_uiScreenName);
             if (m_uiScreen.isValid()) m_ui.set(m_uiScreen, "hud.zone", sceneName);
         } else {
-            TE_LOG_INFO("sample", "ui: khong co man hinh 'ui/viewer' (cook voi --ui samples/10_scene_viewer/ui)");
+            TE_LOG_INFO("sample", "ui: khong co man hinh '%s' (cook voi --ui samples/10_scene_viewer/ui)", m_uiScreenName);
         }
     }
     if (m_script.isInitialized()) m_script.emit("zone", static_cast<f64>(m_uiScreen.value)); // sau khi co nguoi choi + camera + UI
@@ -572,8 +575,21 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
         m_loadSw.reset();
     }
 
+    // o nhap UI dang focus: chu/Backspace/Enter/Esc di vao UI, phim cua scene (WASD, Tab, 1-3...) bi chan
+    const platform::InputState* keys = in.keys;
+    platform::InputState keysNoKeyboard;
+    if (keys && m_ui.isInitialized() && m_ui.focused()) {
+        if (keys->text[0]) m_ui.textInput(keys->text);
+        if (keys->keyPressed[static_cast<usize>(platform::KeyCode::Backspace)]) m_ui.key(ui::UiKey::Backspace);
+        if (keys->keyPressed[static_cast<usize>(platform::KeyCode::Enter)]) m_ui.key(ui::UiKey::Enter);
+        if (keys->keyPressed[static_cast<usize>(platform::KeyCode::Escape)]) m_ui.key(ui::UiKey::Escape);
+        keysNoKeyboard = *keys;
+        std::memset(keysNoKeyboard.keyDown, 0, sizeof(keysNoKeyboard.keyDown));
+        std::memset(keysNoKeyboard.keyPressed, 0, sizeof(keysNoKeyboard.keyPressed));
+        keys = &keysNoKeyboard;
+    }
     // input tho -> hanh dong -> OrbitRig -> LocalTransform camera entity -> world update -> SceneCamera
-    m_input.update(in.keys, in.touch, static_cast<f32>(width), static_cast<f32>(height));
+    m_input.update(keys, in.touch, static_cast<f32>(width), static_cast<f32>(height));
     ++m_frame;
     // UI nhan con tro truoc (chuot trai / ngon cham dau); khi UI giu con tro thi bo qua click/tap cua scene
     bool uiCaptured = false;

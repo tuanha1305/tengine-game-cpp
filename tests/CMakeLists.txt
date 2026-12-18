@@ -25,6 +25,7 @@ add_executable(te_tests
   test_world_core.cpp
   test_world_npc.cpp
   test_world_zone.cpp
+  test_world_crowd.cpp
   test_runtime_engine.cpp
   test_net.cpp
   test_framework.cpp

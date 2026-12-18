@@ -28,7 +28,7 @@ android {
                     "-DTE_BUILD_SHADERS=OFF" // dung shaders/compiled/*.spv.h da commit
                 )
                 targets += listOf("te_sample_01_triangle", "te_sample_02_textured_mesh", "te_sample_03_rhi_stress",
-                    "te_sample_10_scene_viewer")
+                    "te_sample_10_scene_viewer", "te_sample_20_town")
             }
         }
     }
@@ -61,6 +61,13 @@ android {
             manifestPlaceholders["teLibName"] = "te_sample_10_scene_viewer"
             manifestPlaceholders["teAppName"] = "TEngine Viewer"
         }
+        create("town") {
+            // samples/20_town: viewer + dam dong + UI thi tran (chat voi ban phim ao). ./gradlew :app:installTownDebug
+            dimension = "sample"
+            applicationIdSuffix = ".town"
+            manifestPlaceholders["teLibName"] = "te_sample_20_town"
+            manifestPlaceholders["teAppName"] = "TEngine Town"
+        }
     }
 
     androidResources {
@@ -70,6 +77,9 @@ android {
     sourceSets {
         getByName("viewer") {
             // Pak da cook (te_cooker --output cooked) -> APK assets/<ten>.pak. Thu muc nam trong .gitignore.
+            assets.srcDirs("../../../cooked")
+        }
+        getByName("town") {
             assets.srcDirs("../../../cooked")
         }
     }

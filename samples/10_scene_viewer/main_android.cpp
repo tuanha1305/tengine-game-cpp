@@ -3,6 +3,9 @@
 // camera orbit tu xoay, screenshot frame 60 vao files/te_screenshot.ppm,
 // log stats moi 120 frame (adb logcat -s sample:V renderer:V resource:V vk:V gles:V).
 #include "viewer_app.h"
+#if TE_TOWN
+#include "town_app.h" // te_sample_20_town: dam dong + UI thi tran (flavor "town")
+#endif
 
 #include <te/platform/android_host.h>
 
@@ -73,10 +76,16 @@ struct State {
     platform::AndroidHost* host = nullptr;
     Device* dev = nullptr;
     ViewerApp app;
+#if TE_TOWN
+    TownApp town;
+#endif
     bool appReady = false;
 
     void create() {
         destroy();
+#if TE_TOWN
+        town.configure(app);
+#endif
         DeviceDesc dd;
         dd.backend = sample::androidBackend(); // setprop debug.tengine.backend gles3
         char sceneProp[PROP_VALUE_MAX] = {};
@@ -186,6 +195,7 @@ struct State {
                 appReady = app.initWithManifestMemory(dev, manifest.span(), &openPakInApk, am, kScene);
                 TE_LOG_INFO("sample", "scene '%s' (debug.tengine.scene)", kScene);
                 TE_LOG_INFO("sample", "manifest %s: nap scene + GPU: %.0f ms", kManifestAsset, sw.elapsedMs());
+                townInit();
                 return;
             }
         }
@@ -214,9 +224,24 @@ struct State {
             appReady = app.initFromMemory(dev, pak.span(), kScene);
         }
         TE_LOG_INFO("sample", "nap scene + GPU: %.0f ms", sw.elapsedMs());
+        townInit();
+    }
+    void townInit() {
+#if TE_TOWN
+        if (!appReady) return;
+        TownConfig tc; // setprop debug.tengine.crowd 40: so nguoi dam dong (mac dinh 60)
+        char crowdProp[PROP_VALUE_MAX] = {};
+        if (__system_property_get("debug.tengine.crowd", crowdProp) > 0 && crowdProp[0] != '\0') {
+            tc.crowd = static_cast<u32>(std::atoi(crowdProp));
+        }
+        town.init(app, tc);
+#endif
     }
     void destroy() {
         if (appReady) {
+#if TE_TOWN
+            town.shutdown();
+#endif
             app.shutdown();
             appReady = false;
         }
@@ -341,9 +366,27 @@ extern "C" void android_main(android_app* androidApp) {
                         static_cast<double>(touchPan), static_cast<double>(touchPinch));
             touchDrag = touchPan = touchPinch = 0.0f;
         }
+        // O nhap UI focus -> ban phim ao (GameTextInput); dong bo chu IME <-> o nhap, Enter -> Submit, Back -> bo focus.
+        if (host.takeImeDismissed()) st.app.uiKey(ui::UiKey::Escape);
+        const bool wantText = st.app.uiWantsText();
+        if (wantText != host.softKeyboard()) {
+            host.setSoftKeyboard(wantText);
+            if (wantText) host.setImeText(st.app.uiFocusedText());
+        }
+        if (wantText) {
+            if (host.takeImeTextChanged()) {
+                st.app.uiSetFocusedText(host.imeText());
+            } else if (std::strcmp(st.app.uiFocusedText(), host.imeText()) != 0) {
+                host.setImeText(st.app.uiFocusedText()); // script doi chu (vd xoa sau khi gui)
+            }
+            if (host.takeImeEnter()) st.app.uiKey(ui::UiKey::Enter);
+        }
         if (!st.dev->beginFrame()) {
             continue;
         }
+#if TE_TOWN
+        st.town.update(dt);
+#endif
         st.app.render(host.width(), host.height(), dt, static_cast<f32>(clock.elapsed), vi);
         if (clock.frameIndex == 60) {
             char path[512];

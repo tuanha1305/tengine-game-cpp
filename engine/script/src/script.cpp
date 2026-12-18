@@ -153,6 +153,10 @@ struct ScriptSystem::Impl {
     static int l_uiText(lua_State* L);
     static int l_uiVisible(lua_State* L);
     static int l_uiScroll(lua_State* L);
+    static int l_uiValue(lua_State* L);
+    static int l_uiFocus(lua_State* L);
+    static int l_uiBlur(lua_State* L);
+    static int l_uiFocused(lua_State* L);
     static int l_vfxSpawn(lua_State* L);
     static int l_vfxStop(lua_State* L);
     static int l_vfxMove(lua_State* L);
@@ -592,7 +596,14 @@ void ScriptSystem::update(f32 dt) {
         while (m_ui->pollEvent(e) && guard++ < 64) {
             char ev[48];
             std::snprintf(ev, sizeof(ev), "ui:%s", e.handler);
-            emit(ev, static_cast<f64>(e.screen.value), static_cast<f64>(e.index));
+            if (e.type == ui::UiEventType::Submit || e.type == ui::UiEventType::Change) {
+                // o nhap: hook(screen, text) (onSubmit/onChange)
+                if (!e.handler[0]) continue;
+                const ScriptArg args[2] = {ScriptArg::num(static_cast<f64>(e.screen.value)), ScriptArg::string(e.text)};
+                emitArgs(ev, Span<const ScriptArg>(args, 2));
+            } else {
+                emit(ev, static_cast<f64>(e.screen.value), static_cast<f64>(e.index));
+            }
         }
     }
     emit("update", static_cast<f64>(dt), im->timeSec);
@@ -966,6 +977,30 @@ int ScriptSystem::Impl::l_uiScroll(lua_State* L) {
     lua_pushboolean(L, ok ? 1 : 0);
     return 1;
 }
+// te.ui.value(screen, widget [, text]) -> chuoi hien tai cua o Input (co text: dat gia tri truoc, khong phat onChange)
+int ScriptSystem::Impl::l_uiValue(lua_State* L) {
+    ui::UiSystem* u = self(L)->m_ui;
+    const ui::ScreenHandle s = screenArg(L, 1);
+    const u32 w = luaL_checkunsigned(L, 2);
+    if (u && lua_gettop(L) >= 3 && !lua_isnil(L, 3)) u->setInputText(s, w, luaL_checkstring(L, 3));
+    const char* t = u ? u->widgetText(s, w) : nullptr;
+    lua_pushstring(L, t ? t : "");
+    return 1;
+}
+int ScriptSystem::Impl::l_uiFocus(lua_State* L) {
+    ui::UiSystem* u = self(L)->m_ui;
+    lua_pushboolean(L, u && u->focus(screenArg(L, 1), luaL_checkunsigned(L, 2)) ? 1 : 0);
+    return 1;
+}
+int ScriptSystem::Impl::l_uiBlur(lua_State* L) {
+    if (ui::UiSystem* u = self(L)->m_ui) u->blur();
+    return 0;
+}
+int ScriptSystem::Impl::l_uiFocused(lua_State* L) {
+    ui::UiSystem* u = self(L)->m_ui;
+    lua_pushboolean(L, u && u->focused() ? 1 : 0);
+    return 1;
+}
 
 // te.vfx.spawn(name, pos, [yawRad], [scale]) -> id | nil ; te.vfx.stop(id, [immediate]) ; te.vfx.move(id, pos, [yawRad])
 // te.vfx.alive(id) ; te.vfx.count() = so instance song
@@ -1022,7 +1057,9 @@ void ScriptSystem::registerBindings(lua_State* L) {
                                         {"npcs", &Impl::l_worldNpcs},     {nullptr, nullptr}};
     static const luaL_Reg uiLib[] = {{"open", &Impl::l_uiOpen},   {"close", &Impl::l_uiClose},     {"set", &Impl::l_uiSet},
                                      {"setItems", &Impl::l_uiSetItems}, {"find", &Impl::l_uiFind}, {"text", &Impl::l_uiText},
-                                     {"visible", &Impl::l_uiVisible}, {"scroll", &Impl::l_uiScroll}, {nullptr, nullptr}};
+                                     {"visible", &Impl::l_uiVisible}, {"scroll", &Impl::l_uiScroll}, {"value", &Impl::l_uiValue},
+                                     {"focus", &Impl::l_uiFocus},     {"blur", &Impl::l_uiBlur},     {"focused", &Impl::l_uiFocused},
+                                     {nullptr, nullptr}};
     static const luaL_Reg audioLib[] = {{"setBus", &Impl::l_audioSetBus}, {"bus", &Impl::l_audioBus}, {nullptr, nullptr}};
     static const luaL_Reg vfxLib[] = {{"spawn", &Impl::l_vfxSpawn}, {"stop", &Impl::l_vfxStop},   {"move", &Impl::l_vfxMove},
                                       {"alive", &Impl::l_vfxAlive}, {"count", &Impl::l_vfxCount}, {nullptr, nullptr}};

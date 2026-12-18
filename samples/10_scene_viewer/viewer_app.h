@@ -90,6 +90,16 @@ public:
     }
     // UI (te::ui): man hinh "ui/viewer" + font "fonts/default" trong pak (cook --ui/--font); false = tat.
     void setUi(bool on) { m_uiOn = on; }
+    void setUiScreen(const char* name) { m_uiScreenName = name; } // man hinh mo luc zone san sang (mac dinh "ui/viewer")
+    bool uiWantsText() const { return m_ui.isInitialized() && m_ui.focused(); } // host: Window::setTextInput / ban phim ao
+    const char* uiFocusedText() const { return m_ui.isInitialized() ? m_ui.focusedText() : ""; }
+    void uiSetFocusedText(const char* text) { if (m_ui.isInitialized()) m_ui.setFocusedText(text); } // IME Android
+    void uiKey(te::ui::UiKey k) { if (m_ui.isInitialized()) m_ui.key(k); }
+    // Module script trong pak nap khi zone san sang (mac dinh "scripts/viewer" + "scripts/combat"; 20_town thay bang scripts/town).
+    void setScriptModules(const char* const* names, te::u32 count) {
+        m_scriptModules = names;
+        m_scriptModuleCount = count;
+    }
     // VFX (te::vfx): hieu ung "vfx/<ten>" trong pak (cook --vfx); half 0 tat / 1 bat / 2 tu dong; budget = so lan man hinh fill.
     void setVfx(bool on, te::u8 half, te::f32 budgetScreens) {
         m_vfxOn = on;
@@ -185,6 +195,9 @@ private:
     te::ui::UiSystem m_ui;
     te::ui::ScreenHandle m_uiScreen;
     bool m_uiOn = true;
+    const char* m_uiScreenName = "ui/viewer";
+    const char* const* m_scriptModules = nullptr; // null = mac dinh
+    te::u32 m_scriptModuleCount = 0;
     te::i32 m_uiPointerId = -1; // ngon cham dang lam con tro UI (Android)
     te::vfx::VfxSystem m_vfx;
     bool m_vfxOn = true;

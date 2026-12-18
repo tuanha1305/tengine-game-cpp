@@ -1,0 +1,10 @@
+title=Tô Châu Thành
+bag=Túi đồ
+npc=NPC
+chatHint=Nhập để trò chuyện...
+send=Gửi
+quick1=Chào mọi người!
+quick2=Cứu với!
+bagTitle=Túi đồ
+bagHint=Chạm vật phẩm để dùng
+npcTitle=NPC gần đây (chạm để đi tới và nói chuyện)

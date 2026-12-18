@@ -34,6 +34,9 @@
 //       F2 = clip, F3 = debug view, F4 = HUD, F5 = hinh debug.
 #include "sample_util.h"
 #include "viewer_app.h"
+#if TE_TOWN
+#include "town_app.h" // sample_20_town: dam dong + UI thi tran (samples/20_town)
+#endif
 #if TE_EDITOR
 #include <te/editor/editor.h>
 #endif
@@ -103,6 +106,9 @@ int main(int argc, char** argv) {
     const char* scriptPath = nullptr;
     const char* placementsPath = nullptr; // --placements <file> (bang dat object cua editor)
     const char* remoteHost = nullptr;     // --remote host[:port] (RemoteClient toi te_editor)
+#if TE_TOWN
+    TownConfig townCfg; // --crowd N (so nguoi dam dong, mac dinh 60), --crowd-radius m, --seed n
+#endif
     te::u16 remotePort = te::framework::kRemoteDefaultPort;
     char remoteBuf[128] = {};
     const char* serverHost = nullptr;
@@ -222,6 +228,14 @@ int main(int argc, char** argv) {
             audioOn = false;
         } else if (std::strcmp(argv[i], "--placements") == 0 && i + 1 < argc) {
             placementsPath = argv[++i];
+#if TE_TOWN
+        } else if (std::strcmp(argv[i], "--crowd") == 0 && i + 1 < argc) {
+            townCfg.crowd = static_cast<te::u32>(std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--crowd-radius") == 0 && i + 1 < argc) {
+            townCfg.crowdRadius = static_cast<f32>(std::atof(argv[++i]));
+        } else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+            townCfg.seed = static_cast<te::u32>(std::atoi(argv[++i]));
+#endif
         } else if (std::strcmp(argv[i], "--remote") == 0 && i + 1 < argc) {
             std::snprintf(remoteBuf, sizeof(remoteBuf), "%s", argv[++i]);
             if (char* colon = std::strrchr(remoteBuf, ':')) {
@@ -317,12 +331,19 @@ int main(int argc, char** argv) {
 #endif
     app.setUi(uiOn);
     app.setVfx(vfxOn, static_cast<u8>(vfxHalf < 0 ? 0 : vfxHalf > 2 ? 2 : vfxHalf), vfxBudget);
+#if TE_TOWN
+    TownApp town;
+    town.configure(app); // man hinh ui/town + module scripts/town thay cho viewer
+#endif
     const bool ok = manifestPath ? app.initWithManifest(dev, manifestPath, sceneName)
                                  : app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName);
     if (!ok) {
         host.shutdown();
         return 1;
     }
+#if TE_TOWN
+    town.init(app, townCfg);
+#endif
 
 #if TE_EDITOR
     // Editor ImGui (roadmap 64): cung runtime, panel ve len swapchain sau UI cua app. F10 an/hien.
@@ -406,7 +427,11 @@ int main(int argc, char** argv) {
             }
         }
 #endif
+#if TE_TOWN
+        town.update(dt); // spawn dam dong khi scene san sang, cap nhat di lai, phat town:stats
+#endif
         app.render(window.pixelWidth(), window.pixelHeight(), dt, static_cast<f32>(clock.elapsed), vi);
+        window.setTextInput(app.uiWantsText()); // o nhap UI focus -> SDL gui chu (InputState::text) frame sau
 #if TE_EDITOR
         if (editor.isInitialized()) editor.endFrame(app.screenTarget());
 #endif
@@ -435,6 +460,9 @@ int main(int argc, char** argv) {
     }
 #if TE_EDITOR
     editor.shutdown(); // truoc app: go hook window + ImGui truoc khi device/app di
+#endif
+#if TE_TOWN
+    town.shutdown();
 #endif
     app.shutdown();
     host.shutdown();

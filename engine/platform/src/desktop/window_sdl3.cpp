@@ -16,6 +16,7 @@ u32 g_sdlRefCount = 0;
 KeyCode mapKey(SDL_Keycode k) {
     switch (k) {
     case SDLK_ESCAPE: return KeyCode::Escape;
+    case SDLK_BACKSPACE: return KeyCode::Backspace;
     case SDLK_SPACE: return KeyCode::Space;
     case SDLK_RETURN: return KeyCode::Enter;
     case SDLK_LEFT: return KeyCode::Left;
@@ -122,6 +123,7 @@ bool Window::pollEvents() {
     std::memset(m_input.keyPressed, 0, sizeof(m_input.keyPressed));
     m_input.mouseDx = m_input.mouseDy = m_input.wheel = 0.0f;
     m_input.resized = false;
+    m_input.text[0] = '\0';
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         const bool eaten = m_hook && m_hook(&e, m_hookUser);
@@ -192,10 +194,22 @@ bool Window::pollEvents() {
             break;
         }
         case SDL_EVENT_MOUSE_WHEEL: m_input.wheel += e.wheel.y; break;
+        case SDL_EVENT_TEXT_INPUT: {
+            const usize have = std::strlen(m_input.text), add = std::strlen(e.text.text);
+            if (have + add < sizeof(m_input.text)) std::memcpy(m_input.text + have, e.text.text, add + 1);
+            break;
+        }
         default: break;
         }
     }
     return !m_input.quitRequested;
+}
+
+void Window::setTextInput(bool on) {
+    if (on == m_textInput || !m_window) return;
+    m_textInput = on;
+    if (on) SDL_StartTextInput(sdl(m_window));
+    else SDL_StopTextInput(sdl(m_window));
 }
 
 void* Window::nativeHandle() const {
