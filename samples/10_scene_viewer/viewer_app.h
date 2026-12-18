@@ -9,6 +9,7 @@
 #include <te/renderer/scene_renderer.h>
 #include <te/resource/resource.h>
 #include <te/rhi/rhi.h>
+#include <te/script/script.h>
 #include <te/world/input_map.h>
 #include <te/world/world.h>
 
@@ -63,6 +64,8 @@ public:
     void setAudio(bool on) { m_audioOn = on; }
     // App vao nen (Android pause): tam dung am thanh.
     void setPaused(bool paused) { m_audio.setPaused(paused); }
+    // Script Luau: file nguon (desktop, hot-reload theo mtime) ngoai module "scripts/viewer" trong pak (neu co).
+    void setScript(const char* sourcePath) { m_scriptPath = sourcePath; }
     // HUD overlay (F4) va hinh debug 3D (F5) luc khoi dong.
     void setHud(bool hud, bool shapes) {
         m_hud = hud;
@@ -110,6 +113,8 @@ private:
     te::renderer::SceneRenderer m_renderer;
     te::renderer::DebugDraw m_debug; // overlay: HUD stats + capsule/duong di nguoi choi
     te::audio::AudioSystem m_audio;
+    te::script::ScriptSystem m_script;
+    const char* m_scriptPath = nullptr;
     bool m_audioOn = true;
     bool m_hud = true, m_debugShapes = true;
     te::f32 m_frameMsSmooth = 0.0f;

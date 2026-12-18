@@ -17,6 +17,7 @@ const char* assetTypeName(AssetType t) {
     case AssetType::NavMesh: return "navmesh";
     case AssetType::AudioClip: return "audioclip";
     case AssetType::AudioBank: return "audiobank";
+    case AssetType::Script: return "script";
     default: return "unknown";
     }
 }

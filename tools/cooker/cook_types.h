@@ -39,6 +39,7 @@ struct Options {
     std::string overrides;  // file override theo ten node
     std::vector<std::string> spawns; // file bang spawn NPC (--spawns, lap lai duoc; export_spawns.py)
     std::vector<std::string> audio;  // file bank am thanh zone (--audio, lap lai duoc; export_audio.py)
+    std::vector<std::string> scripts; // file/thu muc .luau (--script, lap lai duoc) -> asset scripts/<stem>
     bool collision = true;       // collision/<zone> (BVH tam giac tinh)
     bool navmesh = true;         // navmesh/<zone> (Recast -> Detour)
     f32 navCell = 0.3f;          // canh o Recast (m)

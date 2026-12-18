@@ -83,5 +83,8 @@ Overlay vẽ ở pass riêng sau scene (LoadOp::Load), đúng hướng với pre
 nhạc + môi trường + nguồn 3D theo camera (`008_SZ`: 2 voice nền + nguồn nước khi lại gần). `main_android.cpp` gọi
 `setPaused` khi activity pause/resume (AAudio dừng stream). MuMu: log `audio AAudio N voice`.
 
+Script: `te::script` (Luau) khởi tạo cùng world; pak chung có module `scripts/viewer` (cook `--script`) thì tự chạy
+(tour 3 điểm cho người chơi, log `[script]`). Không có hot-reload file trên Android (chỉ bytecode từ pak); HUD dòng `script N module ...`.
+
 Lưu ý: CI job Android chỉ build thư viện engine bằng CMake thuần (không Gradle, không prefab) → host
 GameActivity và APK chưa được build trên CI. Chưa chạy trên điện thoại thật.

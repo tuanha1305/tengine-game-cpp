@@ -18,7 +18,7 @@ constexpr u32 fourcc(char a, char b, char c, char d) noexcept {
 
 enum class AssetType : u16 {
     Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Skeleton = 5, Animation = 6, SpawnTable = 7,
-    Collision = 8, NavMesh = 9, AudioClip = 10, AudioBank = 11, Count
+    Collision = 8, NavMesh = 9, AudioClip = 10, AudioBank = 11, Script = 12, Count
 };
 TE_API const char* assetTypeName(AssetType t);
 
@@ -27,9 +27,9 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 8; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+inline constexpr u16 kAssetVersion = 9; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
                                         //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable; 6: SpawnEntry 64 B
-                                        //    (dieu kien nhiem vu); 7: Collision + NavMesh; 8: AudioClip + AudioBank
+                                        //    (dieu kien nhiem vu); 7: Collision + NavMesh; 8: AudioClip + AudioBank; 9: Script (bytecode Luau)
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -461,6 +461,21 @@ struct AudioBankHeader {
     u32 pad[3] = {};
 };
 static_assert(sizeof(AudioBankHeader) == 64);
+
+// ---------------------------------------------------------------------------
+// Script "scripts/<ten>": bytecode Luau (luau_compile offline trong cooker, te_cooker --script). Runtime luau_load,
+// khong can compiler (docs/02 §4.12: khong loadstring luc chay). sourceHash = FNV-1a 64 cua ma nguon (hot-reload so khac).
+// ---------------------------------------------------------------------------
+struct ScriptHeader {
+    AssetHeader header;
+    u32 bytecodeOffset = 0; // align 16
+    u32 bytecodeSize = 0;
+    u64 sourceHash = 0;
+    u32 nameOffset = 0; // ten module (chuoi NUL sau bytecode)
+    u32 nameSize = 0;
+    u32 reserved[2] = {};
+};
+static_assert(sizeof(ScriptHeader) == 48);
 
 // ---------------------------------------------------------------------------
 // Pak: container nhieu asset, moi entry nen zstd rieng (hoac khong nen). Table + string table o cuoi file.

@@ -122,6 +122,9 @@ if(recastnavigation_ADDED)
   foreach(t Recast Detour DetourCrowd DetourTileCache DebugUtils)
     if(TARGET ${t})
       set_target_properties(${t} PROPERTIES FOLDER "third_party" POSITION_INDEPENDENT_CODE ON)
+      if(MSVC) # TeCompiler.cmake bo /EHsc toan cuc; Luau dung try/catch noi bo (ParseError) -> bat lai cho rieng Luau
+        target_compile_options(${t} PRIVATE /EHsc)
+      endif()
     endif()
   endforeach()
 endif()
@@ -156,6 +159,29 @@ if(APPLE)
   target_compile_definitions(te_miniaudio INTERFACE MA_NO_RUNTIME_LINKING=1)
 elseif(UNIX AND NOT ANDROID)
   target_link_libraries(te_miniaudio INTERFACE ${CMAKE_DL_LIBS} m)
+endif()
+
+# ---------------------------------------------------------------------------
+# Luau (docs/02 §4.12): VM + Compiler (compile offline trong cooker va hot-reload desktop). EXCLUDE_FROM_ALL de chi build
+# target duoc link (Luau.Analysis/CodeGen khong dung). Luau tu build voi exception (noi bo), API C khong nem ra ngoai.
+# ---------------------------------------------------------------------------
+CPMAddPackage(
+  NAME luau
+  GITHUB_REPOSITORY luau-lang/luau
+  GIT_TAG 0.750
+  SYSTEM YES
+  EXCLUDE_FROM_ALL YES
+  OPTIONS "LUAU_BUILD_CLI OFF" "LUAU_BUILD_TESTS OFF" "LUAU_BUILD_WEB OFF" "LUAU_EXTERN_C ON"
+          "CMAKE_POLICY_VERSION_MINIMUM 3.10")
+if(luau_ADDED)
+  foreach(t Luau.Ast Luau.Compiler Luau.VM Luau.Config Luau.CodeGen Luau.Analysis Luau.EqSat Luau.Require Luau.RequireNavigator Luau.CLI.lib)
+    if(TARGET ${t})
+      set_target_properties(${t} PROPERTIES FOLDER "third_party" POSITION_INDEPENDENT_CODE ON)
+      if(MSVC) # TeCompiler.cmake bo /EHsc toan cuc; Luau dung try/catch noi bo (ParseError) -> bat lai cho rieng Luau
+        target_compile_options(${t} PRIVATE /EHsc)
+      endif()
+    endif()
+  endforeach()
 endif()
 
 # ---------------------------------------------------------------------------

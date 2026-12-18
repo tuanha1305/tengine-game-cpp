@@ -1,16 +1,51 @@
 #pragma once
-// Module script: Luau VM, binding codegen, hot-update bytecode (docs/02 §4.12)
-// Skeleton: interface se duoc mo rong theo docs/02. Phu thuoc cho phep: te::core te::world te::ui
+// Module script (docs/02 §4.12): 1 VM Luau tren main thread, sandbox (global chi doc, moi module 1 thread/env rieng),
+// module = bytecode (asset "scripts/<ten>", cook offline) hoac ma nguon (desktop/test, hot-reload theo mtime).
+// Binding "te" viet tay theo bang (chua codegen): te.log/warn/time/on/schedule/every/cancel, te.cvar, te.world.*, te.audio.*.
+// Gia tri nho: float3 = vector native cua Luau (vector.create), entity = so nguyen (id EnTT), khong userdata.
+// Phu thuoc cho phep: te::core te::world te::ui
+#include <te/core/containers/span.h>
+#include <te/core/containers/vector.h>
 #include <te/core/types.h>
+
+struct lua_State;
+
+namespace te::audio {
+class AudioSystem;
+}
+namespace te::world {
+class WorldSystem;
+}
 
 namespace te::script {
 
 struct ScriptConfig {
-    u32 reserved = 0;
+    f32 frameBudgetMs = 3.0f; // ngat script chay qua lau trong 1 lan goi (interrupt callback); 0 = khong gioi han
+    u32 gcStepKb = 64;        // lua_gc(LUA_GCSTEP) moi update
+    bool sandbox = true;      // luaL_sandbox: global/thu vien chuan chi doc
+    bool openLibs = true;
 };
 
 struct ScriptStats {
     u64 updates = 0;
+    u32 modules = 0;       // module dang nap
+    u32 errors = 0;        // loi bien dich/chay (log)
+    u32 reloads = 0;       // hot-reload thanh cong
+    u32 timers = 0;        // timer dang cho
+    u32 hooks = 0;         // callback te.on dang dang ky
+    u32 budgetBreaks = 0;  // lan ngat vi qua frameBudgetMs
+    f32 updateMs = 0.0f;   // thoi gian script trong update() cuoi
+    u32 memoryKb = 0;      // bo nho VM (lua_gc COUNT)
+};
+
+// Bien dich ma nguon Luau -> bytecode (cooker/desktop). false = loi cu phap (thong diep trong outError).
+TE_API bool compileSource(const char* source, usize size, Vector<u8>& outBytecode, char* outError, usize errorSize,
+                          int optimizationLevel = 1, int debugLevel = 1);
+TE_API u64 hashSource(const char* source, usize size);
+
+struct ModuleHandle {
+    u32 value = 0;
+    bool isValid() const noexcept { return value != 0; }
 };
 
 class ScriptSystem {
@@ -19,17 +54,54 @@ public:
     ~ScriptSystem();
     TE_NONCOPYABLE(ScriptSystem);
 
-    bool init(const ScriptConfig& cfg);
-    void shutdown();
-    void update(f32 dt);
-    bool isInitialized() const noexcept { return m_initialized; }
+    TE_API bool init(const ScriptConfig& cfg);
+    TE_API void shutdown();
+    // Chay timer den han, goi hook "update"(dt), buoc GC. dt giay.
+    TE_API void update(f32 dt);
+    bool isInitialized() const noexcept { return m_L != nullptr; }
     const ScriptStats& stats() const noexcept { return m_stats; }
     static const char* moduleName() noexcept { return "script"; }
 
+    // Binding tuy chon (goi truoc khi nap module): te.world.* / te.audio.* chi co khi attach.
+    TE_API void attachWorld(world::WorldSystem* w);
+    TE_API void attachAudio(audio::AudioSystem* a);
+
+    // Module: moi module 1 thread Luau voi env rieng (sandboxthread); chay lai = go module cu (hook/timer cua no bi huy).
+    // runSource bien dich tai cho (dev); runBytecode cho bytecode da cook; loadModuleBlob cho asset "scripts/<ten>".
+    TE_API ModuleHandle runSource(const char* name, const char* source, usize size = 0);
+    TE_API ModuleHandle runBytecode(const char* name, Span<const u8> bytecode);
+    TE_API ModuleHandle loadModuleBlob(Span<const u8> assetBlob);
+    TE_API void unloadModule(ModuleHandle m);
+    TE_API bool moduleValid(ModuleHandle m) const noexcept;
+    // Hot-reload (desktop dev): nap file nguon, roi moi update() kiem tra mtime (pollSec) -> nap lai, goi hook "reload".
+    TE_API ModuleHandle watchSource(const char* name, const char* path, f32 pollSec = 0.5f);
+    // Goi ham global cua module (vd "onClick") voi toi da 4 so; false = khong co ham / loi (da log).
+    TE_API bool callFunction(ModuleHandle m, const char* function, Span<const f64> args = {});
+    // Goi hook te.on(<event>) cua moi module voi 1 so (vd "update"(dt), "click"(x)). Tra ve so hook da goi.
+    TE_API u32 emit(const char* event, f64 arg0 = 0.0, f64 arg1 = 0.0);
+    // Chuoi loi cuoi (de test/HUD).
+    const char* lastError() const noexcept { return m_lastError; }
+
+    lua_State* state() const noexcept { return m_L; }
+
 private:
+    struct Impl;
+    struct Module;
+    friend struct Impl;
+    static void* luaAlloc(void* ud, void* ptr, usize osize, usize nsize);
+    static void luaInterrupt(lua_State* L, int gc);
+    ModuleHandle runLoaded(const char* name, Span<const u8> bytecode, const char* sourcePath, u64 sourceHash, u32 reuseSlot);
+    bool reloadModule(u32 slot);
+    void registerBindings(lua_State* L);
+    void setError(const char* ctx, const char* msg);
+
+    lua_State* m_L = nullptr;
+    Impl* m_impl = nullptr;
     ScriptConfig m_config;
     ScriptStats m_stats;
-    bool m_initialized = false;
+    world::WorldSystem* m_world = nullptr;
+    audio::AudioSystem* m_audio = nullptr;
+    char m_lastError[512] = "";
 };
 
 } // namespace te::script

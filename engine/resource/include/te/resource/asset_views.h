@@ -411,6 +411,28 @@ struct AudioBankView {
     const char* zoneName() const noexcept { return string(header->zoneNameOffset); }
 };
 
+struct ScriptView {
+    const ScriptHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static ScriptView parse(Span<const u8> b) noexcept {
+        ScriptView v;
+        if (!detail::checkHeader(b, AssetType::Script, sizeof(ScriptHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const ScriptHeader*>(b.data());
+        if (static_cast<u64>(h->bytecodeOffset) + h->bytecodeSize > b.size() || h->bytecodeSize == 0 ||
+            static_cast<u64>(h->nameOffset) + h->nameSize > b.size() || h->nameSize == 0 || b[h->nameOffset + h->nameSize - 1] != 0) {
+            return v;
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    Span<const u8> bytecode() const noexcept { return {blob.data() + header->bytecodeOffset, header->bytecodeSize}; }
+    const char* name() const noexcept { return reinterpret_cast<const char*>(blob.data() + header->nameOffset); }
+};
+
 struct SpawnTableView {
     const SpawnHeader* header = nullptr;
     Span<const u8> blob;

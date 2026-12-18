@@ -230,6 +230,14 @@ nhạc/môi trường ≥ 10 s), bank → `AudioBank` `audio/<zone>`; `PakSetWri
 import scene (cook độc lập). `008_SZ`: 1 bank, 3 clip 1,1 MB, 6 nguồn đặt, 22 ms. Fixture: `tests/assets/audio/ground.txt`
 + `beep.wav` (sine tự sinh) trong ctest `te_cooker_ground_spawns`; `test_audio.cpp` đọc lại bank từ `ground.pak`.
 
+## Script Luau (`--script`, `cook_script.cpp`)
+
+`--script <file.luau | thư mục>` (lặp lại được): biên dịch bằng `luau_compile` (tối ưu 1, debug 1) → asset `Script`
+`scripts/<stem>` (bytecode + FNV-1a hash nguồn + tên) trong pak chung (`<base>_shared.pak`), không gắn zone. Lỗi cú pháp
+→ log `[ERROR]` kèm dòng và tính vào `script: ... N loi` (cook vẫn tiếp tục file khác, exit code khác 0). Sample 10 tự nạp
+module `scripts/viewer` (`samples/10_scene_viewer/scripts/viewer.luau`); fixture `tests/assets/scripts/hello.luau` trong
+ctest `te_cooker_ground_spawns`, `test_script.cpp` đọc lại bytecode từ `ground_shared.pak`.
+
 ## Chưa làm (theo docs/06 §7)
 
 ETC2 (chỉ khi cần), pad non-pow2, primitive Unity mặc định, nén clip (ozz) + clip từ UnityFS, instanced skinning,

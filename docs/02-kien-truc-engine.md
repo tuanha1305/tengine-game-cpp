@@ -242,6 +242,7 @@ miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance at
 - Binding sinh bằng codegen từ reflection: entity/component accessor, UI, audio, net message, timer, coroutine-based quest script. Tránh tạo userdata cho giá trị nhỏ (`float3` pass qua vector type native của Luau).
 - Hot-update: bytecode đóng gói theo module trong pak `scripts_<version>.pak`, tải qua CDN, verify chữ ký Ed25519.
 - Giới hạn: budget thời gian script/frame (CVar, mặc định 3 ms tier Low); GC step tuning; profiler hook gửi Tracy.
+- *Đã làm (`te/script/script.h`):* Luau 0.750 (VM + Compiler), 1 VM main thread, `luaL_sandbox` + mỗi module 1 thread con có env riêng; bytecode trong asset `Script` (cooker `--script`, pak chung) hoặc biên dịch nguồn tại chỗ (dev) + `watchSource` hot-reload theo mtime/hash; interrupt callback ngắt khi quá `frameBudgetMs`; binding tay `te.*` (log, timer `schedule/every`, sự kiện `on/emit`, CVar, world: entity là số nguyên + `float3` là vector native, audio bus). Chưa: codegen binding từ reflection, chữ ký Ed25519, pak script theo version/CDN, coroutine quest, Tracy hook.
 
 ### 4.13 `net/` (trong Game Framework, nhưng transport nằm ở engine)
 

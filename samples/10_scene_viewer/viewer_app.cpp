@@ -127,6 +127,12 @@ bool ViewerApp::initScene(const char* sceneName) {
             m_world.attachAudio(&m_audio);
         }
     }
+    if (!m_script.init(script::ScriptConfig{})) {
+        TE_LOG_WARN("sample", "script: khong khoi tao duoc Luau VM");
+    } else {
+        m_script.attachWorld(&m_world);
+        if (m_audio.isInitialized()) m_script.attachAudio(&m_audio);
+    }
     bindInput();
     char path[256];
     std::snprintf(path, sizeof(path), "scenes/%s", sceneName);
@@ -194,6 +200,19 @@ bool ViewerApp::initScene(const char* sceneName) {
     if (m_audio.isInitialized() && !m_world.loadZoneAudio(sceneName)) {
         TE_LOG_INFO("sample", "audio: zone '%s' khong co bank 'audio/%s' (cook voi --audio)", sceneName, sceneName);
     }
+    if (m_script.isInitialized()) {
+        // module trong pak (cook --script, ten "scripts/viewer") + file nguon ngoai (--script, hot-reload)
+        const resource::AssetId sid = resource::makeAssetId("scripts/viewer");
+        Vector<u8> blob{systemAllocator(), MemTag::Script};
+        if (m_res.hasAsset(sid) && m_res.loadBlob(sid, blob, resource::AssetType::Script)) {
+            if (!m_script.loadModuleBlob(blob.span()).isValid()) {
+                TE_LOG_WARN("sample", "script: 'scripts/viewer' loi: %s", m_script.lastError());
+            }
+        }
+        if (m_scriptPath && !m_script.watchSource("viewer_src", m_scriptPath).isValid()) {
+            TE_LOG_WARN("sample", "script: '%s' loi: %s", m_scriptPath, m_script.lastError());
+        }
+    }
     if (m_playerPrefab && m_playerPrefab[0] && zonePhysics) {
         char ppath[256];
         std::snprintf(ppath, sizeof(ppath), "scenes/%s", m_playerPrefab);
@@ -220,6 +239,7 @@ bool ViewerApp::initScene(const char* sceneName) {
     m_camera = m_world.createCamera("camera", cc);
     m_world.registry().get<world::LocalTransform>(m_camera) = m_rig.transform();
     m_world.update(0.0f);
+    if (m_script.isInitialized()) m_script.emit("zone", 0.0); // sau khi co nguoi choi + camera
     TE_LOG_INFO("sample", "scene bounds (%.1f %.1f %.1f)-(%.1f %.1f %.1f), radius %.1f",
                 static_cast<double>(b.min.x), static_cast<double>(b.min.y), static_cast<double>(b.min.z),
                 static_cast<double>(b.max.x), static_cast<double>(b.max.y), static_cast<double>(b.max.z),
@@ -298,6 +318,7 @@ void ViewerApp::shutdown() {
         return;
     }
     m_dev->waitIdle();
+    m_script.shutdown(); // truoc world/audio: script dang giu con tro
     m_world.shutdown(); // go NPC + scene entity khoi renderer (+ dung am thanh zone)
     m_audio.shutdown();
     m_debug.shutdown();
@@ -383,6 +404,7 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     m_rig.rotate(m_input.axis(OrbitX), m_input.axis(OrbitY));
     m_rig.zoom(m_input.axis(Zoom));
     m_rig.pan(m_input.axis(PanForward) * m_rig.distance * 0.02f, m_input.axis(PanRight) * m_rig.distance * 0.02f);
+    if (m_script.isInitialized()) m_script.update(dt); // hook "update" truoc world: lenh di chuyen ap dung frame nay
     m_world.update(dt);
     if (hasPlayer && !m_rig.walk) { // camera theo nguoi choi (sau khi world di chuyen)
         m_rig.target = m_world.registry().get<world::LocalTransform>(m_player).position + float3(0.0f, 1.5f, 0.0f);
@@ -511,6 +533,12 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
                   m_audio.isInitialized() ? m_audio.stats().backend : "tat", m_audio.stats().voicesActive,
                   m_audio.isInitialized() ? m_audio.stats().voicesStarted : 0u, m_world.stats().audioSources,
                   static_cast<f64>(platform::queryProcessResidentBytes()) / 1e6);
+    if (m_script.isInitialized()) {
+        const script::ScriptStats& sc = m_script.stats();
+        std::snprintf(lines[n++], sizeof(lines[0]), "script %u module, %u hook, %u timer, %.2f ms, %u KB, %u loi, %u reload%s",
+                      sc.modules, sc.hooks, sc.timers, static_cast<f64>(sc.updateMs), sc.memoryKb, sc.errors, sc.reloads,
+                      sc.budgetBreaks ? " (qua ngan sach)" : "");
+    }
     if (hasPlayer) {
         const float3 p = m_world.registry().get<world::LocalTransform>(m_player).position;
         const world::Locomotion& lo = m_world.registry().get<world::Locomotion>(m_player);
@@ -553,7 +581,8 @@ void ViewerApp::logStats() const {
                 "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f, xoa %u) | pipelines %u | dev buf %.1f tex %.1f MB | "
                 "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u, %u o nhom, %u bi che, PVS loai %u | "
                 "skin %u (%u anim, %u lod, %u dung, %.2f ms) draw skin %u | npc %u/%u (an %u) | world %u entity, %u transform, "
-                "%u root dong bo, %.2f ms%s | audio %s %u voice (%u phat, %u lay cho) %u nguon | RSS %.0f MB",
+                "%u root dong bo, %.2f ms%s | audio %s %u voice (%u phat, %u lay cho) %u nguon | script %u module %u hook "
+                "%u timer %.2f ms %u KB %u loi %u reload | RSS %.0f MB",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
@@ -566,7 +595,9 @@ void ViewerApp::logStats() const {
                 m_world.stats().entities, m_world.stats().transformsUpdated, m_world.stats().sceneRootsSynced,
                 m_world.stats().updateMs, playerText, m_audio.isInitialized() ? m_audio.stats().backend : "tat",
                 m_audio.stats().voicesActive, m_audio.stats().voicesStarted, m_audio.stats().voicesStolen,
-                m_world.stats().audioSources, static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
+                m_world.stats().audioSources, m_script.stats().modules, m_script.stats().hooks, m_script.stats().timers,
+                static_cast<double>(m_script.stats().updateMs), m_script.stats().memoryKb, m_script.stats().errors,
+                m_script.stats().reloads, static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
 }
 
 void ViewerApp::setQuests(const char* spec) {
