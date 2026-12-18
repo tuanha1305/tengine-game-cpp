@@ -83,6 +83,7 @@ bool MetalDevice::init(const DeviceDesc& desc) {
         m_caps.bc = false;
 #endif
         m_caps.maxTextureSize = 16384;
+        m_caps.maxSampleCount = [m_device supportsTextureSampleCount:8] ? 8u : [m_device supportsTextureSampleCount:4] ? 4u : 1u;
         m_caps.maxUniformBufferRange = 65536;
         m_caps.maxBoundBindGroups = kMaxBindGroups;
         m_caps.uniformBufferAlignment = 256; // setVertexBuffer offset: macOS 256, Apple GPU 16; lay chung 256
@@ -357,6 +358,7 @@ PipelineHandle MetalDevice::createRenderPipeline(const RenderPipelineDesc& desc)
             }
         }
         pd.rasterSampleCount = desc.sampleCount > 1 ? desc.sampleCount : 1;
+        pd.alphaToCoverageEnabled = desc.alphaToCoverage && desc.sampleCount > 1 ? YES : NO;
         switch (desc.topology) {
         case PrimitiveTopology::LineList: pd.inputPrimitiveTopology = MTLPrimitiveTopologyClassLine; break;
         case PrimitiveTopology::PointList: pd.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint; break;

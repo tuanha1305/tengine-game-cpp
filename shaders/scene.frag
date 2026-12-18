@@ -13,6 +13,7 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 shadowParams;    // x = 1/atlasW, y = 1/atlasH, z = normal offset c0 (m), w = normal offset c1 (m)
     vec4 staticParams;    // x = 1/W, y = 1/H, z = depth bias, w = normal offset (m)
     vec4 shadowMisc;      // x = do dam bong, y = so cascade, z = depth bias dong, w = dung probe (1)
+    vec4 frameMisc;       // x = MSAA alpha-to-coverage (1: alpha test xuat alpha lam coverage), yzw du phong
 } frame;
 layout(set = 0, binding = 1) uniform texture2D uStaticShadow;     // RG8 hi/lo depth16 (bake); 1x1 (255,255) khi khong co
 layout(set = 0, binding = 2) uniform sampler uStaticSampler;      // nearest, clamp
@@ -123,8 +124,17 @@ void main() {
         tex = vec4(c / sum, 1.0);
     }
     vec4 albedo = tex * material.baseColor;
-    if (material.params.x > 0.0 && albedo.a < material.params.x) {
-        discard;
+    if (material.params.x > 0.0) {
+        if (frame.frameMisc.x > 0.5) {
+            // MSAA alpha-to-coverage: lam sac alpha quanh cutoff theo do rong 1 pixel (fwidth) -> bien la/toc mem,
+            // khong rang cua, khong bi mo khi thu nho mip. alpha ra ngoai = coverage.
+            albedo.a = clamp((albedo.a - material.params.x) / max(fwidth(albedo.a), 1e-4) + 0.5, 0.0, 1.0);
+            if (albedo.a <= 0.0) {
+                discard;
+            }
+        } else if (albedo.a < material.params.x) {
+            discard;
+        }
     }
     vec3 color;
     if (material.params.y > 0.5) {

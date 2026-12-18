@@ -120,6 +120,7 @@ public:
         m_caps.indirectDraw = true;
         m_caps.indirectFirstInstance = true;
         m_caps.astc = m_caps.etc2 = m_caps.bc = true;
+        m_caps.maxSampleCount = 8;
         m_width = desc.width ? desc.width : 1280;
         m_height = desc.height ? desc.height : 720;
         TextureDesc sc;

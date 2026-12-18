@@ -112,7 +112,7 @@ private:
     void drawHud(te::u32 width, te::u32 height, te::f32 dt);
     bool clickToMove(te::f32 px, te::f32 py, te::u32 width, te::u32 height);
     void bindInput();
-    void ensureDepth(te::u32 w, te::u32 h);
+    void ensureTargets(te::u32 w, te::u32 h); // depth (+ color MSAA theo r.msaa) kich thuoc swapchain
     void playClip(te::u32 index);
     bool initResources();
     bool initScene(const char* sceneName);
@@ -180,6 +180,8 @@ private:
     te::u32 m_clipCursor = 0;
     te::renderer::SceneHandle m_scene1, m_scene2Handle;
     te::rhi::TextureHandle m_depth;
+    te::rhi::TextureHandle m_msaaColor; // r.msaa > 1
+    te::u32 m_samples = 1;
     te::u32 m_depthW = 0, m_depthH = 0;
     te::f32 m_near = 0.5f;
     bool m_autoRotate = true;

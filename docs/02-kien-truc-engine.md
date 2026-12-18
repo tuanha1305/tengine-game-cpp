@@ -287,7 +287,7 @@ miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance at
 | Render scale / FPS | 0.7 (≈720p) / 30 | 0.85 / 30–60 | 1.0 / 60 |
 | Bóng | Blob/projected cho nhân vật chính, không CSM | 1 cascade 1024 | 2 cascade 2048 |
 | Đèn động | 0–2 (vertex) | Clustered ≤ 16 | Clustered ≤ 64 |
-| MSAA | Off | 2× (resolve trong tile) | 4× |
+| MSAA (CVar `r.msaa`, alpha test → alpha-to-coverage) | Off | 2× (resolve trong tile) | 4× |
 | Nhân vật trên màn | 20 full + 30 instanced | 40 + 60 | 80 + 120 |
 | Cell streaming | 3×3 | 5×5 | 5×5 + HLOD xa |
 | Post | Tonemap+LUT gộp trong pass chính | + bloom half-res | + bloom, color grading, vignette |

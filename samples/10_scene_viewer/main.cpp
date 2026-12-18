@@ -15,6 +15,7 @@
 //      [--debug-view N] (0 tat, 1 normal, 2 albedo, 3 uv, 4 anh sang, 5 LOD, 6 HLOD, 7 bong, 8 probe; CVar r.debugView)
 //      [--shadow 0|1|2] (bong dong: 0 blob, 1 CSM 1 cascade caster dong, 2 CSM 2 cascade + caster tinh; CVar r.shadow) [--shadow-res N]
 //      [--no-static-shadow] (bo ban do bong tinh bake) [--no-probes] (bo probe SH bake)
+//      [--msaa 1|2|4|8] (MSAA pass chinh, mac dinh 4; CVar r.msaa) [--anisotropy N] (loc di huong, mac dinh 8; CVar r.anisotropy)
 //      [--no-hud] (tat overlay stats) [--no-shapes] (tat capsule/duong di debug 3D) [--no-audio] (khong mo thiet bi am thanh)
 //      [--script <file.luau>] (chay file Luau ngoai, hot-reload khi file doi; module "scripts/viewer" trong pak luon tu nap)
 //      [--no-ui] (tat te::ui; mac dinh mo man hinh "ui/viewer" + font "fonts/default" neu pak co: cook --ui samples/10_scene_viewer/ui --font <ttf>)
@@ -110,6 +111,10 @@ int main(int argc, char** argv) {
             if (CVar* cv = CVarRegistry::find("r.shadowStatic")) cv->setBool(false);
         } else if (std::strcmp(argv[i], "--no-probes") == 0) {
             if (CVar* cv = CVarRegistry::find("r.probes")) cv->setBool(false);
+        } else if (std::strcmp(argv[i], "--msaa") == 0 && i + 1 < argc) {
+            if (CVar* cv = CVarRegistry::find("r.msaa")) cv->setInt(std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--anisotropy") == 0 && i + 1 < argc) {
+            if (CVar* cv = CVarRegistry::find("r.anisotropy")) cv->setInt(std::atoi(argv[++i]));
         } else if (std::strcmp(argv[i], "--no-hud") == 0) {
             hud = false;
         } else if (std::strcmp(argv[i], "--no-audio") == 0) {

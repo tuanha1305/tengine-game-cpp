@@ -1,6 +1,7 @@
 // Golden test cho backend GPU that (Vulkan, Metal, GLES3): device headless, ve tam giac vao texture offscreen,
 // doc ve CPU va kiem tra pixel. Khong co GPU (CI Windows) -> bo qua, khong fail.
 // Tam giac NDC (-1,-1) (1,-1) (-1,1) -> nua duoi-trai anh (Y clip len tren, hang 0 cua anh o tren).
+// samples > 1: ve vao texture MSAA (Transient) + resolveTexture, pixel tren duong cheo (phu 1/2) phai la mau tron.
 #include <doctest/doctest.h>
 #include <te/rhi/rhi.h>
 #if defined(TE_HAS_WINDOW)
@@ -30,7 +31,7 @@ Span<const u8> blobFor(Backend b, Span<const u8> spv, Span<const u8> msl, Span<c
     return b == Backend::Metal ? msl : b == Backend::Gles3 ? glsl : spv;
 }
 
-void runGolden(Backend backend) {
+void runGolden(Backend backend, u32 samples) {
     DeviceDesc dd;
     dd.backend = backend;
     dd.width = 64;
@@ -61,7 +62,12 @@ void runGolden(Backend backend) {
         MESSAGE("bo qua golden test: khong tao duoc device ", backendName(backend), " (khong co GPU?)");
         return;
     }
-    INFO("backend ", doctest::String(backendName(backend)), " GPU ", doctest::String(dev->caps().gpuName));
+    INFO("backend ", doctest::String(backendName(backend)), " GPU ", doctest::String(dev->caps().gpuName), " msaa ", samples);
+    if (samples > 1 && dev->caps().maxSampleCount < samples) {
+        MESSAGE("bo qua MSAA ", samples, "x: GPU chi ho tro ", dev->caps().maxSampleCount, "x");
+        destroyDevice(dev);
+        return;
+    }
 
     const Vtx verts[3] = {{-1, -1, 1, 0, 0, 1}, {1, -1, 1, 0, 0, 1}, {-1, 1, 1, 0, 0, 1}};
     BufferDesc vbd;
@@ -77,6 +83,17 @@ void runGolden(Backend backend) {
     td.debugName = "golden_rt";
     TextureHandle rt = dev->createTexture(td);
     REQUIRE(rt.isValid());
+    TextureHandle msaa;
+    if (samples > 1) {
+        TextureDesc md;
+        md.format = Format::RGBA8_UNORM;
+        md.width = md.height = 64;
+        md.sampleCount = samples;
+        md.usage = TextureUsage::RenderTarget | TextureUsage::Transient;
+        md.debugName = "golden_msaa";
+        msaa = dev->createTexture(md);
+        REQUIRE(msaa.isValid());
+    }
 
     ShaderDesc vsd;
     vsd.stage = ShaderStage::Vertex;
@@ -106,6 +123,7 @@ void runGolden(Backend backend) {
     pd.vertexAttributes = Span<const VertexAttribute>(attrs, 2);
     pd.colorTargets = Span<const ColorTargetState>(&ct, 1);
     pd.cullMode = CullMode::None;
+    pd.sampleCount = samples;
     pd.debugName = "golden_pso";
     PipelineHandle pso = dev->createRenderPipeline(pd);
     REQUIRE(pso.isValid());
@@ -116,6 +134,11 @@ void runGolden(Backend backend) {
     ca.texture = rt;
     ca.load = LoadOp::Clear;
     ca.store = StoreOp::Store;
+    if (samples > 1) {
+        ca.texture = msaa;
+        ca.resolveTexture = rt;
+        ca.store = StoreOp::DontCare;
+    }
     ca.clear.color[0] = 0.0f;
     ca.clear.color[1] = 0.0f;
     ca.clear.color[2] = 1.0f;
@@ -150,10 +173,27 @@ void runGolden(Backend backend) {
     CHECK(tr[0] < 40);
     CHECK(tr[2] > 200);
     CHECK(bl[3] == 255);
+    if (samples > 1) {
+        // Duong cheo (x == y) cat dung tam pixel -> coverage ~1/2 (1/4..3/4 tuy mau pattern): do va xanh deu lo lung
+        u32 blended = 0;
+        for (u32 i = 4; i < 60; i += 8) {
+            const u8* e = pixel(i, i);
+            INFO("pixel cheo ", i, ": ", static_cast<int>(e[0]), ",", static_cast<int>(e[2]));
+            CHECK(e[0] > 40);
+            CHECK(e[0] < 215);
+            CHECK(e[2] > 40);
+            CHECK(e[2] < 215);
+            blended += (e[0] > 40 && e[0] < 215) ? 1u : 0u;
+        }
+        CHECK(blended >= 6);
+    }
 
     dev->destroyPipeline(pso);
     dev->destroyShader(vs);
     dev->destroyShader(fs);
+    if (msaa.isValid()) {
+        dev->destroyTexture(msaa);
+    }
     dev->destroyTexture(rt);
     dev->destroyBuffer(vb);
     destroyDevice(dev);
@@ -167,10 +207,19 @@ TEST_CASE("rhi golden: tam giac offscreen tren backend GPU") {
     for (Backend b : backends) {
         if (isBackendCompiled(b)) {
             any = true;
-            SUBCASE(backendName(b)) { runGolden(b); }
+            SUBCASE(backendName(b)) { runGolden(b, 1); }
         }
     }
     if (!any) {
         MESSAGE("khong co backend GPU nao duoc compile");
+    }
+}
+
+TEST_CASE("rhi golden: MSAA 4x resolve tren backend GPU") {
+    const Backend backends[] = {Backend::Metal, Backend::Vulkan, Backend::Gles3};
+    for (Backend b : backends) {
+        if (isBackendCompiled(b)) {
+            SUBCASE(backendName(b)) { runGolden(b, 4); }
+        }
     }
 }

@@ -96,6 +96,8 @@ typedef void(GL_APIENTRY* PFNPOPDEBUGGROUP)(void);
     X(PFNGLDELETERENDERBUFFERSPROC, glDeleteRenderbuffers)                                                          \
     X(PFNGLBINDRENDERBUFFERPROC, glBindRenderbuffer)                                                                \
     X(PFNGLRENDERBUFFERSTORAGEPROC, glRenderbufferStorage)                                                          \
+    X(PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, glRenderbufferStorageMultisample)                                    \
+    X(PFNGLBLITFRAMEBUFFERPROC, glBlitFramebuffer)                                                                  \
     X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers)                                                                  \
     X(PFNGLDELETEFRAMEBUFFERSPROC, glDeleteFramebuffers)                                                            \
     X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer)                                                                  \
@@ -167,7 +169,7 @@ struct TextureRes {
     GLuint id = 0;
     GLenum target = GL_TEXTURE_2D;
     GLenum internalFormat = GL_RGBA8;
-    bool renderbuffer = false; // depth khong sample -> renderbuffer
+    bool renderbuffer = false; // depth khong sample hoac MSAA (khong sample duoc) -> renderbuffer
     bool swapchain = false;    // default framebuffer
     u64 bytes = 0;
 };
@@ -241,6 +243,7 @@ struct PipelineRes {
     GLenum srcColor = GL_SRC_ALPHA, dstColor = GL_ONE_MINUS_SRC_ALPHA, srcAlpha = GL_ONE, dstAlpha = GL_ONE_MINUS_SRC_ALPHA;
     GLenum colorOp = GL_FUNC_ADD, alphaOp = GL_FUNC_ADD;
     u8 writeMask = 0xF;
+    bool alphaToCoverage = false; // GL_SAMPLE_ALPHA_TO_COVERAGE (chi co tac dung tren FBO MSAA)
 };
 
 // FBO cache theo attachment
@@ -251,7 +254,10 @@ struct FboKey {
     u32 layer[kMaxColorAttachments] = {};
     GLuint depth = 0;
     u32 colorCount = 0;
+    // Renderbuffer va texture la 2 khong gian id rieng: bit i = color i la renderbuffer, bit 31 = depth la renderbuffer.
+    u32 rbMask = 0;
 };
+constexpr u32 kFboDepthRbBit = 1u << 31;
 struct FboEntry {
     FboKey key;
     GLuint fbo = 0;
@@ -294,6 +300,10 @@ private:
     // Trang thai pass
     bool m_inPass = false;
     bool m_defaultFb = false;
+    // Huong anh cua pass: true = hang 0 o duoi nhu default framebuffer (FB 0, hoac FBO MSAA resolve ra swapchain: blit
+    // resolve khong duoc lat Y nen ve san theo huong swapchain); false = FBO thuong (hang 0 o tren, te_flipY = -1).
+    bool m_bottomUp = false;
+    GLuint m_passFbo = 0; // FBO cua pass (0 = default framebuffer); dung de resolve MSAA o endRenderPass
     u32 m_passW = 0, m_passH = 0;
     RenderPassDesc m_passDesc{};
     ColorAttachment m_passColors[kMaxColorAttachments];
@@ -374,7 +384,7 @@ public:
     bool m_anisotropy = false;
     f32 m_maxAnisotropy = 1.0f;
     GLuint getFramebuffer(const FboKey& key);
-    void invalidateFramebuffers(GLuint texOrRb);
+    void invalidateFramebuffers(GLuint texOrRb, bool renderbuffer);
     bool hasDebug() const { return gl.pushDebugGroup != nullptr; }
 
 private:

@@ -28,6 +28,7 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 shadowParams;    // x = 1/atlasW, y = 1/atlasH, z = normal offset c0 (m), w = normal offset c1 (m)
     vec4 staticParams;    // x = 1/W, y = 1/H, z = depth bias, w = normal offset (m)
     vec4 shadowMisc;      // x = do dam bong, y = so cascade, z = depth bias dong, w = dung probe (1)
+    vec4 frameMisc;       // x = MSAA alpha-to-coverage (1: alpha test xuat alpha lam coverage), yzw du phong
 } frame;
 
 layout(set = 2, binding = 0) uniform SkinData {

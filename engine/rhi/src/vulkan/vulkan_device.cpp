@@ -372,6 +372,10 @@ bool VulkanDevice::pickPhysicalDevice() {
     m_caps.etc2 = feats.textureCompressionETC2 == VK_TRUE;
     m_caps.bc = feats.textureCompressionBC == VK_TRUE;
     m_caps.maxTextureSize = m_props.limits.maxImageDimension2D;
+    {
+        const VkSampleCountFlags sc = m_props.limits.framebufferColorSampleCounts & m_props.limits.framebufferDepthSampleCounts;
+        m_caps.maxSampleCount = (sc & VK_SAMPLE_COUNT_8_BIT) ? 8u : (sc & VK_SAMPLE_COUNT_4_BIT) ? 4u : (sc & VK_SAMPLE_COUNT_2_BIT) ? 2u : 1u;
+    }
     m_caps.maxUniformBufferRange = m_props.limits.maxUniformBufferRange;
     m_caps.maxBoundBindGroups = kMaxBindGroups;
     m_caps.uniformBufferAlignment = static_cast<u32>(m_props.limits.minUniformBufferOffsetAlignment);

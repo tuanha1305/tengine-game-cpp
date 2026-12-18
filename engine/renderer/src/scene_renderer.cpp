@@ -48,6 +48,8 @@ static CVarFloat g_cvShadowBias("r.shadowBias", 0.0005f, "Depth bias CSM (don vi
 static CVarFloat g_cvShadowStrength("r.shadowStrength", 0.85f, "Do dam bong mat troi (0..1)", 0);
 static CVarBool g_cvShadowStatic("r.shadowStatic", true, "Dung ban do bong tinh (bake) cua zone", 0);
 static CVarBool g_cvProbes("r.probes", true, "Dung probe SH (bake) cho ambient theo instance", 0);
+static CVarInt g_cvMsaa("r.msaa", 4, "MSAA pass chinh: 1 tat, 2/4/8 mau (kep theo GPU); alpha test dung alpha-to-coverage", CVar_Tier);
+static CVarInt g_cvAnisotropy("r.anisotropy", 8, "Loc di huong texture material: 1 tat, 2..16 (ap dung luc init renderer)", CVar_Tier);
 
 
 using namespace te::rhi;
@@ -69,8 +71,9 @@ struct FrameUbo {
     float4 shadowParams; // x 1/atlasW, y 1/atlasH, z normal offset c0, w normal offset c1 (m)
     float4 staticParams; // x 1/W, y 1/H, z depth bias, w normal offset (m)
     float4 shadowMisc;   // x do dam, y so cascade, z depth bias dong, w dung probe
+    float4 frameMisc;    // x MSAA alpha-to-coverage (1), yzw du phong
 };
-static_assert(sizeof(FrameUbo) == 384);
+static_assert(sizeof(FrameUbo) == 400);
 struct ShadowUbo {
     float4x4 viewProj;
 };
@@ -228,7 +231,12 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
     SamplerDesc smd;
     smd.minFilter = smd.magFilter = smd.mipFilter = Filter::Linear;
     smd.addressU = smd.addressV = AddressMode::Repeat;
-    smd.maxAnisotropy = cfg.anisotropic ? 4.0f : 1.0f;
+    {
+        const i32 a = g_cvAnisotropy.get();
+        const u32 aniso = cfg.anisotropic ? static_cast<u32>(a < 1 ? 1 : a > 16 ? 16 : a) : 1u;
+        smd.maxAnisotropy = static_cast<f32>(aniso);
+        m_stats.anisotropy = aniso;
+    }
     m_sampler = dev->createSampler(smd);
     {
         SamplerDesc st;
@@ -2315,8 +2323,9 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     PipelineKey key;
     const bool depthWrite = mat.depthWrite && !sky;
     const bool doubleSided = mat.doubleSided || sky;
+    const u32 sampleBits = m_sampleCount >= 8 ? 3u : m_sampleCount >= 4 ? 2u : m_sampleCount >= 2 ? 1u : 0u;
     key.value = static_cast<u32>(mat.tmpl) | (doubleSided ? 1u << 8 : 0u) | (depthWrite ? 1u << 9 : 0u) |
-                (sky ? 1u << 10 : 0u) | (skinned ? 1u << 11 : 0u) | (vertexStride << 16);
+                (sky ? 1u << 10 : 0u) | (skinned ? 1u << 11 : 0u) | (sampleBits << 14) | (vertexStride << 16);
     for (usize i = 0; i < m_pipelineKeys.size(); ++i) {
         if (m_pipelineKeys[i] == key) {
             return m_pipelines[i];
@@ -2366,6 +2375,8 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     pd.depthStencil.depthCompare = CompareOp::GreaterEqual;
     pd.cullMode = doubleSided ? CullMode::None : CullMode::Back;
     pd.frontFace = FrontFace::CCW;
+    pd.sampleCount = m_sampleCount;
+    pd.alphaToCoverage = m_sampleCount > 1 && mat.tmpl == MaterialTemplate::AlphaTest; // scene.frag xuat alpha lam sac quanh cutoff
     pd.debugName = skinned ? "skinned" : materialTemplateName(mat.tmpl);
     const PipelineHandle pso = m_dev->createRenderPipeline(pd);
     if (!pso.isValid()) {
@@ -2949,6 +2960,14 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
     m_stats.hlodVisible = hlodVisible;
 }
 
+u32 SceneRenderer::msaaSampleCount(const DeviceCaps& caps) noexcept {
+    const i32 v = g_cvMsaa.get();
+    u32 n = v >= 8 ? 8u : v >= 4 ? 4u : v >= 2 ? 2u : 1u;
+    const u32 cap = caps.maxSampleCount >= 8 ? 8u : caps.maxSampleCount >= 4 ? 4u : caps.maxSampleCount >= 2 ? 2u : 1u;
+    if (n > cap) n = cap;
+    return n;
+}
+
 void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, const SceneLighting& light,
                            f32 timeSec) {
     TE_ASSERT(m_initialized);
@@ -2961,6 +2980,8 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     Device* dev = m_dev;
     FrameSlot& slot = m_slots[m_slot];
     const float4x4 viewProj = rt.preRotation * cam.proj * cam.view;
+    m_sampleCount = rt.sampleCount > 1 && rt.msaaColor.isValid() ? rt.sampleCount : 1u;
+    m_stats.msaa = m_sampleCount;
 
     Stopwatch sw;
     cullAndSort(cam, cam.proj * cam.view); // cull theo frustum chua xoay (xoay chi doi huong man hinh)
@@ -3035,6 +3056,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         fu.shadowParams = float4(1.0f / static_cast<f32>(m_shadowAtlasRes * m_shadowAtlasCount),
                                  1.0f / static_cast<f32>(m_shadowAtlasRes), cascadeTexel[0] * 1.5f, cascadeTexel[1] * 1.5f);
         fu.shadowMisc = float4(g_cvShadowStrength.get(), static_cast<f32>(cascadeCount), g_cvShadowBias.get(), probesOn ? 1.0f : 0.0f);
+        fu.frameMisc = float4(m_sampleCount > 1 ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
         void* p = dev->mapBuffer(slot.frameUbo);
         std::memcpy(p, &fu, sizeof(fu));
         dev->unmapBuffer(slot.frameUbo);
@@ -3251,6 +3273,11 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     ca.texture = rt.color;
     ca.load = LoadOp::Clear;
     ca.store = StoreOp::Store;
+    if (m_sampleCount > 1) {
+        ca.texture = rt.msaaColor;       // ve MSAA, resolve ra swapchain trong pass (Vulkan/Metal) hoac blit (GLES3)
+        ca.resolveTexture = rt.color;
+        ca.store = StoreOp::DontCare;    // khong giu mau MSAA
+    }
     for (u32 i = 0; i < 4; ++i) {
         ca.clear.color[i] = light.clearColor[i];
     }
@@ -3306,7 +3333,13 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         tris += static_cast<u64>(lod.indexCount / 3) * b.instanceCount;
     }
     if (blobCount) {
+        if (m_blobPipeline.isValid() && m_blobSamples != m_sampleCount) {
+            dev->waitIdle();
+            dev->destroyPipeline(m_blobPipeline);
+            m_blobPipeline = PipelineHandle{};
+        }
         if (!m_blobPipeline.isValid()) {
+            m_blobSamples = m_sampleCount;
             const VertexBinding bindings[] = {{static_cast<u32>(sizeof(float4)), true}};
             const VertexAttribute attrs[] = {{0, 0, Format::RGBA32_FLOAT, 0}};
             const BindGroupLayoutHandle layouts[] = {m_frameLayout};
@@ -3329,6 +3362,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
             pd.depthStencil.depthWrite = false;
             pd.depthStencil.depthCompare = CompareOp::GreaterEqual;
             pd.cullMode = CullMode::None;
+            pd.sampleCount = m_sampleCount;
             pd.debugName = "blob_shadow";
             m_blobPipeline = dev->createRenderPipeline(pd);
         }

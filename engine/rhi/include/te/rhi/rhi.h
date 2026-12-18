@@ -260,6 +260,7 @@ struct RenderPipelineDesc {
     CullMode cullMode = CullMode::Back;
     FrontFace frontFace = FrontFace::CCW;
     u32 sampleCount = 1;
+    bool alphaToCoverage = false; // MSAA: alpha -> coverage mask (alpha test mem, khong rang cua); sampleCount > 1
     u32 subpassIndex = 0;
     const char* debugName = nullptr;
 };
@@ -305,6 +306,7 @@ struct DeviceCaps {
     bool astc = false, etc2 = false, bc = false;
     bool textureArray = true;
     u32 maxTextureSize = 4096;
+    u32 maxSampleCount = 1; // MSAA toi da cho color + depth attachment (1/2/4/8)
     u32 maxUniformBufferRange = 16384;
     u32 maxBoundBindGroups = 4;
     u32 uniformBufferAlignment = 256;

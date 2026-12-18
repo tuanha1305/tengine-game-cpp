@@ -108,6 +108,7 @@ bool ViewerApp::initScene(const char* sceneName) {
     cfg.loadNearDistance = m_nearDistance;
     cfg.hlod = m_hlodScale > 0.0f;
     cfg.hlodDistanceScale = m_hlodScale > 0.0f ? m_hlodScale : 1.0f;
+    cfg.anisotropic = true; // muc theo CVar r.anisotropy
     if (!m_renderer.init(dev, &m_res, cfg)) {
         return false;
     }
@@ -358,28 +359,59 @@ void ViewerApp::shutdown() {
     if (m_depth.isValid()) {
         m_dev->destroyTexture(m_depth);
     }
+    if (m_msaaColor.isValid()) {
+        m_dev->destroyTexture(m_msaaColor);
+    }
     m_res.shutdown();
     m_jobs.shutdown();
     m_dev = nullptr;
 }
 
-void ViewerApp::ensureDepth(u32 w, u32 h) {
-    const bool sampled = m_vfx.isInitialized() && m_vfx.wantsSampledDepth(); // vfx half-res doc depth sau pass
-    if (m_depth.isValid() && m_depthW == w && m_depthH == h && m_depthSampled == sampled) {
+void ViewerApp::ensureTargets(u32 w, u32 h) {
+    const u32 samples = renderer::SceneRenderer::msaaSampleCount(m_dev->caps()); // r.msaa kep theo GPU
+    // vfx half-res doc depth sau pass (chi khi khong MSAA: depth MSAA khong sample duoc)
+    const bool sampled = samples == 1 && m_vfx.isInitialized() && m_vfx.wantsSampledDepth();
+    if (m_depth.isValid() && m_depthW == w && m_depthH == h && m_depthSampled == sampled && m_samples == samples) {
         return;
     }
-    if (m_depth.isValid()) {
+    if (m_depth.isValid() || m_msaaColor.isValid()) {
         m_dev->waitIdle();
+    }
+    if (m_depth.isValid()) {
         m_dev->destroyTexture(m_depth);
+        m_depth = TextureHandle{};
+    }
+    if (m_msaaColor.isValid()) {
+        m_dev->destroyTexture(m_msaaColor);
+        m_msaaColor = TextureHandle{};
     }
     m_depthSampled = sampled;
+    m_samples = samples;
     TextureDesc dd;
     dd.format = Format::D32_FLOAT;
     dd.width = w;
     dd.height = h;
+    dd.sampleCount = samples;
     dd.usage = sampled ? (TextureUsage::DepthStencil | TextureUsage::Sampled) : (TextureUsage::DepthStencil | TextureUsage::Transient);
     dd.debugName = "depth";
     m_depth = m_dev->createTexture(dd);
+    if (samples > 1) {
+        TextureDesc cd;
+        cd.format = m_dev->caps().swapchainFormat;
+        cd.width = w;
+        cd.height = h;
+        cd.sampleCount = samples;
+        cd.usage = TextureUsage::RenderTarget | TextureUsage::Transient; // resolve ra swapchain, khong giu (memoryless tren TBDR)
+        cd.debugName = "color_msaa";
+        m_msaaColor = m_dev->createTexture(cd);
+        if (!m_msaaColor.isValid()) {
+            TE_LOG_WARN("sample", "khong tao duoc color MSAA %ux -> tat MSAA", samples);
+            m_samples = 1;
+            m_dev->destroyTexture(m_depth);
+            dd.sampleCount = 1;
+            m_depth = m_dev->createTexture(dd);
+        }
+    }
     m_depthW = w;
     m_depthH = h;
 }
@@ -387,7 +419,7 @@ void ViewerApp::ensureDepth(u32 w, u32 h) {
 void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerFrameInput& in) {
     u32 sw = 0, sh = 0;
     m_dev->swapchainSize(sw, sh);
-    ensureDepth(sw ? sw : width, sh ? sh : height);
+    ensureTargets(sw ? sw : width, sh ? sh : height);
     m_res.update(dt); // go pak hoan + poll hot-reload
     if (m_renderer.stats().hotAssets != m_hotLogged) {
         m_hotLogged = m_renderer.stats().hotAssets;
@@ -482,6 +514,8 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     renderer::SceneRenderTarget rt;
     rt.color = m_dev->swapchainTexture();
     rt.depth = m_depth;
+    rt.msaaColor = m_msaaColor;
+    rt.sampleCount = m_samples;
     rt.width = width;
     rt.height = height;
     rt.preRotation = surfaceRotationMatrix(m_dev->surfaceTransform());
@@ -579,9 +613,10 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
     char lines[12][256];
     u32 n = 0;
     const CVar* dv = CVarRegistry::find("r.debugView");
-    std::snprintf(lines[n++], sizeof(lines[0]), "TEngine | %s %s | %.1f ms (%.0f fps) | %ux%u", rhi::backendName(m_dev->caps().backend),
-                  m_dev->caps().gpuName, static_cast<f64>(m_frameMsSmooth),
-                  static_cast<f64>(m_frameMsSmooth > 0.0f ? 1000.0f / m_frameMsSmooth : 0.0f), width, height);
+    std::snprintf(lines[n++], sizeof(lines[0]), "TEngine | %s %s | %.1f ms (%.0f fps) | %ux%u | msaa %ux aniso %ux",
+                  rhi::backendName(m_dev->caps().backend), m_dev->caps().gpuName, static_cast<f64>(m_frameMsSmooth),
+                  static_cast<f64>(m_frameMsSmooth > 0.0f ? 1000.0f / m_frameMsSmooth : 0.0f), width, height, m_renderer.stats().msaa,
+                  m_renderer.stats().anisotropy);
     std::snprintf(lines[n++], sizeof(lines[0]), "ve %u/%u | draw %u (skin %u, troi %u) | tri %.0fk | cull %.2f ms record %.2f ms | pso %u",
                   s.visible, s.renderables, s.drawCalls, s.skinnedDraws, s.skyDraws, static_cast<f64>(s.triangles) / 1e3,
                   static_cast<f64>(s.cullMs), static_cast<f64>(s.recordMs), s.pipelines);

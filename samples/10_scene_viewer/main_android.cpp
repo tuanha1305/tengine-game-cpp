@@ -71,6 +71,9 @@ struct State {
         destroy();
         // Tier Mid mac dinh tren Android: CSM 1 cascade 1024 (chi caster dong) + bong tinh bake; may yeu -> r.shadow 0 (blob)
         if (CVar* cv = CVarRegistry::find("r.shadow")) cv->setInt(1);
+        // MSAA 4x gan nhu mien phi tren TBDR (resolve trong tile); anisotropy 4 du cho texture 256-512
+        if (CVar* cv = CVarRegistry::find("r.msaa")) cv->setInt(4);
+        if (CVar* cv = CVarRegistry::find("r.anisotropy")) cv->setInt(4);
         DeviceDesc dd;
         dd.backend = sample::androidBackend(); // setprop debug.tengine.backend gles3
         char sceneProp[PROP_VALUE_MAX] = {};

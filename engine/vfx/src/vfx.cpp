@@ -288,6 +288,7 @@ struct VfxSystem::Impl {
     BindGroupLayoutHandle layoutUbo, layoutTex;
     SamplerHandle sampler, samplerNearest;
     PipelineHandle psoQuad[2], psoComposite; // [0] swapchain + depth, [1] RT half-res
+    u32 overlaySamples = 1;                  // MSAA cua pass chinh (pipeline target 0 phai khop SceneRenderTarget::sampleCount)
     struct MeshPso {
         u32 stride = 0;
         PipelineHandle pso[2];
@@ -882,6 +883,7 @@ PipelineHandle VfxSystem::Impl::makePso(bool mesh, u32 stride, u32 target) {
     }
     pd.cullMode = CullMode::None;
     pd.topology = PrimitiveTopology::TriangleList;
+    pd.sampleCount = target == 0 ? overlaySamples : 1u;
     pd.debugName = mesh ? "vfx_mesh" : "vfx_quad";
     return dev->createRenderPipeline(pd);
 }
@@ -1533,6 +1535,22 @@ void VfxSystem::prepare(renderer::SceneRenderTarget& rt) {
     if (!im || !im->gpu) return;
     m_stats.draws = 0;
     im->slot = (im->slot + 1) % static_cast<u32>(im->slots.size());
+    const u32 samples = rt.sampleCount > 1 && rt.msaaColor.isValid() ? rt.sampleCount : 1u;
+    if (samples > 1) {
+        im->halfActive = false; // depth MSAA khong sample duoc -> hat ve full-res trong pass chinh
+        m_stats.halfResActive = false;
+    }
+    if (samples != im->overlaySamples) {
+        Device* dev = im->dev;
+        dev->waitIdle();
+        if (im->psoQuad[0].isValid()) dev->destroyPipeline(im->psoQuad[0]);
+        for (Impl::MeshPso& mp : im->meshPsos) {
+            if (mp.pso[0].isValid()) dev->destroyPipeline(mp.pso[0]);
+            mp.pso[0] = PipelineHandle{};
+        }
+        im->overlaySamples = samples;
+        im->psoQuad[0] = im->makePso(false, 0, 0);
+    }
     if (im->halfActive) im->ensureHalfRt(rt.width, rt.height);
     im->uploadFrame(rt);
     im->prepared = true;

@@ -15,6 +15,7 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 shadowParams;
     vec4 staticParams;
     vec4 shadowMisc;
+    vec4 frameMisc;       // x = MSAA alpha-to-coverage (1: alpha test xuat alpha lam coverage), yzw du phong
 } frame;
 
 layout(location = 0) out vec2 vUv; // [-1,1]^2

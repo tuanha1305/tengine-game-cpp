@@ -284,6 +284,9 @@ bool Gles3Device::init(const DeviceDesc& desc) {
     GLint v = 0;
     gl.glGetIntegerv(GL_MAX_TEXTURE_SIZE, &v);
     m_caps.maxTextureSize = static_cast<u32>(v > 0 ? v : 2048);
+    v = 0;
+    gl.glGetIntegerv(GL_MAX_SAMPLES, &v); // ES 3.0: >= 4
+    m_caps.maxSampleCount = v >= 8 ? 8u : v >= 4 ? 4u : v >= 2 ? 2u : 1u;
     gl.glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &v);
     m_caps.maxUniformBufferRange = static_cast<u32>(v > 0 ? v : 16384);
     gl.glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &v);
@@ -416,7 +419,6 @@ void Gles3Device::unmapBuffer(BufferHandle h) {
 // ---------------------------------------------------------------------------
 TextureHandle Gles3Device::createTexture(const TextureDesc& desc) {
     TE_ASSERT(desc.width > 0 && desc.height > 0 && desc.mipLevels > 0);
-    TE_ASSERT(desc.sampleCount == 1, "GLES3 backend Phase 0: chua ho tro MSAA");
     TextureRes t;
     t.desc = desc;
     const GlFormat g = toGlFormat(desc.format);
@@ -424,13 +426,29 @@ TextureHandle Gles3Device::createTexture(const TextureDesc& desc) {
     t.internalFormat = g.internalFormat;
     t.bytes = textureBytes(desc);
     const bool depth = isDepthFormat(desc.format);
-    if (depth && !has(desc.usage, TextureUsage::Sampled) && desc.type == TextureType::Tex2D && desc.mipLevels == 1 &&
-        desc.arrayLayers == 1) {
+    const bool msaa = desc.sampleCount > 1;
+    if (msaa) {
+        // ES 3.0 khong co texture multisample: MSAA chi la renderbuffer, resolve bang glBlitFramebuffer o endRenderPass.
+        TE_ASSERT(!has(desc.usage, TextureUsage::Sampled) && desc.type == TextureType::Tex2D && desc.mipLevels == 1 &&
+                      desc.arrayLayers == 1,
+                  "GLES3: texture MSAA khong sample duoc (Transient attachment + resolveTexture)");
+        if (desc.sampleCount > m_caps.maxSampleCount) {
+            TE_LOG_WARN("gles", "MSAA %u > GL_MAX_SAMPLES %u: ha xuong", desc.sampleCount, m_caps.maxSampleCount);
+            t.desc.sampleCount = m_caps.maxSampleCount;
+        }
+    }
+    if (msaa || (depth && !has(desc.usage, TextureUsage::Sampled) && desc.type == TextureType::Tex2D &&
+                 desc.mipLevels == 1 && desc.arrayLayers == 1)) {
         t.renderbuffer = true;
         gl.glGenRenderbuffers(1, &t.id);
         gl.glBindRenderbuffer(GL_RENDERBUFFER, t.id);
-        gl.glRenderbufferStorage(GL_RENDERBUFFER, g.internalFormat, static_cast<GLsizei>(desc.width),
-                                 static_cast<GLsizei>(desc.height));
+        if (t.desc.sampleCount > 1) {
+            gl.glRenderbufferStorageMultisample(GL_RENDERBUFFER, static_cast<GLsizei>(t.desc.sampleCount), g.internalFormat,
+                                                static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height));
+        } else {
+            gl.glRenderbufferStorage(GL_RENDERBUFFER, g.internalFormat, static_cast<GLsizei>(desc.width),
+                                     static_cast<GLsizei>(desc.height));
+        }
     } else {
         switch (desc.type) {
         case TextureType::Tex2D: t.target = GL_TEXTURE_2D; break;
@@ -466,7 +484,7 @@ TextureHandle Gles3Device::createTexture(const TextureDesc& desc) {
 void Gles3Device::destroyTexture(TextureHandle h) {
     if (TextureRes* t = m_textures.get(h)) {
         if (!t->swapchain) {
-            invalidateFramebuffers(t->id);
+            invalidateFramebuffers(t->id, t->renderbuffer);
             if (t->renderbuffer) {
                 gl.glDeleteRenderbuffers(1, &t->id);
             } else {
@@ -642,7 +660,6 @@ PipelineHandle Gles3Device::createRenderPipeline(const RenderPipelineDesc& desc)
     TE_ASSERT(desc.vertex.isValid(), "render pipeline can vertex shader");
     TE_ASSERT(desc.bindGroupLayouts.size() <= m_caps.maxBoundBindGroups);
     TE_ASSERT(desc.vertexBindings.size() <= kMaxVertexBindings && desc.vertexAttributes.size() <= kMaxVertexAttributes);
-    TE_ASSERT(desc.sampleCount == 1, "GLES3 Phase 0: khong MSAA");
     const ShaderRes* vs = m_shaders.get(desc.vertex);
     const ShaderRes* fs = m_shaders.get(desc.fragment);
     if (!vs) {
@@ -694,6 +711,7 @@ PipelineHandle Gles3Device::createRenderPipeline(const RenderPipelineDesc& desc)
     p.depthTest = desc.depthStencil.format != Format::Undefined && desc.depthStencil.depthTest;
     p.depthWrite = desc.depthStencil.format != Format::Undefined && desc.depthStencil.depthWrite;
     p.depthFunc = compareFunc(desc.depthStencil.depthCompare);
+    p.alphaToCoverage = desc.alphaToCoverage && desc.sampleCount > 1;
     if (!desc.colorTargets.empty()) {
         const ColorTargetState& c = desc.colorTargets[0];
         p.blend = c.blendEnable;
@@ -789,8 +807,9 @@ GLuint Gles3Device::getFramebuffer(const FboKey& key) {
         drawBufs[i] = GL_COLOR_ATTACHMENT0 + i;
         // Tim texture theo id de biet target/layer
         bool attached = false;
+        const bool wantRb = (key.rbMask & (1u << i)) != 0;
         m_textures.forEach([&](TextureHandle, TextureRes& t) {
-            if (attached || t.swapchain || t.id != key.color[i]) {
+            if (attached || t.swapchain || t.id != key.color[i] || t.renderbuffer != wantRb) {
                 return;
             }
             if (t.renderbuffer) {
@@ -810,8 +829,9 @@ GLuint Gles3Device::getFramebuffer(const FboKey& key) {
         });
     }
     if (key.depth) {
+        const bool wantRb = (key.rbMask & kFboDepthRbBit) != 0;
         m_textures.forEach([&](TextureHandle, TextureRes& t) {
-            if (t.swapchain || t.id != key.depth) {
+            if (t.swapchain || t.id != key.depth || t.renderbuffer != wantRb) {
                 return;
             }
             const GLenum att = (t.desc.format == Format::D24_UNORM_S8_UINT || t.desc.format == Format::D32_FLOAT_S8_UINT)
@@ -837,11 +857,12 @@ GLuint Gles3Device::getFramebuffer(const FboKey& key) {
     return e.fbo;
 }
 
-void Gles3Device::invalidateFramebuffers(GLuint id) {
+void Gles3Device::invalidateFramebuffers(GLuint id, bool renderbuffer) {
     for (usize i = 0; i < m_fbos.size();) {
-        bool hit = m_fbos[i].key.depth == id;
-        for (u32 c = 0; c < m_fbos[i].key.colorCount; ++c) {
-            hit = hit || m_fbos[i].key.color[c] == id;
+        const FboKey& k = m_fbos[i].key;
+        bool hit = k.depth == id && ((k.rbMask & kFboDepthRbBit) != 0) == renderbuffer;
+        for (u32 c = 0; c < k.colorCount; ++c) {
+            hit = hit || (k.color[c] == id && ((k.rbMask & (1u << c)) != 0) == renderbuffer);
         }
         if (hit) {
             gl.glDeleteFramebuffers(1, &m_fbos[i].fbo);

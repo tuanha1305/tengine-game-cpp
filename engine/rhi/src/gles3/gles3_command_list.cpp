@@ -80,15 +80,20 @@ void Gles3CommandList::beginRenderPass(const RenderPassDesc& desc) {
     m_passDesc = desc;
     for (u32 i = 0; i < desc.colors.size() && i < kMaxColorAttachments; ++i) {
         m_passColors[i] = desc.colors[i];
-        TE_ASSERT(!desc.colors[i].resolveTexture.isValid(), "GLES3 Phase 0: khong MSAA resolve");
     }
     m_passDesc.colors = Span<const ColorAttachment>(m_passColors, desc.colors.size());
 
     const TextureRes* first = desc.colors.empty() ? nullptr : m_dev.m_textures.get(desc.colors[0].texture);
     m_defaultFb = first && first->swapchain;
+    m_bottomUp = m_defaultFb;
+    if (first && !m_defaultFb && first->desc.sampleCount > 1 && desc.colors[0].resolveTexture.isValid()) {
+        const TextureRes* rt = m_dev.m_textures.get(desc.colors[0].resolveTexture);
+        m_bottomUp = rt && rt->swapchain;
+    }
     u32 w = 0, h = 0;
     if (m_defaultFb) {
         TE_ASSERT(desc.colors.size() == 1, "swapchain chi 1 color attachment");
+        m_passFbo = 0;
         gl.glBindFramebuffer(GL_FRAMEBUFFER, 0);
         w = m_dev.m_width;
         h = m_dev.m_height;
@@ -98,6 +103,7 @@ void Gles3CommandList::beginRenderPass(const RenderPassDesc& desc) {
             const TextureRes* t = m_dev.m_textures.get(desc.colors[i].texture);
             TE_ASSERT(t && !t->swapchain, "color attachment khong hop le");
             key.color[i] = t->id;
+            key.rbMask |= t->renderbuffer ? (1u << i) : 0u;
             key.mip[i] = desc.colors[i].mipLevel;
             key.layer[i] = desc.colors[i].arrayLayer;
             if (!w) {
@@ -110,12 +116,14 @@ void Gles3CommandList::beginRenderPass(const RenderPassDesc& desc) {
             const TextureRes* t = m_dev.m_textures.get(desc.depth.texture);
             TE_ASSERT(t && !t->swapchain, "depth attachment khong hop le");
             key.depth = t->id;
+            key.rbMask |= t->renderbuffer ? kFboDepthRbBit : 0u;
             if (!w) {
                 w = t->desc.width;
                 h = t->desc.height;
             }
         }
-        gl.glBindFramebuffer(GL_FRAMEBUFFER, m_dev.getFramebuffer(key));
+        m_passFbo = m_dev.getFramebuffer(key);
+        gl.glBindFramebuffer(GL_FRAMEBUFFER, m_passFbo);
     }
     if (!w) {
         w = desc.width;
@@ -155,19 +163,58 @@ void Gles3CommandList::nextSubpass() {
 
 void Gles3CommandList::endRenderPass() {
     TE_ASSERT(m_inPass, "endRenderPass khi khong co pass");
+    Funcs& gl = m_dev.gl;
+    // MSAA resolve: blit tung color attachment co resolveTexture (ES 3.0 khong resolve trong tile). Blit resolve khong
+    // duoc lat Y (INVALID_OPERATION) nen pass resolve ra swapchain da ve theo huong swapchain (m_bottomUp).
+    bool resolved = false;
+    if (!m_defaultFb) {
+        for (u32 i = 0; i < m_passDesc.colors.size(); ++i) {
+            const ColorAttachment& ca = m_passDesc.colors[i];
+            if (!ca.resolveTexture.isValid()) {
+                continue;
+            }
+            const TextureRes* dst = m_dev.m_textures.get(ca.resolveTexture);
+            TE_ASSERT(dst, "resolveTexture khong hop le");
+            if (!dst) {
+                continue;
+            }
+            GLuint dstFbo = 0;
+            u32 dw = m_dev.m_width, dh = m_dev.m_height;
+            if (!dst->swapchain) {
+                FboKey k;
+                k.color[0] = dst->id;
+                k.colorCount = 1;
+                dstFbo = m_dev.getFramebuffer(k);
+                dw = dst->desc.width;
+                dh = dst->desc.height;
+            }
+            const GLint sw = static_cast<GLint>(m_passW), sh = static_cast<GLint>(m_passH);
+            const GLint tw = static_cast<GLint>(dw), th = static_cast<GLint>(dh);
+            gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, m_passFbo);
+            gl.glReadBuffer(GL_COLOR_ATTACHMENT0 + i);
+            gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dstFbo);
+            gl.glScissor(0, 0, static_cast<GLsizei>(dw), static_cast<GLsizei>(dh)); // blit chiu scissor test
+            gl.glBlitFramebuffer(0, 0, sw, sh, 0, 0, tw, th, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            resolved = true;
+        }
+    }
+    if (resolved) {
+        gl.glBindFramebuffer(GL_FRAMEBUFFER, m_passFbo);
+        gl.glReadBuffer(GL_COLOR_ATTACHMENT0);
+    }
     invalidate(false, m_passDesc);
-    m_dev.gl.glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    gl.glBindFramebuffer(GL_FRAMEBUFFER, 0);
     m_inPass = false;
 }
 
 void Gles3CommandList::setViewport(f32 x, f32 y, f32 w, f32 h, f32 minDepth, f32 maxDepth) {
-    const f32 gy = m_defaultFb ? static_cast<f32>(m_passH) - y - h : y;
+    const f32 gy = m_bottomUp ? static_cast<f32>(m_passH) - y - h : y;
     m_dev.gl.glViewport(roundi(x), roundi(gy), static_cast<GLsizei>(roundi(w)), static_cast<GLsizei>(roundi(h)));
     m_dev.gl.glDepthRangef(minDepth, maxDepth);
 }
 
 void Gles3CommandList::setScissor(i32 x, i32 y, u32 w, u32 h) {
-    const i32 gy = m_defaultFb ? static_cast<i32>(m_passH) - y - static_cast<i32>(h) : y;
+    const i32 gy = m_bottomUp ? static_cast<i32>(m_passH) - y - static_cast<i32>(h) : y;
     m_dev.gl.glScissor(x, gy, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
 }
 
@@ -217,7 +264,7 @@ void Gles3CommandList::applyPipelineState() {
     ProgramRes& prog = m_dev.m_programs[p->program];
     gl.glUseProgram(prog.id);
     // FBO: lat Y trong shader (hang 0 = tren) va dao winding; default FB: giu nguyen (xem gles3_common.h).
-    const f32 flip = m_defaultFb ? 1.0f : -1.0f;
+    const f32 flip = m_bottomUp ? 1.0f : -1.0f;
     if (prog.flipLoc >= 0 && prog.flipCur != flip) {
         gl.glUniform1f(prog.flipLoc, flip);
         prog.flipCur = flip;
@@ -229,7 +276,7 @@ void Gles3CommandList::applyPipelineState() {
         gl.glCullFace(p->cull == CullMode::Front ? GL_FRONT : GL_BACK);
     }
     bool ccw = p->front == FrontFace::CCW;
-    if (!m_defaultFb) {
+    if (!m_bottomUp) {
         ccw = !ccw;
     }
     gl.glFrontFace(ccw ? GL_CCW : GL_CW);
@@ -246,6 +293,11 @@ void Gles3CommandList::applyPipelineState() {
         gl.glBlendEquationSeparate(p->colorOp, p->alphaOp);
     } else {
         gl.glDisable(GL_BLEND);
+    }
+    if (p->alphaToCoverage) {
+        gl.glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    } else {
+        gl.glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     }
     gl.glColorMask((p->writeMask & 1) ? GL_TRUE : GL_FALSE, (p->writeMask & 2) ? GL_TRUE : GL_FALSE,
                    (p->writeMask & 4) ? GL_TRUE : GL_FALSE, (p->writeMask & 8) ? GL_TRUE : GL_FALSE);

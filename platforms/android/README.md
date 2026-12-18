@@ -93,6 +93,8 @@ không xuyên xuống scene (không click-to-move). dp = min(w/1280, h/720) → 
 VFX: `te::vfx` (cook `--vfx samples/10_scene_viewer/vfx`): script spawn đống lửa + vòng linh khí theo người chơi, kiếm khí khi
 chạy; half-res tự bật theo fill (`--vfx-half` trên desktop, Android mặc định auto). HUD dòng `vfx ...`, log tag `vfx`.
 
+Chất lượng ảnh: Android mặc định `r.msaa` = 4 (MSAA resolve trong tile, gần như miễn phí trên Adreno/Mali; máy yếu đặt 1) và `r.anisotropy` = 4; HUD dòng đầu `msaa 4x aniso 4x`. GLES3 dùng renderbuffer MSAA + `glBlitFramebuffer` resolve.
+
 Bóng: Android mặc định `r.shadow` = 1 (tier Mid: CSM 1 cascade 1024², chỉ caster động) + bóng tĩnh bake + probe SH từ `light/<zone>` (cook tự bake); máy yếu đặt `r.shadow` = 0 (blob dưới chân). HUD dòng `bong ...`, log `renderer: light bake: ...`.
 
 Lưu ý: CI job Android chỉ build thư viện engine bằng CMake thuần (không Gradle, không prefab) → host

@@ -347,6 +347,7 @@ PipelineHandle VulkanDevice::createRenderPipeline(const RenderPipelineDesc& desc
     VkPipelineMultisampleStateCreateInfo ms{};
     ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     ms.rasterizationSamples = toVkSamples(desc.sampleCount);
+    ms.alphaToCoverageEnable = desc.alphaToCoverage && desc.sampleCount > 1 ? VK_TRUE : VK_FALSE;
 
     VkPipelineDepthStencilStateCreateInfo ds{};
     ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;

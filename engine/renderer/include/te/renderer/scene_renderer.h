@@ -70,8 +70,13 @@ struct SceneLighting {
 };
 
 struct SceneRenderTarget {
-    rhi::TextureHandle color; // swapchain
-    rhi::TextureHandle depth; // D32_FLOAT, kich thuoc swapchainSize()
+    rhi::TextureHandle color; // swapchain (MSAA: dich resolve; pass sau (debug/ui) ve len day voi Load)
+    rhi::TextureHandle depth; // D32_FLOAT, kich thuoc swapchainSize(); sampleCount phai = sampleCount duoi
+    // MSAA (sampleCount > 1): msaaColor = texture format swapchain, sampleCount mau, RenderTarget|Transient; pass chinh ve
+    // vao msaaColor roi resolve ra color (store DontCare -> TBDR khong ghi MSAA ra bo nho). depth cung sampleCount.
+    // Xem SceneRenderer::msaaSampleCount() (CVar r.msaa, kep theo caps.maxSampleCount).
+    rhi::TextureHandle msaaColor;
+    u32 sampleCount = 1;
     u32 width = 0, height = 0;
     float4x4 preRotation; // surfaceRotationMatrix(dev->surfaceTransform())
     // Giu depth sau pass (StoreOp::Store) de pass sau doc (vfx half-res, soft particle); depth phai co TextureUsage::Sampled.
@@ -116,6 +121,8 @@ struct SceneRenderStats {
     // scene dang cap bong tinh (bake) / probe, instance co probe, thoi gian ghi pass bong.
     u32 shadowMode = 0, cascades = 0, shadowCasters = 0, shadowDraws = 0, blobs = 0;
     u32 shadowRes = 0;
+    u32 msaa = 1;      // so mau MSAA cua pass chinh frame vua ve
+    u32 anisotropy = 1; // muc loc di huong cua sampler material
     bool staticShadow = false;
     u32 probeScenes = 0, probedInstances = 0;
     f64 shadowMs = 0;
@@ -175,6 +182,10 @@ public:
 
     // Ghi lenh cho 1 frame: update() + upload cho (ngoai pass) + render pass chinh. Goi giua beginFrame/endFrame;
     // tu submit. timeSec tang dan: dt animation = hieu voi frame truoc (cat <= 0.1 s).
+    // So mau MSAA mong muon cho pass chinh: CVar r.msaa (1/2/4/8) kep theo caps.maxSampleCount. App tao msaaColor + depth
+    // voi so mau nay va dien SceneRenderTarget::sampleCount; 1 = khong MSAA.
+    TE_API static u32 msaaSampleCount(const rhi::DeviceCaps& caps) noexcept;
+
     TE_API void render(const SceneRenderTarget& rt, const SceneCamera& cam, const SceneLighting& light, f32 timeSec);
 
     // --- Animation ---
@@ -483,6 +494,8 @@ private:
     u32 m_shadowAtlasRes = 0, m_shadowAtlasCount = 0;
     u32 m_shadowUboStride = 0;
     rhi::PipelineHandle m_blobPipeline;
+    u32 m_blobSamples = 1;
+    u32 m_sampleCount = 1; // MSAA cua pass chinh dang ve (khoa pipeline)
     Vector<CasterItem> m_casters[kMaxCascades];
     u32 m_staticScene = ~0u; // slot scene cap bong tinh frame nay (~0u = khong)
     u32 m_skinStride = 0; // byte palette 1 skin instance trong UBO (align uniformBufferAlignment)

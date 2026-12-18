@@ -110,6 +110,8 @@ Trick: cache shadow map cascade xa (update mỗi 2–4 frame hoặc khi camera d
 
 Gộp vào subpass cuối: **tonemap (ACES fitted / custom stylized) + color LUT 3D 16³ (hoặc 2D strip) + vignette + fog composite + dither**. Bloom chỉ tier Mid+ (chain half → 1/16, 5 pass nhỏ nhưng mỗi pass rất ít pixel). Không TAA (ghosting + chi phí motion vector); AA = MSAA 2×/4× tier Mid/High, FXAA rẻ tier Low nếu cần (gộp subpass cuối).
 
+*Hiện trạng:* chưa có tonemap/LUT/bloom; **AA = MSAA 4× mặc định** (`r.msaa` 1/2/4/8 kẹp theo GPU, tier Low đặt 1 hoặc 2): pass chính vẽ vào color + depth MSAA `Transient` rồi resolve ra swapchain ngay trong pass (Vulkan/Metal resolve attachment, GLES3 `glBlitFramebuffer`), không store màu MSAA; material alpha test dùng **alpha-to-coverage** với alpha làm sắc theo `fwidth` quanh cutoff (không răng cưa, không mờ khi mip nhỏ). Sampler material lọc dị hướng `r.anisotropy` (8 desktop, 4 Android).
+
 Dynamic resolution: đo GPU time (timestamp query) EMA; nếu > 90% budget 3 frame → giảm scale 5%; nếu < 70% trong 2 giây → tăng. Giới hạn [0.6, 1.0].
 
 ---
