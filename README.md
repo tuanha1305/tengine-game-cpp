@@ -34,7 +34,7 @@ ctest --preset windows-gcc-debug
 ./build/windows-gcc-debug/samples/02_textured_mesh/sample_02_textured_mesh # cube texture + depth; thêm `90 --screenshot out.ppm` để chụp GPU readback
 ./build/windows-gcc-release/samples/03_rhi_stress/sample_03_rhi_stress     # benchmark 10k draw: --objects N --mode dynamic|instanced|indirect|all --vsync
 ./build/windows-gcc-debug/samples/04_net_echo/sample_04_net_echo --latency 80 --loss 5  # server dev + client KCP/XChaCha20 cùng process, mô phỏng mạng; --mode server/client chạy 2 máy
-./build/windows-gcc-debug/tools/devserver/te_devserver --port 7788 --bots 12 --spawn -66,50,52 --manifest cooked/zones.manifest --zone 008_SZ  # server dev MMO (AOI, snapshot 20 Hz); viewer nối bằng --server 127.0.0.1:7788
+./build/windows-gcc-debug/tools/devserver/te_devserver --port 7788 --bots 12 --spawn -66,50,52 --manifest cooked/zones.manifest --zone 008_SZ  # server dev MMO (AOI, snapshot 20 Hz, skill); viewer nối bằng --server 127.0.0.1:7788 (Tab đổi mục tiêu, 1/2/3 kỹ năng, scripts/combat.luau)
 ```
 
 Lần configure đầu kéo SDL3, Vulkan-Headers, volk, VMA, glslang, SPIRV-Cross qua git (vài phút). Không cần

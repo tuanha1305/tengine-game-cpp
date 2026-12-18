@@ -207,6 +207,8 @@ return Shop
 | `Timer` | `after(s, fn)`, `every(s, fn)`, coroutine `wait(s)` cho quest script |
 | `Str` | `get(key, ...)` localization + format |
 
+*Đã làm (binding tay, chưa codegen):* `te.log/warn/time/dt/on/emit/schedule/every/cancel`, `te.cvar`, `te.world.*`, `te.audio.*`, `te.ui.*`, `te.vfx.*` (trong `te_script`); tầng framework (roadmap 71) đăng ký thêm qua `ScriptConfig::registerExtra`: `te.net.state()/rtt()/ownId()/entities()/entity(id)/position(id)/name(id)/hp(id)/chat(text, kênh)/send(id, bytes)` và `te.combat.define{ {id, name, cooldownMs, range, castMs, baseDamage, vfxCast, vfxHit, anim}, ... }/skills()/skill(id)/cast(id) → ok, lý do/target()/setTarget(id)/cycleTarget([tầm])/cooldown(id)`; sự kiện `combat:target(netId)`, `combat:cast(skillId, targetId)`, `combat:hit(caster, target, damage, skillId)`, `combat:reject(skillId, mã)`, `net:stage(tên)`, `net:chat(from, text, kênh)`. Ví dụ `samples/10_scene_viewer/scripts/combat.luau`.
+
 ### 5.3 Ràng buộc hiệu năng & an toàn
 
 - Ngân sách script/frame: CVar `script.budgetMs` (Low 3 ms); vượt → log + profiler mark; GC `step` theo ngân sách, `full` khi đổi màn hình.

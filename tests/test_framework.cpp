@@ -1,6 +1,7 @@
 // framework: SpatialGrid (so voi vet can), BLAKE2b, ReplicationClient (noi suy/ngoai suy/AOI/doi chieu), patch flow
 // (manifest, tai theo khuc, resume .part, hash sai, xoa file cu), DevServer + MmoClient qua UDP localhost (login -> zone ->
 // spawn bot -> snapshot -> correction -> AOI ra/vao -> chat -> skill -> ngat), ket noi lai that bai.
+#include <te/framework/combat.h>
 #include <te/framework/dev_server.h>
 #include <te/framework/mmo_client.h>
 #include <te/framework/patch.h>
@@ -8,6 +9,7 @@
 #include <te/net/crypto.h>
 #include <te/net/net.h>
 #include <te/platform/platform.h>
+#include <te/script/script.h>
 #include <te/world/spatial_grid.h>
 
 #include <doctest/doctest.h>
@@ -704,4 +706,262 @@ TEST_CASE("framework: MmoClient ket noi lai khi server mat, het luot -> Failed; 
     mmo.shutdown();
     net.shutdown();
     s2.stop();
+}
+
+namespace {
+
+struct CombatRec final : ICombatListener {
+    u32 targets = 0, casts = 0, rejects = 0, hits = 0;
+    u32 lastTarget = 0, lastCastSkill = 0, lastHitTarget = 0, lastHitSkill = 0;
+    i32 lastDamage = 0;
+    CastReject lastReject = CastReject::None;
+    void onTargetChanged(u32 netId) override {
+        ++targets;
+        lastTarget = netId;
+    }
+    void onCastStart(const SkillDef& s, u32, float3) override {
+        ++casts;
+        lastCastSkill = s.id;
+    }
+    void onCastRejected(u32, CastReject why) override {
+        ++rejects;
+        lastReject = why;
+    }
+    void onHit(u32, u32 target, i32 damage, u32 skillId) override {
+        ++hits;
+        lastHitTarget = target;
+        lastDamage = damage;
+        lastHitSkill = skillId;
+    }
+};
+
+// IMmoClientListener chuyen S2C_SkillResult sang CombatClient (nhu viewer lam).
+struct CombatMmoListener final : IMmoClientListener {
+    CombatClient* combat = nullptr;
+    void onSkillResult(const proto::S2C_SkillResult& r) override {
+        if (combat) combat->onSkillResult(r, net::nowMs());
+    }
+};
+
+} // namespace
+
+TEST_CASE("framework: CombatClient + DevServer: target gan nhat, cast -> hit 11, cooldown cuc bo, ngoai tam, cooldown server") {
+    SkillTable table;
+    SkillTable::defaults(table);
+    REQUIRE(table.find(1));
+    REQUIRE(table.find(3));
+    CHECK(table.find(3)->range == doctest::Approx(12.0f));
+
+    DevServer server;
+    DevServerConfig sc;
+    sc.port = 0;
+    sc.tcp = false;
+    sc.bots = 4;
+    sc.botRadius = 10.0f;
+    sc.botSpeed = 0.0f; // bot dung yen de do khoang cach on dinh
+    sc.botIdleSec = 100.0f;
+    sc.spawnSpread = 0.5f;
+    sc.skills = &table;
+    sc.seed = 11;
+    REQUIRE(server.start(sc));
+
+    net::NetSystem net;
+    net::NetConfig nc;
+    nc.useThread = false;
+    nc.fallbackTcp = false;
+    REQUIRE(net.init(nc));
+    RecListener rl;
+    CombatMmoListener ml;
+    MmoClient mmo;
+    MmoClientConfig mc;
+    mc.host = "127.0.0.1";
+    mc.port = server.udpPort();
+    mc.account = "fighter";
+    mc.reconnectAttempts = 0;
+    REQUIRE(mmo.init(net, mc, &rl, &ml));
+    CombatRec cr;
+    CombatClient combat;
+    combat.init(mmo, table, &cr);
+    ml.combat = &combat;
+    CHECK(combat.isInitialized());
+    CHECK(combat.skills().skills.size() == 3);
+    // chua vao zone -> NotInZone, dem rejectedLocal
+    CHECK(combat.cast(1, net::nowMs()) == CastReject::NotInZone);
+    CHECK(cr.lastReject == CastReject::NotInZone);
+    CHECK(combat.stats().rejectedLocal == 1);
+
+    REQUIRE(mmo.connect());
+    REQUIRE(pumpUntil(server, net, mmo, 4000, [&] { return mmo.replication().count() == 5; }));
+    const float3 ownPos = mmo.replication().own()->pos;
+    // target: cycleTarget lan dau = bot gan nhat
+    u32 nearest = 0;
+    f32 bestD = 1e9f;
+    mmo.replication().forEach([&](ReplicatedEntity& e) {
+        if (e.own) return;
+        const f32 d = distance(e.pos, ownPos);
+        if (d < bestD) {
+            bestD = d;
+            nearest = e.netId;
+        }
+    });
+    REQUIRE(nearest != 0);
+    CHECK(combat.nearestTarget(ownPos, 40.0f) == nearest);
+    CHECK(combat.cycleTarget(ownPos, 40.0f) == nearest);
+    CHECK(combat.target() == nearest);
+    CHECK(cr.targets == 1);
+    CHECK(cr.lastTarget == nearest);
+    // cycle tiep -> bot khac (4 bot); vong 4 lan ve bot dau
+    const u32 second = combat.cycleTarget(ownPos, 40.0f);
+    CHECK(second != nearest);
+    combat.cycleTarget(ownPos, 40.0f);
+    combat.cycleTarget(ownPos, 40.0f);
+    CHECK(combat.cycleTarget(ownPos, 40.0f) == nearest);
+    // ngoai tam cycle (0,5 m) -> bo muc tieu
+    CHECK(combat.cycleTarget(ownPos, 0.0f) == 0);
+    CHECK(combat.target() == 0);
+    combat.setTarget(nearest);
+    // dua muc tieu ve 3 m truoc mat de chac trong tam
+    REQUIRE(server.teleport(nearest, server.findEntity(mmo.ownNetId())->pos + float3(3.0f, 0.0f, 0.0f)));
+    pumpUntil(server, net, mmo, 250, [&] { return distance(mmo.replication().find(nearest)->pos, ownPos) < 4.0f; });
+    // cast 1 -> server tra hit, damage 10 + 1 % 7 = 11
+    u64 now = net::nowMs();
+    CHECK(combat.cast(1, now) == CastReject::None);
+    CHECK(cr.casts == 1);
+    CHECK(cr.lastCastSkill == 1);
+    CHECK(combat.cooldownLeftMs(1, now) == 1000);
+    CHECK(combat.cooldownLeftMs(1, now + 400) == 600);
+    CHECK(combat.cooldownLeftMs(2, now) == 0);
+    CHECK(combat.stats().pending == 1);
+    REQUIRE(pumpUntil(server, net, mmo, 2000, [&] { return cr.hits >= 1; }));
+    CHECK(cr.lastHitTarget == nearest);
+    CHECK(cr.lastDamage == 11);
+    CHECK(cr.lastHitSkill == 1);
+    CHECK(combat.stats().hits == 1);
+    CHECK(combat.stats().damageDealt == 11);
+    CHECK(combat.stats().pending == 0);
+    CHECK(combat.stats().lastResultMs < 1500);
+    // cooldown cuc bo -> tu choi ngay, khong gui
+    const u32 castsBefore = combat.stats().casts;
+    CHECK(combat.cast(1, net::nowMs()) == CastReject::Cooldown);
+    CHECK(combat.stats().casts == castsBefore);
+    CHECK(cr.lastReject == CastReject::Cooldown);
+    // skill 2 (castMs 300): dang cast -> skill khac bi Casting
+    now = net::nowMs();
+    CHECK(combat.cast(2, now) == CastReject::None);
+    CHECK(combat.casting(now + 100));
+    CHECK_FALSE(combat.casting(now + 400));
+    CHECK(combat.cast(3, now + 100) == CastReject::Casting);
+    REQUIRE(pumpUntil(server, net, mmo, 2000, [&] { return cr.hits >= 2; }));
+    CHECK(cr.lastDamage == 12);
+    REQUIRE(pumpUntil(server, net, mmo, 1000, [&] { return !combat.casting(net::nowMs()); })); // het 300 ms niem
+    // ngoai tam: muc tieu 13 m -> skill 3 (tam 12) bi OutOfRange cuc bo
+    REQUIRE(server.teleport(nearest, server.findEntity(mmo.ownNetId())->pos + float3(13.0f, 0.0f, 0.0f)));
+    REQUIRE(pumpUntil(server, net, mmo, 2000, [&] { return distance(mmo.replication().find(nearest)->pos, ownPos) > 12.5f; }));
+    CHECK(combat.cast(3, net::nowMs()) == CastReject::OutOfRange);
+    CHECK(cr.lastReject == CastReject::OutOfRange);
+    // khong target -> NoTarget
+    combat.clearTarget();
+    CHECK(combat.cast(3, net::nowMs()) == CastReject::NoTarget);
+    combat.setTarget(nearest);
+    // cooldown server: gui tho 2 lan skill 3 lien tiep (bo qua kiem tra cuc bo) -> lan 2 result 2 -> ServerCooldown
+    REQUIRE(server.teleport(nearest, server.findEntity(mmo.ownNetId())->pos + float3(3.0f, 0.0f, 0.0f)));
+    pumpUntil(server, net, mmo, 250, [&] { return false; });
+    const u32 rejServerBefore = combat.stats().rejectedServer;
+    CHECK(mmo.sendCastSkill(3, nearest, float3(0, 0, 0)));
+    CHECK(mmo.sendCastSkill(3, nearest, float3(0, 0, 0)));
+    REQUIRE(pumpUntil(server, net, mmo, 2000, [&] { return combat.stats().rejectedServer > rejServerBefore; }));
+    CHECK(cr.lastReject == CastReject::ServerCooldown);
+    CHECK(server.stats().skillsRejected >= 1);
+    CHECK(cr.hits == 3);
+    // muc tieu bien mat (AOI) -> update bo target
+    REQUIRE(server.teleport(nearest, float3(1000.0f, 0.0f, 1000.0f)));
+    REQUIRE(pumpUntil(server, net, mmo, 2000, [&] {
+        combat.update(net::nowMs());
+        return combat.target() == 0;
+    }));
+    CHECK(std::strcmp(castRejectName(CastReject::ServerCooldown), "server: cooldown") == 0);
+    combat.shutdown();
+    CHECK_FALSE(combat.isInitialized());
+    mmo.disconnect();
+    mmo.shutdown();
+    net.shutdown();
+    server.stop();
+}
+
+TEST_CASE("framework: glue Luau te.net / te.combat (khong ket noi): define, skills, cast tu choi, state Idle") {
+    MmoClient mmo;
+    CombatClient combat;
+    SkillTable table; // rong -> define tu Luau
+    // CombatClient can MmoClient de init; khong connect -> state Idle
+    net::NetSystem net;
+    net::NetConfig nc;
+    nc.useThread = false;
+    REQUIRE(net.init(nc));
+    MmoClientConfig mc;
+    mc.host = "127.0.0.1";
+    mc.port = 1;
+    mc.autoConnect = false;
+    REQUIRE(mmo.init(net, mc, nullptr, nullptr));
+    combat.init(mmo, table, nullptr);
+    LuauNetContext ctx{&mmo, &combat};
+
+    script::ScriptSystem sys;
+    script::ScriptConfig cfg;
+    cfg.registerExtra = registerLuauNetExtra;
+    cfg.registerExtraUser = &ctx;
+    REQUIRE(sys.init(cfg));
+    combat.attachScript(&sys);
+    const script::ModuleHandle m = sys.runSource("combat_glue", R"(
+        assert(te.net and te.combat, "thieu te.net/te.combat")
+        assert(te.net.state() == "Idle", "state " .. tostring(te.net.state()))
+        assert(te.net.ownId() == 0)
+        assert(te.net.rtt() == 0)
+        assert(#te.net.entities() == 0)
+        assert(te.net.position(5) == nil)
+        assert(te.net.chat("x", 0) == false)
+        local n = te.combat.define({
+            { id = 7, name = "Thu", cooldownMs = 500, range = 9, castMs = 100, baseDamage = 3, vfxCast = "vfx/a", vfxHit = "vfx/b" },
+            { id = 8, name = "Hai" },
+        })
+        assert(n == 2, "define " .. tostring(n))
+        local sk = te.combat.skills()
+        assert(#sk == 2, "skills " .. #sk)
+        local s7 = te.combat.skill(7)
+        assert(s7 and s7.name == "Thu" and s7.range == 9 and s7.cooldownMs == 500 and s7.vfxHit == "vfx/b", "skill 7")
+        local s8 = te.combat.skill(8)
+        assert(s8.cooldownMs == 1000 and s8.range == 15, "mac dinh")
+        assert(te.combat.skill(9) == nil)
+        rejected = 0
+        te.on("combat:reject", function(id, why) rejected += 1; lastWhy = why end)
+        local ok, why = te.combat.cast(9)
+        assert(ok == false and why == "chua vao zone", tostring(why))
+        assert(te.combat.target() == 0)
+        te.combat.setTarget(3)
+        assert(te.combat.target() == 3)
+        assert(te.combat.cycleTarget(40) == 0)
+        assert(te.combat.cooldown(7) == 0)
+        got = nil
+        te.on("net:chat", function(from, text, ch) got = from .. "|" .. text .. "|" .. tostring(ch) end)
+        function checkReject() assert(rejected >= 1, "hook reject " .. tostring(rejected)) end
+        function checkGot() assert(got == "anh|hello|2", tostring(got)) end
+    )");
+    REQUIRE(m.isValid());
+    CHECK(sys.stats().errors == 0);
+    // bang ky nang phia C++ da doi theo define
+    CHECK(combat.skills().skills.size() == 2);
+    REQUIRE(combat.skills().find(7));
+    CHECK(std::strcmp(combat.skills().find(7)->vfxCast, "vfx/a") == 0);
+    CHECK(combat.skills().find(7)->baseDamage == 3);
+    // hook combat:reject tu C++ -> Luau
+    CHECK(combat.cast(7, net::nowMs()) == CastReject::NotInZone);
+    CHECK(sys.callFunction(m, "checkReject")); // module co env rieng -> kiem tra trong chinh module
+    // emitArgs: chuoi + so sang Luau
+    const script::ScriptArg args[3] = {script::ScriptArg::string("anh"), script::ScriptArg::string("hello"), script::ScriptArg::num(2)};
+    CHECK(sys.emitArgs("net:chat", Span<const script::ScriptArg>(args, 3)) == 1);
+    CHECK(sys.callFunction(m, "checkGot"));
+    CHECK(sys.stats().errors == 0);
+    combat.shutdown();
+    sys.shutdown();
+    mmo.shutdown();
+    net.shutdown();
 }

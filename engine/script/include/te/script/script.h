@@ -33,6 +33,35 @@ struct ScriptConfig {
     u32 gcStepKb = 64;        // lua_gc(LUA_GCSTEP) moi update
     bool sandbox = true;      // luaL_sandbox: global/thu vien chuan chi doc
     bool openLibs = true;
+    // Tang tren (framework/game) dang ky them thu vien Luau (vd te.net, te.combat) truoc khi sandbox khoa global.
+    using RegisterFn = void (*)(lua_State* L, void* user);
+    RegisterFn registerExtra = nullptr;
+    void* registerExtraUser = nullptr;
+};
+
+// Doi so cho emitArgs: so, chuoi (copy khi goi), bool.
+struct ScriptArg {
+    enum class Kind : u8 { Number = 0, String, Bool };
+    Kind kind = Kind::Number;
+    f64 number = 0.0;
+    const char* str = nullptr;
+    static ScriptArg num(f64 v) {
+        ScriptArg a;
+        a.number = v;
+        return a;
+    }
+    static ScriptArg string(const char* s) {
+        ScriptArg a;
+        a.kind = Kind::String;
+        a.str = s;
+        return a;
+    }
+    static ScriptArg boolean(bool v) {
+        ScriptArg a;
+        a.kind = Kind::Bool;
+        a.number = v ? 1.0 : 0.0;
+        return a;
+    }
 };
 
 struct ScriptStats {
@@ -91,6 +120,8 @@ public:
     TE_API bool callFunction(ModuleHandle m, const char* function, Span<const f64> args = {});
     // Goi hook te.on(<event>) cua moi module voi 1 so (vd "update"(dt), "click"(x)). Tra ve so hook da goi.
     TE_API u32 emit(const char* event, f64 arg0 = 0.0, f64 arg1 = 0.0);
+    // Nhu emit nhung so doi so tuy y (so/chuoi/bool), vd su kien mang "net:chat"(from, text, channel).
+    TE_API u32 emitArgs(const char* event, Span<const ScriptArg> args);
     // Chuoi loi cuoi (de test/HUD).
     const char* lastError() const noexcept { return m_lastError; }
 

@@ -33,6 +33,11 @@ KeyCode mapKey(SDL_Keycode k) {
     case SDLK_F3: return KeyCode::F3;
     case SDLK_F4: return KeyCode::F4;
     case SDLK_F5: return KeyCode::F5;
+    case SDLK_TAB: return KeyCode::Tab;
+    case SDLK_1: return KeyCode::Num1;
+    case SDLK_2: return KeyCode::Num2;
+    case SDLK_3: return KeyCode::Num3;
+    case SDLK_4: return KeyCode::Num4;
     default: return KeyCode::Unknown;
     }
 }

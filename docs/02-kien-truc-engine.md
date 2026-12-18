@@ -271,6 +271,8 @@ miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance at
 
 *Đã làm (roadmap 70, `framework/`):* `replication.h` `ReplicationClient` (bộ đệm 150 ms, nội suy 2 mẫu / ngoại suy ≤ 200 ms, dự đoán nhân vật mình + đối chiếu theo `ackInputTick`, spawn/despawn theo AOI qua `IReplicationListener` — app tạo entity thật); `mmo_client.h` `MmoClient` (connect → Login → EnterZone → InZone, reconnect backoff, `sendMoveInput/Chat/CastSkill`) + `MmoClientGame`; `patch.h` (manifest BLAKE2b, `PatchJob` tải theo khúc từ `IPatchSource`, resume `.part`, thay file nguyên tử; HTTP CDN cắm qua cùng interface); `dev_server.h` `DevServer` (server dev authoritative tối giản: AOI bằng `world::SpatialGrid` 100 m, snapshot 20 Hz, kẹp tốc độ, bot, skill/chat) + tool `te_devserver`. Viewer `--server host:port`. Chưa: delta/dirty bits, interest theo cell, lag compensation, server thật.
 
+*Đã làm (roadmap 71, `framework/combat.h` + `script_glue.cpp`):* combat loop data-driven: `SkillTable` (cooldown/tầm/niệm/damage/VFX) dùng chung client–server, `CombatClient` (target lock, kiểm tra cục bộ → `C2S_CastSkill` → `S2C_SkillResult`, pending/trễ, cooldown đồng bộ với server), `ICombatListener` + sự kiện Luau; glue `te.net.*`/`te.combat.*` cắm qua `ScriptConfig::registerExtra` (framework không nằm trong `te_script`), `ScriptSystem::emitArgs` cho chuỗi; viewer vẽ vòng mục tiêu, số damage, VFX từ `scripts/combat.luau`. Chưa: buff/debuff, combo theo clip event, AI quái phản công, lag compensation.
+
 ### 4.14 Tools (desktop)
 
 | Tool | Mục đích |

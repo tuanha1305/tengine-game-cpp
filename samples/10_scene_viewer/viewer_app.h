@@ -3,6 +3,7 @@
 // entity co CameraComponent dieu khien boi OrbitRig, phim/chuot/cham gop qua InputMap (cung binding desktop + Android).
 #include <te/audio/audio.h>
 #include <te/core/core.h>
+#include <te/framework/combat.h>
 #include <te/framework/mmo_client.h>
 #include <te/net/net.h>
 #include <te/platform/input.h>
@@ -123,7 +124,7 @@ public:
 private:
     enum Action : te::u16 {
         OrbitX, OrbitY, Zoom, PanForward, PanRight, ToggleAutoRotate, ToggleWalk, NextAnim, Click,
-        CycleDebugView, ToggleHud, ToggleShapes
+        CycleDebugView, ToggleHud, ToggleShapes, CycleTarget, Skill1, Skill2, Skill3
     };
     void drawHud(te::u32 width, te::u32 height, te::f32 dt);
     bool clickToMove(te::f32 px, te::f32 py, te::u32 width, te::u32 height);
@@ -198,17 +199,36 @@ private:
     te::world::Entity m_player = te::world::kNullEntity;
     const char* m_playerPrefab = "npc_duanyu1year";
     // --- mang (--server) ---
-    struct NetBridge final : te::framework::IReplicationListener, te::framework::IMmoClientListener {
+    struct NetBridge final : te::framework::IReplicationListener, te::framework::IMmoClientListener,
+                             te::framework::ICombatListener {
         ViewerApp* app = nullptr;
         void onSpawn(te::framework::ReplicatedEntity& e, const te::proto::EntitySpawn& spawn) override;
         void onDespawn(te::framework::ReplicatedEntity& e) override;
         void onState(te::framework::ReplicatedEntity& e) override;
         void onOwnCorrection(te::framework::ReplicatedEntity& own, te::float3 delta, bool snap) override;
+        void onStage(te::framework::MmoStage from, te::framework::MmoStage to) override;
         void onZoneReady(const te::proto::S2C_ZoneReady& z) override;
         void onChat(const te::proto::S2C_Chat& c) override;
+        void onSkillResult(const te::proto::S2C_SkillResult& r) override;
+        // combat
+        void onCastStart(const te::framework::SkillDef& skill, te::u32 targetNetId, te::float3 aim) override;
+        void onCastRejected(te::u32 skillId, te::framework::CastReject why) override;
+        void onHit(te::u32 casterNetId, te::u32 targetNetId, te::i32 damage, te::u32 skillId) override;
+    };
+    struct DamageNumber {
+        te::float3 pos;
+        te::i32 value = 0;
+        te::f32 t = 0.0f;
+        bool mine = true; // minh gay ra (vang) / minh chiu (do)
     };
     void initNet();
     void updateNet(te::f32 dt);
+    void drawCombat(te::u32 width, te::u32 height, te::f32 dt); // vong muc tieu + so damage (goi tu drawHud)
+    bool projectToScreen(te::float3 p, te::u32 width, te::u32 height, te::f32& sx, te::f32& sy) const;
+    te::framework::CombatClient m_combat;
+    te::framework::LuauNetContext m_luauNet;
+    te::Vector<DamageNumber> m_damageNumbers;
+    te::renderer::SceneCamera m_lastCam;
     const char* m_serverHost = nullptr;
     te::u16 m_serverPort = 7777;
     bool m_serverTcp = false; // --tcp: bo KCP, noi TCP thang (test duong fallback / tunnel adb reverse)

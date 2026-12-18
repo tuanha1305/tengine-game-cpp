@@ -38,6 +38,10 @@ bool DevServer::start(const DevServerConfig& cfg) {
     sc.session = cfg.session;
     sc.maxPeers = cfg.maxPeers;
     if (!m_server.listen(sc)) return false;
+    m_skills.clear();
+    if (!cfg.skills || cfg.skills->skills.empty()) SkillTable::defaults(m_skills);
+    else
+        for (const SkillDef& d : cfg.skills->skills) m_skills.skills.pushBack(d);
     m_grid.init(cfg.aoiRadius > 16.0f ? cfg.aoiRadius * 0.25f : 4.0f);
     m_nextNetId = 1;
     m_tick = 0;
@@ -270,7 +274,7 @@ void DevServer::onMoveInput(Peer& p, Span<const u8> payload, u64 nowMs) {
     m_grid.update(e->netId, e->pos);
 }
 
-void DevServer::onCastSkill(Peer& p, Span<const u8> payload) {
+void DevServer::onCastSkill(Peer& p, Span<const u8> payload, u64 nowMs) {
     proto::C2S_CastSkill in;
     if (!net::decodeMessage(payload, in)) {
         ++m_stats.decodeErrors;
@@ -283,12 +287,47 @@ void DevServer::onCastSkill(Peer& p, Span<const u8> payload) {
     out.tick = m_tick;
     out.casterNetId = caster->netId;
     out.skillId = in.skillId;
+    const SkillDef* def = m_skills.find(in.skillId);
+    const f32 range = def ? def->range : m_cfg.skillRange;
+    const u32 cooldownMs = def ? def->cooldownMs : 0u;
+    // cooldown phia server (authoritative): client gui som -> result 2
+    usize cdSlot = 8;
+    for (usize i = 0; i < 8; ++i) {
+        if (caster->cdSkill[i] == in.skillId) {
+            cdSlot = i;
+            break;
+        }
+    }
+    if (cdSlot == 8) { // slot trong hoac het han cu nhat
+        u64 oldest = ~0ull;
+        for (usize i = 0; i < 8; ++i) {
+            if (caster->cdSkill[i] == 0 || caster->cdUntilMs[i] <= nowMs) {
+                if (caster->cdUntilMs[i] < oldest) {
+                    oldest = caster->cdUntilMs[i];
+                    cdSlot = i;
+                }
+            }
+        }
+        if (cdSlot == 8) cdSlot = 0;
+        caster->cdSkill[cdSlot] = in.skillId;
+        caster->cdUntilMs[cdSlot] = 0;
+    }
     DevEntity* target = in.targetNetId ? findEntity(in.targetNetId) : nullptr;
-    if (!target || target == caster || distance(target->pos, caster->pos) > m_cfg.skillRange) {
+    if (cooldownMs && caster->cdUntilMs[cdSlot] > nowMs + 50) { // 50 ms du sai cho jitter
+        out.result = 2; // cooldown
+        ++m_stats.skillsRejected;
+    } else if (range > 0.0f && (!target || target == caster || distance(target->pos, caster->pos) > range)) {
         out.result = 1; // ngoai tam / khong co muc tieu
+        ++m_stats.skillsRejected;
     } else {
         out.result = 0;
-        const i32 dmg = m_cfg.skillDamage + static_cast<i32>(in.skillId % 7u);
+        caster->cdUntilMs[cdSlot] = nowMs + cooldownMs;
+        const i32 base = def ? def->baseDamage : m_cfg.skillDamage;
+        const i32 dmg = base + static_cast<i32>(in.skillId % 7u);
+        if (!target || target == caster) {
+            sendToInterested(caster->netId, out); // ky nang khong muc tieu (range 0): chi bao cast
+            return;
+        }
         target->hp -= dmg;
         out.hitNetIds.pushBack(target->netId);
         out.damage.pushBack(dmg);
@@ -354,7 +393,7 @@ void DevServer::handleEvent(const net::ServerEvent& ev, u64 nowMs) {
         case proto::C2S_Login::kId: onLogin(*p, ev.payload.span()); break;
         case proto::C2S_EnterZone::kId: onEnterZone(*p, ev.payload.span()); break;
         case proto::C2S_MoveInput::kId: onMoveInput(*p, ev.payload.span(), nowMs); break;
-        case proto::C2S_CastSkill::kId: onCastSkill(*p, ev.payload.span()); break;
+        case proto::C2S_CastSkill::kId: onCastSkill(*p, ev.payload.span(), nowMs); break;
         case proto::C2S_Chat::kId: onChat(*p, ev.payload.span()); break;
         default: break;
         }

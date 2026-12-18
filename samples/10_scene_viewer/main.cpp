@@ -1,5 +1,5 @@
 // Sample 10 (host desktop): xem scene da cook. te_cooker --input <glb> --output cooked --source-class reference
-// roi: sample_10_scene_viewer --pak cooked/008_SZ.pak --scene 008_SZ [--sync] [--walk] [--frames N] [--screenshot x.ppm]
+// roi: sample_10_scene_viewer --pak cooked/008_SZ.pak --scene 008_SZ [--sync] [--walk] [--frames N] [--screenshot x.ppm [--screenshot-frame N]]
 //      [--pak them.pak ...] [--scene2 <ten>] (frame 60 chuyen canh: WorldSystem::switchZone, zone dau go khi zone moi san sang) [--budget-mb N] (cache GPU) [--hlod-scale S | --no-hlod]
 //      [--pak-mode mapped|stream|memory] (cach mo pak; mac dinh mmap) [--no-priority] [--near-dist N] (uu tien nap theo khoang cach)
 //      [--manifest cooked/<ten>.manifest] (bo pak theo zone: chi mount pak zone can; --scene2 mount/go pak theo zone)
@@ -25,7 +25,7 @@
 //      [--no-hud] (tat overlay stats) [--no-shapes] (tat capsule/duong di debug 3D) [--no-audio] (khong mo thiet bi am thanh)
 //      [--script <file.luau>] (chay file Luau ngoai, hot-reload khi file doi; module "scripts/viewer" trong pak luon tu nap)
 //      [--server host[:port]] [--account <ten>] [--tcp] (ket noi te_devserver: nguoi choi gui MoveInput 20 Hz, entity khac noi suy;
-//       --tcp bo KCP noi TCP thang)
+//       --tcp bo KCP noi TCP thang; Tab = doi muc tieu, 1/2/3 = cast ky nang; scripts/combat.luau dinh nghia ky nang + VFX)
 //      [--no-ui] (tat te::ui; mac dinh mo man hinh "ui/viewer" + font "fonts/default" neu pak co: cook --ui samples/10_scene_viewer/ui --font <ttf>)
 //      [--no-vfx] [--vfx-half 0|1|2] (hat ve 1/2 do phan giai: tat/bat/tu dong theo fill) [--vfx-budget F] (ngan sach fill, so lan man hinh; mac dinh 2)
 // Phim: chuot trai keo = xoay, click = di toi, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo,
@@ -79,6 +79,7 @@ int main(int argc, char** argv) {
     }
     u64 maxFrames = 0;
     const char* screenshotPath = nullptr;
+    te::u64 screenshotFrame = 60; // --screenshot-frame N: chup o frame N (mac dinh 60)
     const char* pakPaths[8] = {"cooked/008_SZ.pak"};
     u32 pakCount = 0; // 0 = mac dinh
     const char* scene2 = nullptr;
@@ -117,6 +118,10 @@ int main(int argc, char** argv) {
     bool soak = false;
     bool syncLoad = false;
     for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--screenshot-frame") == 0 && i + 1 < argc) {
+            screenshotFrame = static_cast<te::u64>(std::atoi(argv[++i]));
+            continue;
+        }
         if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
             screenshotPath = argv[++i];
         } else if (std::strcmp(argv[i], "--pak") == 0 && i + 1 < argc) {
@@ -318,7 +323,7 @@ int main(int argc, char** argv) {
         vi.startWalk = startWalk;
         startWalk = false;
         app.render(window.pixelWidth(), window.pixelHeight(), dt, static_cast<f32>(clock.elapsed), vi);
-        if (screenshotPath && clock.frameIndex == 60) {
+        if (screenshotPath && clock.frameIndex == screenshotFrame) {
             app.saveScreenshotPpm(screenshotPath);
         }
         dev->endFrame();

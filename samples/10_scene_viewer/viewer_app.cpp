@@ -157,7 +157,12 @@ bool ViewerApp::initScene(const char* sceneName) {
             m_world.attachAudio(&m_audio);
         }
     }
-    if (!m_script.init(script::ScriptConfig{})) {
+    script::ScriptConfig scriptCfg; // te.net / te.combat (framework) dang ky truoc sandbox; chi hoat dong khi --server
+    m_luauNet.mmo = &m_mmo;
+    m_luauNet.combat = &m_combat;
+    scriptCfg.registerExtra = framework::registerLuauNetExtra;
+    scriptCfg.registerExtraUser = &m_luauNet;
+    if (!m_script.init(scriptCfg)) {
         TE_LOG_WARN("sample", "script: khong khoi tao duoc Luau VM");
     } else {
         m_script.attachWorld(&m_world);
@@ -240,11 +245,14 @@ bool ViewerApp::initScene(const char* sceneName) {
     }
     if (m_script.isInitialized()) {
         // module trong pak (cook --script, ten "scripts/viewer") + file nguon ngoai (--script, hot-reload)
-        const resource::AssetId sid = resource::makeAssetId("scripts/viewer");
-        Vector<u8> blob{systemAllocator(), MemTag::Script};
-        if (m_res.hasAsset(sid) && m_res.loadBlob(sid, blob, resource::AssetType::Script)) {
-            if (!m_script.loadModuleBlob(blob.span()).isValid()) {
-                TE_LOG_WARN("sample", "script: 'scripts/viewer' loi: %s", m_script.lastError());
+        const char* modules[] = {"scripts/viewer", "scripts/combat"}; // combat: ky nang + VFX theo su kien te.net/te.combat
+        for (const char* modName : modules) {
+            const resource::AssetId sid = resource::makeAssetId(modName);
+            Vector<u8> blob{systemAllocator(), MemTag::Script};
+            if (m_res.hasAsset(sid) && m_res.loadBlob(sid, blob, resource::AssetType::Script)) {
+                if (!m_script.loadModuleBlob(blob.span()).isValid()) {
+                    TE_LOG_WARN("sample", "script: '%s' loi: %s", modName, m_script.lastError());
+                }
             }
         }
         if (m_scriptPath && !m_script.watchSource("viewer_src", m_scriptPath).isValid()) {
@@ -316,6 +324,10 @@ void ViewerApp::bindInput() {
     m_input.bindKey(CycleDebugView, KeyCode::F3);
     m_input.bindKey(ToggleHud, KeyCode::F4);
     m_input.bindKey(ToggleShapes, KeyCode::F5);
+    m_input.bindKey(CycleTarget, KeyCode::Tab); // --server: Tab doi muc tieu, 1/2/3 cast ky nang
+    m_input.bindKey(Skill1, KeyCode::Num1);
+    m_input.bindKey(Skill2, KeyCode::Num2);
+    m_input.bindKey(Skill3, KeyCode::Num3);
     m_input.bindTouch(OrbitX, InputSource::TouchDragX, -5.0f); // keo het chieu ngang ~ 290 do
     m_input.bindTouch(OrbitY, InputSource::TouchDragY, 3.0f);
     m_input.bindTouch(Zoom, InputSource::TouchPinch, 10.0f);      // pinch 10% ~ 1 nac lan chuot
@@ -568,6 +580,14 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
         }
     }
     if (m_input.pressed(ToggleHud)) m_hud = !m_hud;
+    if (m_combat.isInitialized() && hasPlayer) {
+        const u64 nowMs = net::nowMs();
+        const float3 pp = m_world.registry().get<world::LocalTransform>(m_player).position;
+        if (m_input.pressed(CycleTarget)) m_combat.cycleTarget(pp, 40.0f);
+        if (m_input.pressed(Skill1)) m_combat.cast(1, nowMs);
+        if (m_input.pressed(Skill2)) m_combat.cast(2, nowMs);
+        if (m_input.pressed(Skill3)) m_combat.cast(3, nowMs);
+    }
     if (m_input.pressed(ToggleShapes)) m_debugShapes = !m_debugShapes;
     if (m_input.pressed(ToggleWalk) || in.startWalk) {
         m_rig.walk = !m_rig.walk;
@@ -610,6 +630,7 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     renderer::SceneCamera cam;
     const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height ? height : 1u);
     m_world.buildSceneCamera(m_camera, aspect, cam);
+    m_lastCam = cam;
     if (m_vfx.isInitialized()) m_vfx.update(dt, cam, width, height); // sim + cull + fill (sau world: vi tri moi)
 
     const bool offscreen = m_sceneColor.isValid();
@@ -785,6 +806,7 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
     const f32 frameMs = dt * 1000.0f;
     m_frameMsSmooth = m_frameMsSmooth <= 0.0f ? frameMs : m_frameMsSmooth * 0.95f + frameMs * 0.05f;
     const bool hasPlayer = world::valid(m_player) && m_world.registry().valid(m_player);
+    if (m_combat.isInitialized()) drawCombat(width, height, dt);
     if (m_debugShapes && hasPlayer) {
         const float3 p = m_world.registry().get<world::LocalTransform>(m_player).position;
         const world::CharacterBody& body = m_world.registry().get<world::CharacterBody>(m_player);
@@ -810,7 +832,7 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
     f32 y = 8.0f * scale;
     const u32 white = DebugDraw::rgba(255, 255, 255), yellow = DebugDraw::rgba(255, 230, 120),
               grey = DebugDraw::rgba(200, 200, 200);
-    char lines[12][256];
+    char lines[16][256]; // toi da 14 dong hien tai (TE_ASSERT ben duoi)
     u32 n = 0;
     const CVar* dv = CVarRegistry::find("r.debugView");
     std::snprintf(lines[n++], sizeof(lines[0]), "TEngine | %s %s | %.1f ms (%.0f fps) | %ux%u scene %ux%u (x%.2f) | msaa %ux aniso %ux",
@@ -864,6 +886,24 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
                       rs.corrections, static_cast<f64>(rs.lastCorrectionM), static_cast<unsigned long long>(rs.extrapolations),
                       static_cast<f64>(ns.bytesRecv) / 1024.0, static_cast<f64>(ns.bytesSent) / 1024.0, ns.retransmits,
                       m_mmo.stage() == framework::MmoStage::Failed ? m_mmo.lastError() : "");
+        if (m_combat.isInitialized()) {
+            const framework::CombatStats& cs = m_combat.stats();
+            const u64 nowMs = net::nowMs();
+            const framework::ReplicatedEntity* t = cs.target ? m_mmo.replication().find(cs.target) : nullptr;
+            char tgt[96] = "khong (Tab)";
+            if (t && hasPlayer) {
+                const float3 pp = m_world.registry().get<world::LocalTransform>(m_player).position;
+                std::snprintf(tgt, sizeof(tgt), "%s #%u hp %d/%d %.0f m", t->name, t->netId, t->hp, t->hpMax,
+                              static_cast<f64>(distance(t->pos, pp)));
+            }
+            std::snprintf(lines[n++], sizeof(lines[0]),
+                          "combat: muc tieu %s | cd 1:%.1f 2:%.1f 3:%.1f s | cast %u, trung %u (%lld dmg), chiu %u (%lld), tu choi %u/%u, tre %u ms",
+                          tgt, static_cast<f64>(m_combat.cooldownLeftMs(1, nowMs)) / 1000.0,
+                          static_cast<f64>(m_combat.cooldownLeftMs(2, nowMs)) / 1000.0,
+                          static_cast<f64>(m_combat.cooldownLeftMs(3, nowMs)) / 1000.0, cs.casts, cs.hits,
+                          static_cast<long long>(cs.damageDealt), cs.hitsTaken, static_cast<long long>(cs.damageTaken),
+                          cs.rejectedLocal, cs.rejectedServer, cs.lastResultMs);
+        }
     }
     if (m_ui.isInitialized()) {
         const ui::UiStats& us = m_ui.stats();
@@ -888,8 +928,9 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
                       static_cast<f64>(p.x), static_cast<f64>(p.y), static_cast<f64>(p.z), static_cast<f64>(lo.speed),
                       lo.state < 3 ? st[lo.state] : "-", body.grounded ? "" : " (roi)");
     }
-    std::snprintf(lines[n++], sizeof(lines[0]), "F1 di bo | F2 clip | F3 debug view: %s | F4 HUD | F5 hinh debug | Space tu xoay",
-                  debugViewName(dv ? dv->asInt() : 0));
+    std::snprintf(lines[n++], sizeof(lines[0]), "F1 di bo | F2 clip | F3 debug view: %s | F4 HUD | F5 hinh debug | Space tu xoay%s",
+                  debugViewName(dv ? dv->asInt() : 0), m_combat.isInitialized() ? " | Tab muc tieu | 1/2/3 ky nang" : "");
+    TE_ASSERT(n <= 16, "HUD qua nhieu dong");
     f32 maxW = 0.0f;
     for (u32 i = 0; i < n; ++i) {
         const f32 w = DebugDraw::textWidth(lines[i], scale);
@@ -1044,12 +1085,18 @@ void ViewerApp::initNet() {
         TE_LOG_WARN("sample", "net: khong ket noi duoc %s:%u", m_serverHost, m_serverPort);
         return;
     }
-    TE_LOG_INFO("sample", "net: ket noi %s:%u, account '%s'", m_serverHost, m_serverPort, m_account);
+    framework::SkillTable skills; // bang mac dinh; scripts/combat.luau co the te.combat.define() de thay
+    framework::SkillTable::defaults(skills);
+    m_combat.init(m_mmo, skills, &m_bridge);
+    if (m_script.isInitialized()) m_combat.attachScript(&m_script);
+    TE_LOG_INFO("sample", "net: ket noi %s:%u, account '%s'; Tab = doi muc tieu, 1/2/3 = ky nang", m_serverHost, m_serverPort,
+                m_account);
 }
 
 void ViewerApp::updateNet(f32 dt) {
     m_net.update(dt);
     m_mmo.update(dt);
+    if (m_combat.isInitialized()) m_combat.update(net::nowMs());
     if (!m_mmo.inZone()) return;
     const bool hasPlayer = world::valid(m_player) && m_world.registry().valid(m_player);
     if (!hasPlayer) return;
@@ -1158,4 +1205,95 @@ void ViewerApp::NetBridge::onOwnCorrection(framework::ReplicatedEntity&, float3 
 
 void ViewerApp::NetBridge::onChat(const proto::S2C_Chat& c) {
     TE_LOG_INFO("sample", "chat [%u] %s: %s", c.channel, c.from.c_str(), c.text.c_str());
+    if (app->m_script.isInitialized()) {
+        const script::ScriptArg args[3] = {script::ScriptArg::string(c.from.c_str()), script::ScriptArg::string(c.text.c_str()),
+                                           script::ScriptArg::num(c.channel)};
+        app->m_script.emitArgs("net:chat", Span<const script::ScriptArg>(args, 3));
+    }
+}
+
+void ViewerApp::NetBridge::onStage(framework::MmoStage, framework::MmoStage to) {
+    if (app->m_script.isInitialized()) {
+        const script::ScriptArg args[1] = {script::ScriptArg::string(framework::mmoStageName(to))};
+        app->m_script.emitArgs("net:stage", Span<const script::ScriptArg>(args, 1));
+    }
+}
+
+void ViewerApp::NetBridge::onSkillResult(const proto::S2C_SkillResult& r) {
+    if (app->m_combat.isInitialized()) app->m_combat.onSkillResult(r, net::nowMs());
+}
+
+void ViewerApp::NetBridge::onCastStart(const framework::SkillDef& skill, u32 targetNetId, float3) {
+    TE_LOG_INFO("sample", "combat: cast '%s' (%u) -> #%u", skill.name, skill.id, targetNetId);
+}
+
+void ViewerApp::NetBridge::onCastRejected(u32 skillId, framework::CastReject why) {
+    TE_LOG_INFO("sample", "combat: ky nang %u bi tu choi: %s", skillId, framework::castRejectName(why));
+}
+
+void ViewerApp::NetBridge::onHit(u32 casterNetId, u32 targetNetId, i32 damage, u32 skillId) {
+    const u32 own = app->m_mmo.ownNetId();
+    float3 p{0, 0, 0};
+    bool have = false;
+    if (targetNetId == own && world::valid(app->m_player) && app->m_world.registry().valid(app->m_player)) {
+        p = app->m_world.registry().get<world::LocalTransform>(app->m_player).position;
+        have = true;
+    } else if (const framework::ReplicatedEntity* e = app->m_mmo.replication().find(targetNetId)) {
+        p = e->pos;
+        have = true;
+    }
+    if (have) {
+        DamageNumber d;
+        d.pos = p + float3(0.0f, 2.0f, 0.0f);
+        d.value = damage;
+        d.mine = casterNetId == own;
+        app->m_damageNumbers.pushBack(d);
+    }
+    TE_LOG_DEBUG("sample", "combat: #%u danh #%u -%d (ky nang %u)", casterNetId, targetNetId, damage, skillId);
+}
+
+bool ViewerApp::projectToScreen(float3 p, u32 width, u32 height, f32& sx, f32& sy) const {
+    const float4 clip = m_lastCam.proj * (m_lastCam.view * float4(p.x, p.y, p.z, 1.0f));
+    if (clip.w <= 0.0001f) return false;
+    const f32 nx = clip.x / clip.w, ny = clip.y / clip.w;
+    if (nx < -1.2f || nx > 1.2f || ny < -1.2f || ny > 1.2f) return false;
+    sx = (nx * 0.5f + 0.5f) * static_cast<f32>(width);
+    sy = (1.0f - (ny * 0.5f + 0.5f)) * static_cast<f32>(height);
+    return true;
+}
+
+void ViewerApp::drawCombat(u32 width, u32 height, f32 dt) {
+    using renderer::DebugDraw;
+    const f32 scale = height >= 1000 ? 2.0f : 1.0f;
+    // vong muc tieu + ten/hp tren dau
+    if (const framework::ReplicatedEntity* t = m_combat.target() ? m_mmo.replication().find(m_combat.target()) : nullptr) {
+        m_debug.circle(t->pos + float3(0.0f, 0.05f, 0.0f), 0.7f, DebugDraw::rgba(255, 70, 50));
+        f32 sx, sy;
+        if (projectToScreen(t->pos + float3(0.0f, 2.1f, 0.0f), width, height, sx, sy)) {
+            char buf[80];
+            std::snprintf(buf, sizeof(buf), "%s %d/%d", t->name, t->hp, t->hpMax);
+            const f32 w = DebugDraw::textWidth(buf, scale);
+            m_debug.text(sx - w * 0.5f, sy, scale, DebugDraw::rgba(255, 120, 90), buf);
+        }
+    }
+    // so damage bay len 1,2 s
+    for (usize i = 0; i < m_damageNumbers.size();) {
+        DamageNumber& d = m_damageNumbers[i];
+        d.t += dt;
+        d.pos.y += dt * 1.0f;
+        if (d.t > 1.2f) {
+            m_damageNumbers.eraseSwap(i);
+            continue;
+        }
+        f32 sx, sy;
+        if (projectToScreen(d.pos, width, height, sx, sy)) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "-%d", d.value);
+            const u8 alpha = static_cast<u8>(255.0f * (1.0f - d.t / 1.2f));
+            const f32 ts = scale * (d.t < 0.15f ? 2.5f : 2.0f);
+            m_debug.text(sx - DebugDraw::textWidth(buf, ts) * 0.5f, sy, ts,
+                         d.mine ? DebugDraw::rgba(255, 230, 80, alpha) : DebugDraw::rgba(255, 60, 60, alpha), buf);
+        }
+        ++i;
+    }
 }

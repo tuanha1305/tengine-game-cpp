@@ -7,6 +7,7 @@
 #include <te/core/containers/hash_map.h>
 #include <te/core/containers/vector.h>
 #include <te/core/math/all.h>
+#include <te/framework/combat.h>
 #include <te/net/server.h>
 #include <te/world/spatial_grid.h>
 
@@ -39,8 +40,9 @@ struct DevServerConfig {
     f32 spawnYaw = 0.0f;
     f32 playerMaxSpeed = 6.0f;   // m/s; MoveInput vuot (x1,25) -> kep -> client correction
     i32 hpMax = 100;
-    f32 skillRange = 15.0f;
-    i32 skillDamage = 10;        // + skillId % 7
+    const SkillTable* skills = nullptr; // null/rong -> SkillTable::defaults (tam, cooldown, baseDamage; damage = baseDamage + id % 7)
+    f32 skillRange = 15.0f;      // ky nang khong co trong bang: tam nay, damage skillDamage
+    i32 skillDamage = 10;
     u16 minClientVersion = 1;
     u32 maxSpawnPerMessage = 64;
     u32 seed = 1;
@@ -63,6 +65,9 @@ struct DevEntity {
     f32 idleLeft = 0.0f;
     f32 speed = 0.0f;
     u32 kills = 0, deaths = 0;
+    // cooldown server: skill id -> het han (toi da 8 ky nang theo doi)
+    u32 cdSkill[8] = {};
+    u64 cdUntilMs[8] = {};
 };
 
 struct DevServerStats {
@@ -70,6 +75,7 @@ struct DevServerStats {
     u64 ticks = 0, snapshotsSent = 0, spawnMessages = 0, inputs = 0, skills = 0, chats = 0;
     u64 aoiEnter = 0, aoiLeave = 0;
     u32 clampedInputs = 0, rejectedLogins = 0, decodeErrors = 0;
+    u32 skillsRejected = 0; // ngoai tam / cooldown
     f32 lastTickMs = 0.0f, maxTickMs = 0.0f;
     u64 bytesIn = 0, bytesOut = 0; // tu NetServer
 };
@@ -121,7 +127,7 @@ private:
     void onLogin(Peer& p, Span<const u8> payload);
     void onEnterZone(Peer& p, Span<const u8> payload);
     void onMoveInput(Peer& p, Span<const u8> payload, u64 nowMs);
-    void onCastSkill(Peer& p, Span<const u8> payload);
+    void onCastSkill(Peer& p, Span<const u8> payload, u64 nowMs);
     void onChat(Peer& p, Span<const u8> payload);
     void removePeer(u32 peerId);
     void runTick(u64 nowMs);
@@ -142,6 +148,7 @@ private:
 
     net::NetServer m_server;
     DevServerConfig m_cfg;
+    SkillTable m_skills;
     HashMap<u32, Peer*> m_peers;
     HashMap<u32, DevEntity*> m_entities;
     world::SpatialGrid m_grid{16.0f};

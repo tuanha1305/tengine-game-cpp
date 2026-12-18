@@ -16,7 +16,7 @@ te_devserver [--port 7777] [--bots 20] [--aoi 100] [--hz 20] [--spawn x,y,z] [--
 - **AOI**: `world::SpatialGrid` (lưới XZ), vào ≤ 100 m, ra > 110 m (hysteresis). Mỗi tick (20 Hz) gửi
   `S2C_EntitySpawn` cho entity mới vào và `S2C_Snapshot` toàn trạng thái AOI + `removed` + `ackInputTick`.
 - **Bot**: `--bots N` lang thang trong `--bot-radius`, nghỉ 2 s giữa 2 điểm; `templateId` 1 → viewer vẽ `npc_10yingwei`.
-- **CastSkill**: mục tiêu trong 15 m → damage 10 + `skillId % 7`, `S2C_SkillResult` tới mọi peer thấy caster; hp ≤ 0 hồi sinh.
+- **CastSkill**: tra `SkillTable` (`DevServerConfig::skills`, mặc định `SkillTable::defaults`: 1 Kiếm Khí cd 1 s / 15 m, 2 Hỏa Cầu cd 3 s / 15 m, 3 Lôi Kích cd 6 s / 12 m): cooldown phía server (+50 ms slack) → `result 2`, ngoài tầm → `result 1`, kỹ năng lạ → `result 3`; trúng → damage `baseDamage + skillId % 7`, `S2C_SkillResult` tới mọi peer thấy caster; hp ≤ 0 hồi sinh. Thống kê `skillsRejected`.
 - **Chat**: kênh 0 → người trong AOI; kênh khác → toàn server.
 - Log mỗi 5 s: peer/bot, ms/tick, snapshot, input bị kẹp, AOI vào/ra, byte vào/ra.
 

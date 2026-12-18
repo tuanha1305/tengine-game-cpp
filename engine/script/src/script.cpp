@@ -231,6 +231,7 @@ bool ScriptSystem::init(const ScriptConfig& cfg) {
     lua_callbacks(m_L)->interrupt = &ScriptSystem::luaInterrupt;
     if (cfg.openLibs) luaL_openlibs(m_L);
     registerBindings(m_L);
+    if (cfg.registerExtra) cfg.registerExtra(m_L, cfg.registerExtraUser);
     if (cfg.sandbox) luaL_sandbox(m_L);
     TE_LOG_INFO("script", "init: Luau VM, sandbox %s, ngan sach %.1f ms/frame (ngat khi qua %.0f ms)", cfg.sandbox ? "bat" : "tat",
                 static_cast<f64>(cfg.frameBudgetMs), static_cast<f64>(max(cfg.hardBudgetMs, cfg.frameBudgetMs)));
@@ -485,6 +486,11 @@ bool ScriptSystem::callFunction(ModuleHandle h, const char* function, Span<const
 }
 
 u32 ScriptSystem::emit(const char* event, f64 arg0, f64 arg1) {
+    const ScriptArg args[2] = {ScriptArg::num(arg0), ScriptArg::num(arg1)};
+    return emitArgs(event, Span<const ScriptArg>(args, 2));
+}
+
+u32 ScriptSystem::emitArgs(const char* event, Span<const ScriptArg> args) {
     if (!m_L) return 0;
     Impl* im = m_impl;
     u32 called = 0;
@@ -497,12 +503,17 @@ u32 ScriptSystem::emit(const char* event, f64 arg0, f64 arg1) {
         lua_State* T = lua_tothread(m_L, -1);
         lua_pop(m_L, 1);
         lua_getref(T, im->hooks[k].fnRef);
-        lua_pushnumber(T, arg0);
-        lua_pushnumber(T, arg1);
+        for (const ScriptArg& a : args) {
+            switch (a.kind) {
+            case ScriptArg::Kind::Number: lua_pushnumber(T, a.number); break;
+            case ScriptArg::Kind::String: lua_pushstring(T, a.str ? a.str : ""); break;
+            case ScriptArg::Kind::Bool: lua_pushboolean(T, a.number != 0.0 ? 1 : 0); break;
+            }
+        }
         const u32 prev = im->currentModule;
         im->currentModule = slot;
         im->beginBudget();
-        const int status = lua_pcall(T, 2, 0, 0);
+        const int status = lua_pcall(T, static_cast<int>(args.size()), 0, 0);
         im->budgetActive = false;
         im->currentModule = prev;
         if (status != 0) {
