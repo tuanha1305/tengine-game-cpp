@@ -135,6 +135,10 @@ TEST_CASE("resource: SpawnTableView parse + tu choi blob sai") {
     e[0].flags = SpawnFlag_Grounded;
     e[1].scene = makeAssetId("scenes/npc_b");
     e[1].flags = SpawnFlag_Static;
+    e[1].questStart = 4104411;
+    e[1].startMode = 1;
+    e[1].questEnd = 4104458;
+    e[1].endMode = 2;
     std::memcpy(b.data() + h.entriesOffset, e, sizeof(e));
     std::memcpy(b.data() + h.stringsOffset, strings, sizeof(strings));
     const SpawnTableView v = SpawnTableView::parse(b.span());
@@ -145,6 +149,11 @@ TEST_CASE("resource: SpawnTableView parse + tu choi blob sai") {
     CHECK(v.name(v.entries()[1])[0] == '\0');
     CHECK(v.entries()[0].uid == 10000730u);
     CHECK((v.entries()[1].flags & SpawnFlag_Static) != 0u);
+    CHECK(v.entries()[0].questStart == 0u);
+    CHECK(v.entries()[1].questStart == 4104411u);
+    CHECK(v.entries()[1].startMode == 1);
+    CHECK(v.entries()[1].questEnd == 4104458u);
+    CHECK(v.entries()[1].endMode == 2);
     auto copyOf = [&]() {
         Vector<u8> c;
         c.resize(b.size());

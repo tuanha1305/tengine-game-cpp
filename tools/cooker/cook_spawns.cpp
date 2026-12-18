@@ -195,7 +195,15 @@ bool loadSpawns(const char* path, SpawnSource& out) {
             else if (key == "uid") it.uid = static_cast<u32>(std::strtoul(val.c_str(), nullptr, 10));
             else if (key == "prefab") it.prefab = static_cast<u32>(std::strtoul(val.c_str(), nullptr, 10));
             else if (key == "static") it.isStatic = val == "1" || val == "true";
-            else TE_LOG_WARN("cooker", "%s:%u: key la '%s'", path, lineNo, key.c_str());
+            else if (key == "quest") {
+                unsigned q[4] = {0, 0, 0, 0};
+                if (std::sscanf(val.c_str(), "%u,%u,%u,%u", &q[0], &q[1], &q[2], &q[3]) != 4 || q[1] > 7 || q[3] > 8) {
+                    TE_LOG_WARN("cooker", "%s:%u: quest='%s' sai (can batdau,kieu<=7,ketthuc,kieu<=8)", path, lineNo,
+                                val.c_str());
+                } else {
+                    for (int k = 0; k < 4; ++k) it.quest[k] = static_cast<u32>(q[k]);
+                }
+            } else TE_LOG_WARN("cooker", "%s:%u: key la '%s'", path, lineNo, key.c_str());
         }
         if (it.scene.empty()) {
             TE_LOG_WARN("cooker", "%s:%u: npc thieu scene=", path, lineNo);
@@ -224,7 +232,7 @@ bool cookSpawnTable(const SpawnSource& src, const ImportedScene* zoneScene, cons
     const u32 zoneName = strings.add(src.zone);
     std::vector<SpawnEntry> entries;
     entries.reserve(src.items.size());
-    u32 grounded = 0, onFloorCount = 0, noGround = 0;
+    u32 grounded = 0, onFloorCount = 0, noGround = 0, gated = 0;
     for (const SpawnItem& it : src.items) {
         SpawnEntry e;
         e.position = float3(it.x, it.y, it.z);
@@ -235,6 +243,13 @@ bool cookSpawnTable(const SpawnSource& src, const ImportedScene* zoneScene, cons
         e.uid = it.uid;
         e.nameOffset = strings.add(it.name);
         if (it.isStatic) e.flags |= SpawnFlag_Static;
+        if (it.quest[0] != 0 && it.quest[1] != 0) {
+            e.questStart = it.quest[0];
+            e.startMode = static_cast<u8>(it.quest[1]);
+            e.questEnd = it.quest[2];
+            e.endMode = static_cast<u8>(it.quest[3]);
+            ++gated;
+        }
         if (!it.hasY && probe && !probe->empty()) {
             f32 y = 0.0f;
             bool onFloor = false;
@@ -282,8 +297,10 @@ bool cookSpawnTable(const SpawnSource& src, const ImportedScene* zoneScene, cons
     stats.grounded += grounded;
     stats.onFloor += onFloorCount;
     stats.noGround += noGround;
-    TE_LOG_INFO("cooker", "  spawn '%s': %u NPC tu %s; do nen %u (%u tren san), %u khong do, %u tam giac (%.0f ms)",
-                path.c_str(), h.count, src.file.c_str(), grounded, onFloorCount, noGround,
+    stats.gated += gated;
+    TE_LOG_INFO("cooker",
+                "  spawn '%s': %u NPC tu %s (%u theo nhiem vu); do nen %u (%u tren san), %u khong do, %u tam giac (%.0f ms)",
+                path.c_str(), h.count, src.file.c_str(), gated, grounded, onFloorCount, noGround,
                 probe ? probe->triangles() : 0u, sw.elapsedMs());
     return true;
 }

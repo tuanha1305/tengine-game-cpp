@@ -8,6 +8,8 @@
 //      [--dist-scale S] (khoang cach orbit ban dau = ban kinh canh x S; mac dinh zone 0.55, nhan vat 2.2)
 //      [--no-npc] (khong them NPC tu bang spawn "spawns/<scene>" du pak co)
 //      [--target x,y,z] (tam orbit / cho dung ban dau thay vi tam canh; soi NPC: --target -66,3,52 --dist-scale 0.02)
+//      [--quests window|none|all|id=a|c|s[m],...] (trang thai nhiem vu gia lap cho dieu kien hien NPC; mac dinh window)
+//      [--verbose] (log Debug: vi tri moi NPC da them...)
 // Phim: chuot trai keo = xoay, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo.
 #include "sample_util.h"
 #include "viewer_app.h"
@@ -36,6 +38,7 @@ int main(int argc, char** argv) {
     bool loadPriority = true;
     bool hotReload = false;
     bool npc = true;
+    const char* quests = nullptr;
     bool hasTarget = false;
     float3 target;
     const char* animName = nullptr;
@@ -65,6 +68,10 @@ int main(int argc, char** argv) {
             hotReload = true;
         } else if (std::strcmp(argv[i], "--no-npc") == 0) {
             npc = false;
+        } else if (std::strcmp(argv[i], "--verbose") == 0) {
+            setLogLevel(LogLevel::Debug);
+        } else if (std::strcmp(argv[i], "--quests") == 0 && i + 1 < argc) {
+            quests = argv[++i];
         } else if (std::strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
             hasTarget = std::sscanf(argv[++i], "%f,%f,%f", &target.x, &target.y, &target.z) == 3;
         } else if (std::strcmp(argv[i], "--near-dist") == 0 && i + 1 < argc) {
@@ -116,6 +123,7 @@ int main(int argc, char** argv) {
     app.setAnimation(animName, animSpeed);
     app.setDistanceScale(distScale);
     app.setNpc(npc);
+    app.setQuests(quests);
     if (hasTarget) app.setTarget(target);
     const bool ok = manifestPath ? app.initWithManifest(dev, manifestPath, sceneName)
                                  : app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName);

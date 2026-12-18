@@ -22,6 +22,7 @@ struct SpawnItem {
     f32 scale = 1.0f;
     u32 uid = 0, prefab = 0;
     bool isStatic = false;
+    u32 quest[4] = {0, 0, 0, 0}; // quest=batdau,kieu,ketthuc,kieu (0 = khong dieu kien)
 };
 
 struct SpawnSource {
@@ -31,10 +32,11 @@ struct SpawnSource {
 };
 
 struct SpawnCookStats {
-    u32 tables = 0, entries = 0, grounded = 0, onFloor = 0, noGround = 0;
+    u32 tables = 0, entries = 0, grounded = 0, onFloor = 0, noGround = 0, gated = 0;
 };
 
-// File text: "zone <ten>", "npc key=value ... name=<phan con lai>" (x z yaw scale clip scene uid prefab static y), "#" chu thich.
+// File text: "zone <ten>", "npc key=value ... name=<phan con lai>" (x z yaw scale clip scene uid prefab static y quest),
+// "#" chu thich.
 bool loadSpawns(const char* path, SpawnSource& out);
 
 // Cook bang spawn cua 1 zone -> pak. zoneScene/classes = scene zone da import (co the null: khong do nen, y tu file/0).

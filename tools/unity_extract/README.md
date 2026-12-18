@@ -50,7 +50,18 @@ python tools/unity_extract/inject_clips.py --glb a.glb --out b.glb --clip idle=5
 texture/material của part nối vào; node joint của part map theo tên (thiếu thì tạo, cây prefab đặt lại cha sau); skin
 hợp nhất = joint gốc + joint mới của part (inverse bind của part, cảnh báo nếu joint trùng tên mà inverse bind khác);
 `JOINTS_0` của primitive part đánh lại số theo skin hợp nhất; primitive thêm vào mesh thân → cooker ra **1 skeleton,
-1 skin instance** cho cả NPC (vũ khí theo tay, tóc theo đầu). Part không skin (vật cứng) hiện bỏ.
+1 skin instance** cho cả NPC (vũ khí theo tay, tóc theo đầu).
+
+Part **không skin** (mesh cứng, `models/<prefab>.json` không có `joints`):
+
+- `--part-bone part.glb=Bip01/.../Weapon_R/X` (lacduong `attached`): node X được dựng theo đường dẫn (cây prefab đặt TRS),
+  thêm vào skin nếu chưa là joint (inverse bind = identity); primitive nhận `JOINTS_0 = X`, `WEIGHTS_0 = 1`. Nếu X đã là
+  joint có inverse bind, đỉnh/pháp tuyến được nhân `inverse(inverseBind)` để vào không gian bind → cùng 1 skin instance.
+- `--root-transform <16 số>` + `--part-transform part.glb=<16 số>` (mô hình tĩnh, lacduong `rootTransform × part.transform`,
+  thường xoay X −90°): nhân vào node gốc GLB / tạo node mới mang mesh part với `matrix` đó.
+- `--texture part.glb:0=anh.png` (hoặc tên GLB gốc): thay texture màu của primitive thứ 0 bằng PNG → material mới
+  (sampler giữ), dùng cho bảng vật liệu NPC `assets/maps/npc/actor-materials/index.json`.
+- Chưa: `rigidBone` (part cứng gắn xương bằng ma trận riêng, 1 prefab `npc_damuyu` 005_TLS).
 
 Vì sao cần dựng lại cây: GLB tham chiếu chỉ giữ joint **có trọng số**, ở không gian mesh (nằm dọc trục Z), bỏ node cha
 không biến dạng. Với rig Biped, `Bip01` (hướng đứng + root motion) bị bỏ, `Bip01 Pelvis` thành gốc; boss còn thiếu
@@ -88,13 +99,23 @@ sample_10_scene_viewer --manifest cooked/zones.manifest --scene 008_SZ --target 
   part còn lại có GLB → `--part` ghép vào thân (xem dưới); NPC kiểu người chơi có thân `close_*` không có trong
   `resource3d` → bỏ cả prefab (vũ khí đứng một mình vô nghĩa). Không giải mã được clip / mô hình tĩnh 1 part → sao chép
   GLB, dòng spawn ghi `clip=none`. GLB cũ không còn prefab nào dùng bị xoá (cooker sẽ coi GLB thừa là zone riêng).
-- Lọc: trùng (prefab, x, z) → 1 thể hiện; **kho NPC nhiệm vụ** = điểm có ≥ 3 prefab khác nhau cùng (x, z) (008_SZ: 3
-  điểm, 56 NPC `conditions [quest, 3, quest, 2]` chỉ hiện khi nhận nhiệm vụ) → bỏ cả cụm trừ mục không có điều kiện.
-- Ghi `<out>/spawns/<map>.txt` (`zone`, mỗi dòng `npc scene= x= z= yaw= scale= clip= prefab= uid= name=`), cooker
-  `--spawns` (xem `tools/cooker/README.md`) → asset `spawns/<zone>`, runtime `world::NpcSpawner`.
-- `008_SZ`: 157 mục quest → 62 spawn (bỏ 14 trùng chỗ, 56 NPC nhiệm vụ ở 3 kho, 25 không có model/GLB thân), 44 prefab,
-  6 prefab nhiều part (thân + vũ khí: `npc_daozeibing`, `npc_fuzeibing`; thân + khiên `npc_youji`; tóc + chân + thân
-  `npc_abi`; thổ phỉ + thú cưỡi `npc_tufei` 2 rig Bip01/Bip02 → 61 joint). Cook: 62/62 trúng nền.
+- **Điều kiện nhiệm vụ**: `conditions [start, kiểu vào, end, kiểu ra]` của ClientSceneNpc ghi nguyên thành
+  `quest=start,kiểu,end,kiểu`; không lọc gì ở bước xuất (chỉ gộp mục trùng prefab + chỗ + điều kiện). Runtime
+  `world::spawnVisible` (chuyển từ `mission-state.js present()`) quyết định hiện/ẩn theo trạng thái quest của người chơi
+  (`NpcQuestSource`: None / Query / Window / All). `008_SZ`: **mọi** NPC đều có điều kiện (kể cả "thường trực" như Đóa Hoa
+  `[1003001, 1, 0, 0]` = sau khi nộp quest mở đầu); 56 NPC ở 3 "kho" có kiểu vào 3 (chỉ khi đang làm quest) → viewer chế
+  độ `window` (mặc định: coi quest mở đã nộp, quest đóng chưa đụng) hiện 62/132, `--quests all` hiện hết.
+- Part cứng / texture: `static` → `--root-transform rootTransform × transform` (+ `--part-transform` cho part phụ);
+  `attached` → `--part-bone`; `actor-materials/index.json` (`usage[prefab][file]` có `models` → `overrides` → `materials[..].tid`)
+  → `--texture`. Trường `texture: prefab|prefab_variant|direct` trong `models/*.json` chỉ là nhãn cách pipeline khớp texture,
+  không phải texture khác.
+- Ghi `<out>/spawns/<map>.txt` (`zone`, mỗi dòng `npc scene= x= z= yaw= scale= clip= [static=1] [quest=] prefab= uid= name=`),
+  cooker `--spawns` (xem `tools/cooker/README.md`) → asset `spawns/<zone>`, runtime `world::NpcSpawner`.
+- `008_SZ`: 157 mục quest → 132 spawn (25 không có model/GLB thân), 76 prefab, 68 GLB có clip; 6 prefab nhiều part (thân +
+  vũ khí: `npc_daozeibing`, `npc_fuzeibing`; thân + khiên `npc_youji`; tóc + chân + thân `npc_abi`; thổ phỉ + thú cưỡi
+  `npc_tufei` 2 rig Bip01/Bip02 → 61 joint); 3 mô hình tĩnh xoay X −90° (Lò Thuốc, Đóa Hoa, Mạn Thù Sa Hoa); 5 prefab
+  thay texture (Âu Dương Tu `npc_chenfuzhi02`, Huyền Cơ Thần Tướng, Thực Cốt Độc Cáp, Thụy Bà Bà, Tiểu Ngải). Cook:
+  132/132 trúng nền (27 trên sàn). Part gắn xương kiểm bằng prefab 10001828 Hư Trúc (031_LY: `npc_2026chun_ji` → `Bone016`).
 
 ## Đã kiểm chứng (2026-12-18)
 
@@ -111,6 +132,6 @@ Fixture test không phụ thuộc tham chiếu: `tests/assets/clips/rigged_simpl
 ## Chưa làm
 
 Clip `Take 001` dạng lạ (assert trong `clips.py`), kênh Euler, `events` (bước chân/âm) và `floats`; retarget giữa rig
-khác tên xương; bảng clip của quái/boss (MonsterAttrExTable); nén clip (ozz); part không skin gắn vào xương, NPC kiểu
-người chơi (thân không có trong `resource3d`), điểm navigation, điều kiện nhiệm vụ/`conditions` (hiện chỉ lọc kho),
-texture `prefab_variant` — xem roadmap Phase 2.
+khác tên xương; bảng clip của quái/boss (MonsterAttrExTable); nén clip (ozz); part `rigidBone`; NPC kiểu người chơi
+(thân `close_*` không có trong `resource3d`), điểm navigation; nguồn trạng thái quest thật (hiện game chưa có hệ nhiệm vụ,
+viewer giả lập bằng `--quests`) — xem roadmap Phase 2.

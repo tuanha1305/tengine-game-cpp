@@ -26,8 +26,9 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 5; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
-                                        //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable
+inline constexpr u16 kAssetVersion = 6; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+                                        //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable; 6: SpawnEntry 64 B
+                                        //    (dieu kien nhiem vu)
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -284,6 +285,9 @@ static_assert(sizeof(AnimationHeader) == 48);
 // SpawnTable: bang dat NPC/vat the cua 1 zone ("spawns/<zone>"): moi entry = scene con (prefab da cook, "scenes/<ten>")
 // dat tai position (world cua zone, y da do nen trong cooker) xoay yaw quanh +Y, scale deu, clip phat vong
 // ("animations/<scene>/<clip>", kInvalidAssetId = bind pose). world/ NpcSpawner doc bang nay -> addScene(scene, root).
+// Dieu kien nhiem vu (ClientSceneNpc conditions [start, startMode, end, endMode]; quy tac world::spawnVisible):
+// questStart = 0 -> luon hien; startMode 1..7 quyet dinh khi nao NPC xuat hien theo trang thai quest start (da nop /
+// dang lam / xong chua nop / quest chinh), endMode 1..8 khi nao bien mat theo quest end.
 // ---------------------------------------------------------------------------
 enum SpawnFlags : u32 {
     SpawnFlag_Grounded = 1u << 0, // y lay tu ray do nen (khong co: y tu file / 0)
@@ -296,11 +300,17 @@ struct SpawnEntry {
     AssetId scene = kInvalidAssetId;
     AssetId clip = kInvalidAssetId;
     f32 scale = 1.0f;
-    u32 flags = 0;      // SpawnFlags
-    u32 nameOffset = 0; // ten hien thi (UTF-8, debug/UI)
-    u32 uid = 0;        // id NPC trong bang game (0 = khong)
+    u32 flags = 0;        // SpawnFlags
+    u32 nameOffset = 0;   // ten hien thi (UTF-8, debug/UI)
+    u32 uid = 0;          // id NPC trong bang game (0 = khong)
+    u32 questStart = 0;   // id nhiem vu bat dau (0 = khong dieu kien)
+    u32 questEnd = 0;     // id nhiem vu ket thuc (0 = khong bien mat)
+    u8 startMode = 0;     // 1..7
+    u8 endMode = 0;       // 1..8
+    u8 pad[2] = {};
+    u32 reserved = 0;
 };
-static_assert(sizeof(SpawnEntry) == 48);
+static_assert(sizeof(SpawnEntry) == 64);
 
 struct SpawnHeader {
     AssetHeader header;

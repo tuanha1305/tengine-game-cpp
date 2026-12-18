@@ -12,6 +12,7 @@ add_executable(te_tests
   test_texture_decode.cpp
   test_renderer_scene.cpp
   test_animation.cpp
+  test_world_npc.cpp
   test_runtime_engine.cpp
 )
 te_add_spirv_shaders(te_tests SHADERS ${CMAKE_SOURCE_DIR}/shaders/test_solid.vert ${CMAKE_SOURCE_DIR}/shaders/test_solid.frag)
@@ -49,7 +50,7 @@ if(TARGET te_cooker)
             --output ${CMAKE_BINARY_DIR}/cooked_test/ground_spawns --name ground --source-class production --platform desktop
             --texture-format rgba8 --no-hlod --no-pvs)
   set_tests_properties(te_cooker_ground_spawns PROPERTIES
-                       PASS_REGULAR_EXPRESSION "spawn 'spawns/ground': 3 NPC .* do nen 2 \\(1 tren san\\), 0 khong do, 6 tam giac")
+                       PASS_REGULAR_EXPRESSION "spawn 'spawns/ground': 4 NPC .* \\(1 theo nhiem vu\\); do nen 3 \\(1 tren san\\), 0 khong do, 6 tam giac")
 endif()
 
 # unity_extract: ghep clip JSON (dinh dang lacduong-threejs) + part vao GLB co skin, roi cooker phai giu node to tien co animation
@@ -60,11 +61,13 @@ if(TARGET te_cooker AND Python3_Interpreter_FOUND)
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/unity_extract/inject_clips.py
             --glb ${CMAKE_SOURCE_DIR}/tests/assets/gltf/RiggedSimple.glb
             --part ${CMAKE_SOURCE_DIR}/tests/assets/gltf/RiggedSimple.glb
+            --part ${CMAKE_SOURCE_DIR}/tests/assets/gltf/ground.glb --part-bone ground.glb=Z_UP/Armature/Bone
             --out ${CMAKE_BINARY_DIR}/cooked_test/rigged_simple_anim.glb
             --clip spin=${CMAKE_SOURCE_DIR}/tests/assets/clips/rigged_simple_spin.json)
-  # --part: ghep chinh no lam part thu 2 -> skin hop nhat van 2 joint, mesh 2 primitive (cooker: 2 renderable skinned)
+  # --part: ghep chinh no lam part thu 2 -> skin hop nhat van 2 joint; ground.glb (3 primitive khong skin) gan vao joint
+  # 'Bone' (skin 1 joint, trong so 1) -> mesh 5 primitive (cooker: 5 renderable skinned)
   set_tests_properties(te_unity_extract_inject PROPERTIES FIXTURES_SETUP rigged_anim_glb
-                       PASS_REGULAR_EXPRESSION "1 part ghep \\(1 primitive\\); skin 2 joint; 1 animation them \\(tong 2\\), 26 frame")
+                       PASS_REGULAR_EXPRESSION "2 part ghep \\(4 primitive, 3 gan xuong, 0 node cung\\); 0 texture thay; skin 2 joint; 1 animation them \\(tong 2\\), 26 frame")
   add_test(NAME te_cooker_rigged_anim
     COMMAND te_cooker --input ${CMAKE_BINARY_DIR}/cooked_test/rigged_simple_anim.glb --output ${CMAKE_BINARY_DIR}/cooked_test/rigged
             --name rigged --source-class production --platform desktop --texture-format rgba8)

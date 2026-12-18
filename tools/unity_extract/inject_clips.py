@@ -12,6 +12,9 @@ Chi dung thu vien chuan. GLB ket qua la tai nguyen THAM CHIEU (resource3d), khon
 NPC nhieu part (than + vu khi/toc/mat, moi part 1 GLB cung rig): `--part <glb>` lap lai -> ghep vao GLB goc: skin hop nhat
 (joint theo ten, JOINTS_0 cua part duoc danh lai so), primitive + material/texture cua part them vao mesh than -> cooker ra
 1 skeleton, renderer 1 skin instance cho ca NPC.
+Part khong skin: `--part-bone part.glb=Bip01/.../Weapon_R/X` gan vao 1 node (skin 1 joint, trong so 1 - lacduong `attached`);
+`--part-transform part.glb=<16 so>` + `--root-transform <16 so>` cho mo hinh tinh (lacduong `rootTransform x part.transform`).
+`--texture part.glb:0=anh.png` thay texture mau cua primitive (bang vat lieu actor-materials cua lacduong).
 
 Dung:
   python inject_clips.py --glb in.glb --out out.glb --clip idle=50009189.json --clip run=50009187.json
@@ -102,6 +105,79 @@ def matrix_to_trs(m):
         z4 = math.sqrt(1.0 + r[2][2] - r[0][0] - r[1][1]) * 2
         q = [(r[0][2] + r[2][0]) / z4, (r[1][2] + r[2][1]) / z4, 0.25 * z4, (r[1][0] - r[0][1]) / z4]
     return t, quat_normalize(q), s
+
+
+IDENTITY = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+
+def mat_mul(a, b):
+    """a x b, ca hai column-major 16 so (glTF)."""
+    out = [0.0] * 16
+    for c in range(4):
+        for r in range(4):
+            out[c * 4 + r] = sum(a[k * 4 + r] * b[c * 4 + k] for k in range(4))
+    return out
+
+
+def trs_to_matrix(t, q, s):
+    x, y, z, w = q
+    xx, yy, zz = x * x, y * y, z * z
+    xy, xz, yz, wx, wy, wz = x * y, x * z, y * z, w * x, w * y, w * z
+    return [(1 - 2 * (yy + zz)) * s[0], 2 * (xy + wz) * s[0], 2 * (xz - wy) * s[0], 0.0,
+            2 * (xy - wz) * s[1], (1 - 2 * (xx + zz)) * s[1], 2 * (yz + wx) * s[1], 0.0,
+            2 * (xz + wy) * s[2], 2 * (yz - wx) * s[2], (1 - 2 * (xx + yy)) * s[2], 0.0,
+            t[0], t[1], t[2], 1.0]
+
+
+def node_matrix(nd):
+    if "matrix" in nd:
+        return list(nd["matrix"])
+    return trs_to_matrix(nd.get("translation", [0, 0, 0]), nd.get("rotation", [0, 0, 0, 1]), nd.get("scale", [1, 1, 1]))
+
+
+def mat_inverse(m):
+    """Nghich dao ma tran affine (hang cuoi 0 0 0 1)."""
+    a = [[m[c * 4 + r] for c in range(3)] for r in range(3)]  # a[r][c]
+    det = (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+           + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
+    if abs(det) < 1e-18:
+        raise SystemExit("ma tran suy bien, khong nghich dao duoc")
+    inv = [[0.0] * 3 for _ in range(3)]
+    for r in range(3):
+        for c in range(3):
+            r1, r2 = [i for i in range(3) if i != c]
+            c1, c2 = [i for i in range(3) if i != r]
+            minor = a[r1][c1] * a[r2][c2] - a[r1][c2] * a[r2][c1]
+            inv[r][c] = ((-1) ** (r + c)) * minor / det
+    t = m[12:15]
+    it = [-(inv[r][0] * t[0] + inv[r][1] * t[1] + inv[r][2] * t[2]) for r in range(3)]
+    out = [0.0] * 16
+    for c in range(3):
+        for r in range(3):
+            out[c * 4 + r] = inv[r][c]
+    out[12], out[13], out[14], out[15] = it[0], it[1], it[2], 1.0
+    return out
+
+
+def transform_point(m, p):
+    return [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+            m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+            m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]]
+
+
+def transform_normal(m, n):
+    """Phap tuyen: nhan voi 3x3 (ma tran gan xuong chi xoay/tinh tien -> dung) roi chuan hoa."""
+    v = [m[0] * n[0] + m[4] * n[1] + m[8] * n[2], m[1] * n[0] + m[5] * n[1] + m[9] * n[2],
+         m[2] * n[0] + m[6] * n[1] + m[10] * n[2]]
+    ln = math.sqrt(sum(x * x for x in v))
+    return [x / ln for x in v] if ln > 1e-12 else [0.0, 1.0, 0.0]
+
+
+def parse_matrix(text, what):
+    vals = [float(x) for x in text.replace(";", ",").split(",") if x.strip()]
+    if len(vals) != 16:
+        raise SystemExit(f"{what}: can 16 so (column-major), co {len(vals)}")
+    return vals
 
 
 def hermite(a, b, outgoing, incoming, dt, t):
@@ -203,6 +279,55 @@ class Builder:
         self.warned = set()
         self.parts = 0
         self.part_prims = 0
+        self.attached = 0   # primitive cung gan vao 1 joint
+        self.rigid = 0      # node cung them (mo hinh tinh nhieu part)
+        self.textures = 0   # texture thay
+
+    def base_mesh(self):
+        """(node, mesh) mang mesh cua GLB goc: uu tien node co skin."""
+        skinned = next((i for i, nd in enumerate(self.nodes) if "mesh" in nd and "skin" in nd), None)
+        idx = skinned if skinned is not None else next((i for i, nd in enumerate(self.nodes) if "mesh" in nd), None)
+        return (idx, self.nodes[idx]["mesh"]) if idx is not None else (None, None)
+
+    def apply_root_transform(self, m):
+        """Nhan ma tran vao moi node goc cua scene (mo hinh tinh: rootTransform x part.transform cua lacduong)."""
+        for idx in list(self.roots):
+            nd = self.nodes[idx]
+            local = node_matrix(nd)
+            for k in ("translation", "rotation", "scale"):
+                nd.pop(k, None)
+            nd["matrix"] = mat_mul(m, local)
+
+    def replace_texture(self, mesh_idx, prim_idx, png_path, label):
+        """Thay texture mau goc (baseColorTexture) cua primitive bang anh PNG (material moi, sampler giu)."""
+        prims = self.js["meshes"][mesh_idx]["primitives"]
+        if prim_idx >= len(prims):
+            print(f"  texture {label}: primitive {prim_idx} khong co ({len(prims)} primitive) -> bo", file=sys.stderr)
+            return False
+        with open(png_path, "rb") as f:
+            raw = f.read()
+        if raw[:8] != b"\x89PNG\r\n\x1a\n":
+            raise SystemExit(f"texture {label}: {png_path} khong phai PNG")
+        self.bin.extend(bytes(-len(self.bin) % 4))
+        self.js["bufferViews"].append(dict(buffer=0, byteOffset=len(self.bin), byteLength=len(raw)))
+        self.bin.extend(raw)
+        stem = os.path.splitext(os.path.basename(png_path))[0]
+        self.js.setdefault("images", []).append(dict(bufferView=len(self.js["bufferViews"]) - 1, mimeType="image/png", name=stem))
+        prim = prims[prim_idx]
+        old = self.js["materials"][prim["material"]] if "material" in prim else {}
+        nm = json.loads(json.dumps(old))
+        pbr = nm.setdefault("pbrMetallicRoughness", {})
+        bct = pbr.get("baseColorTexture") or {}
+        tex = dict(source=len(self.js["images"]) - 1)
+        if "index" in bct and "sampler" in self.js["textures"][bct["index"]]:
+            tex["sampler"] = self.js["textures"][bct["index"]]["sampler"]
+        self.js.setdefault("textures", []).append(tex)
+        pbr["baseColorTexture"] = dict(index=len(self.js["textures"]) - 1, texCoord=bct.get("texCoord", 0))
+        nm["name"] = f"{old.get('name', 'mat')}@{stem}"
+        self.js.setdefault("materials", []).append(nm)
+        prim["material"] = len(self.js["materials"]) - 1
+        self.textures += 1
+        return True
 
     def accessor(self, values, comps, with_bounds):
         flat = [x for v in values for x in v] if comps > 1 else list(values)
@@ -253,19 +378,29 @@ class Builder:
             out.append(struct.unpack_from(f"<{ncomp}{fmt}", bin_data, base + i * stride))
         return out
 
-    def merge_part(self, pjs, pbin, label):
-        """Ghep GLB part (cung rig) vao GLB nay: skin hop nhat theo ten joint, primitive vao mesh than.
+    def merge_part(self, pjs, pbin, label, bone=None, transform=None):
+        """Ghep GLB part vao GLB nay. Tra ve danh sach (mesh, primitive) da them theo thu tu primitive cua part
+        (None = bo), de thay texture theo chi so primitive goc.
 
-        Tra ve so primitive da them. Part khong co skin/JOINTS_0 (vat cung) -> bo (chua ho tro gan vao xuong)."""
-        base_mesh_node = next((i for i, nd in enumerate(self.nodes) if "mesh" in nd and "skin" in nd), None)
-        if base_mesh_node is None or not self.js.get("skins"):
-            print(f"  part {label}: GLB goc khong co skin -> bo", file=sys.stderr)
-            return 0
+        - part co skin (cung rig): skin hop nhat theo ten joint, primitive vao mesh than;
+        - part khong skin + bone (duong dan node): skin 1 joint = node do (them vao skin neu chua la joint), trong so 1,
+          dinh chuyen ve khong gian bind cua joint -> vu khi/do cam theo tay (lacduong `attached`);
+        - part khong skin + transform (mo hinh tinh): node moi mang mesh part, matrix = transform x node part
+          (lacduong `rootTransform x part.transform`)."""
         pnodes = pjs["nodes"]
         pmesh_nodes = [i for i, nd in enumerate(pnodes) if "mesh" in nd]
-        if not pmesh_nodes or "skin" not in pnodes[pmesh_nodes[0]] or not pjs.get("skins"):
-            print(f"  part {label}: khong co mesh skinned -> bo", file=sys.stderr)
-            return 0
+        if not pmesh_nodes:
+            print(f"  part {label}: khong co mesh -> bo", file=sys.stderr)
+            return []
+        skinned_part = "skin" in pnodes[pmesh_nodes[0]] and bool(pjs.get("skins"))
+        base_mesh_node, _ = self.base_mesh()
+        has_skin = base_mesh_node is not None and "skin" in self.nodes[base_mesh_node] and bool(self.js.get("skins"))
+        if (skinned_part or bone is not None) and not has_skin:
+            print(f"  part {label}: GLB goc khong co skin -> bo", file=sys.stderr)
+            return []
+        if not skinned_part and bone is None and transform is None:
+            print(f"  part {label}: primitive khong skin, khong co --part-bone/--part-transform -> bo", file=sys.stderr)
+            return []
         # 1. buffer + bufferView + accessor + anh/texture/material cua part
         self.bin.extend(bytes(-len(self.bin) % 4))
         shift = len(self.bin)
@@ -327,6 +462,88 @@ class Builder:
         for ext in pjs.get("extensionsRequired", []):
             if ext not in self.js.setdefault("extensionsRequired", []):
                 self.js["extensionsRequired"].append(ext)
+
+        def remap_prim(prim):
+            np = dict(prim)
+            np["attributes"] = {k: acc_map[v] for k, v in prim["attributes"].items()}
+            if "indices" in np:
+                np["indices"] = acc_map[np["indices"]]
+            if "material" in np:
+                np["material"] = mat_map[np["material"]]
+            np.pop("targets", None)
+            return np
+
+        def part_world(i):  # ma tran node part trong GLB part (gom to tien)
+            pparent = {ch: k for k, nd in enumerate(pnodes) for ch in nd.get("children", [])}
+            m = node_matrix(pnodes[i])
+            while i in pparent:
+                i = pparent[i]
+                m = mat_mul(node_matrix(pnodes[i]), m)
+            return m
+
+        added_prims = []
+        if not skinned_part and bone is not None:
+            # --- part cung gan vao 1 node: skin 1 joint, trong so 1 ---
+            jidx = self.ensure_path(bone)
+            bskin = self.js["skins"][0]
+            bjoints = bskin["joints"]
+            bibm = [list(m) for m in self.read_accessor(self.js, self.bin, bskin["inverseBindMatrices"])] \
+                if "inverseBindMatrices" in bskin else [list(IDENTITY)] * len(bjoints)
+            if jidx in bjoints:
+                j = bjoints.index(jidx)
+                to_bind = mat_inverse(bibm[j])  # dinh dang o khong gian node -> khong gian bind cua joint
+                how = f"joint co san '{bone.rsplit('/', 1)[-1]}'"
+            else:
+                j = len(bjoints)
+                bjoints.append(jidx)
+                bibm.append(list(IDENTITY))
+                bskin["inverseBindMatrices"] = self.raw_accessor(b"".join(struct.pack("<16f", *m) for m in bibm), F32,
+                                                                 len(bibm), "MAT4")
+                to_bind = list(IDENTITY)
+                how = f"joint moi '{bone.rsplit('/', 1)[-1]}'"
+            bmesh = self.js["meshes"][self.nodes[base_mesh_node]["mesh"]]
+            for pm in pmesh_nodes:
+                xf = mat_mul(to_bind, part_world(pm))
+                for prim in pjs["meshes"][pnodes[pm]["mesh"]]["primitives"]:
+                    np = remap_prim(prim)
+                    pos = self.read_accessor(pjs, pbin, prim["attributes"]["POSITION"])
+                    n = len(pos)
+                    if max(abs(a - b) for a, b in zip(xf, IDENTITY)) > 1e-6:
+                        np["attributes"]["POSITION"] = self.accessor([transform_point(xf, p) for p in pos], 3, True)
+                        if "NORMAL" in prim["attributes"]:
+                            nrm = self.read_accessor(pjs, pbin, prim["attributes"]["NORMAL"])
+                            np["attributes"]["NORMAL"] = self.accessor([transform_normal(xf, v) for v in nrm], 3, False)
+                    wide = j > 255
+                    np["attributes"]["JOINTS_0"] = self.raw_accessor(
+                        struct.pack("<4H" if wide else "<4B", j, 0, 0, 0) * n, 5123 if wide else 5121, n, "VEC4", 34962)
+                    np["attributes"]["WEIGHTS_0"] = self.raw_accessor(struct.pack("<4f", 1.0, 0.0, 0.0, 0.0) * n, F32, n,
+                                                                      "VEC4", 34962)
+                    bmesh["primitives"].append(np)
+                    added_prims.append((self.nodes[base_mesh_node]["mesh"], len(bmesh["primitives"]) - 1))
+            self.parts += 1
+            self.part_prims += len(added_prims)
+            self.attached += len(added_prims)
+            print(f"  part {label}: {len(added_prims)} primitive gan vao {how} (skin {len(bjoints)} joint)")
+            return added_prims
+        if not skinned_part:
+            # --- part cung cua mo hinh tinh: node moi + mesh part, matrix = transform x node part ---
+            for pm in pmesh_nodes:
+                mesh = dict(pjs["meshes"][pnodes[pm]["mesh"]])
+                mesh["primitives"] = [remap_prim(p) for p in mesh["primitives"]]
+                mesh.pop("weights", None)
+                self.js["meshes"].append(mesh)
+                name = pnodes[pm].get("name") or os.path.splitext(label)[0]
+                if name in self.byname:
+                    name = f"{name}_{len(self.nodes)}"
+                self.nodes.append(dict(name=name, mesh=len(self.js["meshes"]) - 1, matrix=mat_mul(transform, part_world(pm))))
+                self.byname[name] = len(self.nodes) - 1
+                self.roots.append(len(self.nodes) - 1)
+                self.rigid += 1
+                added_prims += [(len(self.js["meshes"]) - 1, k) for k in range(len(mesh["primitives"]))]
+            self.parts += 1
+            self.part_prims += len(added_prims)
+            print(f"  part {label}: {len(pmesh_nodes)} node cung, {len(added_prims)} primitive")
+            return added_prims
         # 2. node joint cua part -> node goc theo ten (tao neu thieu; cay prefab se dat lai cha; khong co cay thi noi
         #    theo cha trong part neu cha do da map)
         pparent = {}
@@ -404,25 +621,21 @@ class Builder:
             for prim in pjs["meshes"][pnodes[pm]["mesh"]]["primitives"]:
                 if "JOINTS_0" not in prim.get("attributes", {}):
                     print(f"  part {label}: primitive khong skin -> bo", file=sys.stderr)
+                    added_prims.append(None)
                     continue
-                np = dict(prim)
-                np["attributes"] = {k: acc_map[v] for k, v in prim["attributes"].items()}
-                if "indices" in np:
-                    np["indices"] = acc_map[np["indices"]]
-                if "material" in np:
-                    np["material"] = mat_map[np["material"]]
-                np.pop("targets", None)
+                np = remap_prim(prim)
                 joints = self.read_accessor(pjs, pbin, prim["attributes"]["JOINTS_0"])
                 mapped = [tuple(jremap[j] for j in v) for v in joints]
                 wide = max(max(v) for v in mapped) > 255 if mapped else False
                 raw = b"".join(struct.pack("<4H" if wide else "<4B", *v) for v in mapped)
                 np["attributes"]["JOINTS_0"] = self.raw_accessor(raw, 5123 if wide else 5121, len(mapped), "VEC4", 34962)
                 bmesh["primitives"].append(np)
+                added_prims.append((self.nodes[base_mesh_node]["mesh"], len(bmesh["primitives"]) - 1))
                 count += 1
         self.parts += 1
         self.part_prims += count
         print(f"  part {label}: {count} primitive, +{added} joint (skin {len(bjoints)}), {len(created_here)} node moi")
-        return count
+        return added_prims
 
     def ensure_path(self, path):
         """Dam bao moi node tren duong dan ton tai va noi dung cha-con; tra ve index node cuoi.
@@ -521,7 +734,35 @@ def main():
     ap.add_argument("--fps", type=float, default=0.0, help="rate lay mau (mac dinh = rate clip, thuong 25)")
     ap.add_argument("--part", action="append", default=[], metavar="FILE.glb",
                     help="GLB part cung rig (vu khi/toc/mat) ghep vao GLB goc, lap lai duoc")
+    ap.add_argument("--part-bone", action="append", default=[], metavar="FILE.glb=DUONG/DAN/NODE",
+                    help="part khong skin gan vao 1 node cua rig (do cam tay): skin 1 joint, trong so 1")
+    ap.add_argument("--part-transform", action="append", default=[], metavar="FILE.glb=m0,...,m15",
+                    help="part khong skin cua mo hinh tinh: node moi voi ma tran 4x4 column-major nay")
+    ap.add_argument("--root-transform", metavar="m0,...,m15",
+                    help="ma tran 4x4 column-major nhan vao moi node goc (mo hinh tinh: rootTransform x part.transform)")
+    ap.add_argument("--texture", action="append", default=[], metavar="FILE.glb:PRIM=anh.png",
+                    help="thay texture mau cua primitive PRIM (0-based, theo GLB goc/part) bang PNG (actor-materials)")
     args = ap.parse_args()
+
+    def keyed(items, what, conv):
+        out = {}
+        for item in items:
+            if "=" not in item:
+                raise SystemExit(f"{what} can dang FILE=GIA_TRI: {item}")
+            k, v = item.split("=", 1)
+            out[os.path.basename(k)] = conv(v)
+        return out
+
+    part_bone = keyed(args.part_bone, "--part-bone", str)
+    part_transform = keyed(args.part_transform, "--part-transform", lambda v: parse_matrix(v, "--part-transform"))
+    root_transform = parse_matrix(args.root_transform, "--root-transform") if args.root_transform else None
+    textures = {}  # basename -> {prim: png}
+    for item in args.texture:
+        left, _, png = item.partition("=")  # duong dan PNG co the chua ':' (D:/...)
+        if ":" not in left or not png:
+            raise SystemExit(f"--texture can dang FILE.glb:PRIM=anh.png: {item}")
+        k, prim = left.rsplit(":", 1)
+        textures.setdefault(os.path.basename(k), {})[int(prim)] = png
 
     clips = []  # (role, path)
     hierarchy = None
@@ -543,14 +784,31 @@ def main():
             if str(cid) in man["clips"]:
                 clips.append((role, os.path.join(base, man["clips"][str(cid)]["file"])))
         hierarchy = pre.get("hierarchy")
-    if not clips and not args.part and not hierarchy:
-        raise SystemExit("khong co clip nao (--clip hoac --manifest)")
+    if not clips and not args.part and not hierarchy and root_transform is None and not textures:
+        raise SystemExit("khong co gi de lam (--clip/--manifest/--part/--root-transform/--texture)")
 
     js, bin_data = read_glb(args.glb)
     b = Builder(js, bin_data)
+    if root_transform is not None:
+        b.apply_root_transform(root_transform)
+        print(f"  goc: nhan ma tran vao {len(b.roots)} node goc")
+    base_name = os.path.basename(args.glb)
+    _, base_mesh_idx = b.base_mesh()
+    for prim, png in sorted(textures.pop(base_name, {}).items()):
+        if base_mesh_idx is None:
+            raise SystemExit("GLB goc khong co mesh de thay texture")
+        b.replace_texture(base_mesh_idx, prim, png, f"{base_name}:{prim}")
     for part in args.part:  # ghep part truoc, roi cay prefab dat lai moi node (ke ca joint moi tu part)
         pjs, pbin = read_glb(part)
-        b.merge_part(pjs, pbin, os.path.basename(part))
+        name = os.path.basename(part)
+        added = b.merge_part(pjs, pbin, name, bone=part_bone.pop(name, None), transform=part_transform.pop(name, None))
+        for prim, png in sorted(textures.pop(name, {}).items()):
+            if prim >= len(added) or added[prim] is None:
+                print(f"  texture {name}:{prim}: primitive khong duoc ghep -> bo", file=sys.stderr)
+                continue
+            b.replace_texture(added[prim][0], added[prim][1], png, f"{name}:{prim}")
+    for k in list(part_bone) + list(part_transform) + list(textures):
+        print(f"  canh bao: '{k}' khong khop --glb/--part nao -> bo qua", file=sys.stderr)
     if hierarchy:
         # Cay prefab Unity: dat lai cha-con + TRS cuc bo (bind pose = tu the nghi prefab) cho moi node GLB co ten trong
         # cay, ke ca joint khong co track; node trung gian thieu duoc tao. Node mang mesh giu nguyen (glTF bo transform
@@ -589,7 +847,8 @@ def main():
               f"{frames} frame @ {args.fps or clip['rate']:g} fps, wrap {clip['wrap']}")
     joints = len(js["skins"][0]["joints"]) if js.get("skins") else 0
     print(f"  node tao them: {b.created or 'khong'}; gan lai cha: {b.reparented or 'khong'}; bo {b.skipped} track la; "
-          f"{b.parts} part ghep ({b.part_prims} primitive); skin {joints} joint; "
+          f"{b.parts} part ghep ({b.part_prims} primitive, {b.attached} gan xuong, {b.rigid} node cung); "
+          f"{b.textures} texture thay; skin {joints} joint; "
           f"{len(clips)} animation them (tong {len(js['animations'])}), {total_frames} frame")
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     write_glb(args.out, js, b.bin)

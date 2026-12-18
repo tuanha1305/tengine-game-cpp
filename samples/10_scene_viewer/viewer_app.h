@@ -43,6 +43,9 @@ public:
     void setDistanceScale(te::f32 scale) { m_distScale = scale; }
     // NPC: bang spawn "spawns/<scene>" (neu co trong pak) -> them scene NPC tai vi tri that, phat idle. false = bo qua.
     void setNpc(bool on) { m_npc = on; }
+    // Trang thai nhiem vu gia lap cho dieu kien hien NPC: "window" (mac dinh: da qua quest mo, chua toi quest dong),
+    // "none" (chua nhan gi), "all" (bo dieu kien), hoac "id=a|c|s[m],..." (a dang lam, c xong chua nop, s da nop; m = chinh).
+    void setQuests(const char* spec);
     // Tam orbit ban dau (mac dinh tam canh); khoang cach van = ban kinh canh x dist-scale.
     void setTarget(te::float3 t) {
         m_targetOverride = t;
@@ -99,6 +102,13 @@ private:
     bool m_hasTargetOverride = false;
     te::float3 m_targetOverride;
     te::world::NpcSpawner m_npcs;
+    struct QuestEntry {
+        te::u32 id;
+        te::world::QuestInfo info;
+    };
+    te::Vector<QuestEntry> m_questTable; // --quests id=stage
+    te::world::NpcQuestSource m_questSrc{te::world::NpcQuestMode::Window};
+    static te::world::QuestInfo queryQuest(void* user, te::u32 id);
     te::Vector<te::resource::AssetId> m_clips; // clip cua scene 1 (de F2 doi)
     te::u32 m_clipCursor = 0;
     te::renderer::SceneHandle m_scene1, m_scene2Handle;

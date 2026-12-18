@@ -177,22 +177,27 @@ Base tham chiếu: 3.460 GLB có skin + inverse bind nhưng **không có clip**;
 ## Bảng spawn NPC theo zone (`--spawns`)
 
 `--spawns <file>` (lặp lại được) đọc file text của `tools/unity_extract/export_spawns.py` (`zone <tên>` + mỗi dòng
-`npc scene=<scene prefab> x= z= yaw=<độ quanh +Y> scale= clip=<idle|none> [y=] [static=1] prefab= uid= name=<phần còn lại>`)
-→ asset **SpawnTable** `spawns/<zone>` (`cook_spawns.cpp`, `SpawnHeader/SpawnEntry` 48 B: vị trí, yaw radian, id scene
-`scenes/<scene>`, id clip `animations/<scene>/<clip>`, scale, cờ `Grounded/Static`, tên UTF-8, uid). Zone trùng tên scene
+`npc scene=<scene prefab> x= z= yaw=<độ quanh +Y> scale= clip=<idle|none> [y=] [static=1] [quest=start,kiểu,end,kiểu] prefab= uid= name=<phần còn lại>`)
+→ asset **SpawnTable** `spawns/<zone>` (`cook_spawns.cpp`, `SpawnHeader/SpawnEntry` 64 B: vị trí, yaw radian, id scene
+`scenes/<scene>`, id clip `animations/<scene>/<clip>`, scale, cờ `Grounded/Static`, tên UTF-8, uid, điều kiện nhiệm vụ
+`questStart/startMode/questEnd/endMode`). Zone trùng tên scene
 đang cook → **đo nền**: lưới XZ 4 m các tam giác tĩnh opaque (không sky/alpha/skin) của zone, ray thẳng xuống tại (x, z):
 nền = cao nhất trong tam giác terrain (material `splat`), không có terrain → thấp nhất; sàn/bậc thềm (không terrain) cao hơn
 nền ≤ 2,5 m → lấy sàn (mái cao hơn bị bỏ). Không trúng gì → giữ y trong file (cảnh báo). Zone không có trong `--input` →
-ghi bảng không đo nền. `008_SZ`: 62 NPC (sau khi lọc kho NPC nhiệm vụ), 390k tam giác, ~0,1 s, 100 % trúng nền.
+ghi bảng không đo nền. `008_SZ`: 132 NPC (tất cả có điều kiện nhiệm vụ), 390k tam giác, ~0,1 s, 100 % trúng nền.
 
 `PakSetWriter` coi scene mà bảng spawn tham chiếu là **prefab** (không phải zone): nó, clip và mesh/material/skeleton của nó
 đi vào pak của zone đặt nó (hoặc pak chung nếu nhiều zone dùng); manifest không liệt kê prefab là zone. Runtime:
 `world::NpcSpawner` (`te/world/npc_spawner.h`) đọc bảng → `SceneRenderer::addScene(scene, root)` với
 `root = translate × rotY(yaw) × scale`, phát clip vòng; renderer có **anim LOD** (`animLodDistance` 40 m: lấy mẫu mỗi 3 frame,
-`animFreezeDistance` 150 m: đứng yên). Fixture: `tests/assets/gltf/ground.glb` + `tests/assets/spawns/ground.txt`
-(ctest `te_cooker_ground_spawns`). NPC nhiều part (thân + vũ khí/tóc/thú cưỡi) được `inject_clips.py --part` ghép thành
-1 GLB / 1 skin trước khi cook. Chưa làm: NPC kiểu người chơi (thân `close_*` không có trong `resource3d`), điểm navigation,
-điều kiện nhiệm vụ (mới lọc kho NPC nhiệm vụ).
+`animFreezeDistance` 150 m: đứng yên). **Điều kiện nhiệm vụ**: `world::spawnVisible(entry, NpcQuestSource*)` chuyển từ
+`lacduong mission-state.js present()` (kiểu vào 1–7 theo trạng thái quest start: đã nộp / đang làm / xong chưa nộp / quest
+chính; kiểu ra 1–8 theo quest end); nguồn `NpcQuestSource` mode `None` (không gì cả → NPC có điều kiện ẩn), `Query`
+(callback game/Lua), `Window` (viewer: coi quest mở đã nộp, quest đóng chưa đụng), `All`. Fixture:
+`tests/assets/gltf/ground.glb` + `tests/assets/spawns/ground.txt` (ctest `te_cooker_ground_spawns`, 1 NPC có `quest=`).
+NPC nhiều part (thân + vũ khí/tóc/thú cưỡi, part cứng gắn xương, mô hình tĩnh xoay, texture theo prefab) được
+`inject_clips.py --part/--part-bone/--root-transform/--texture` ghép thành 1 GLB trước khi cook. Chưa làm: NPC kiểu người
+chơi (thân `close_*` không có trong `resource3d`), điểm navigation.
 
 ## Chưa làm (theo docs/06 §7)
 

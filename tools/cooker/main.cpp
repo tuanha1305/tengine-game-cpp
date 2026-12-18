@@ -323,8 +323,8 @@ int main(int argc, char** argv) {
                 rep.mesh.pvsPairs, rep.mesh.pvsMs);
     if (cooker.spawnStats().tables) {
         const SpawnCookStats& ss = cooker.spawnStats();
-        TE_LOG_INFO("cooker", "spawn: %u bang, %u NPC; do nen %u (%u tren san), %u khong do", ss.tables, ss.entries,
-                    ss.grounded, ss.onFloor, ss.noGround);
+        TE_LOG_INFO("cooker", "spawn: %u bang, %u NPC (%u theo nhiem vu); do nen %u (%u tren san), %u khong do", ss.tables,
+                    ss.entries, ss.gated, ss.grounded, ss.onFloor, ss.noGround);
     }
     if (rep.mesh.skeletons || rep.mesh.animations) {
         TE_LOG_INFO("cooker", "skin: %u skeleton (toi da %u joint), %u renderable skinned; %u clip, %u track, %u frame "

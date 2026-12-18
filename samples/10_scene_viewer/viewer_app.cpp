@@ -150,7 +150,7 @@ bool ViewerApp::initScene(const char* sceneName) {
         char spath[256];
         std::snprintf(spath, sizeof(spath), "spawns/%s", sceneName);
         if (m_res.hasAsset(resource::makeAssetId(spath))) {
-            m_npcs.spawn(m_res, m_renderer, sceneName, m_animSpeed);
+            m_npcs.spawn(m_res, m_renderer, sceneName, m_animSpeed, &m_questSrc);
             if (m_syncLoad) {
                 m_renderer.waitScene();
             }
@@ -333,7 +333,7 @@ void ViewerApp::logStats() const {
                 "visible %u/%u | draw %u | instance %u | tri %llu | lod %u/%u/%u/%u | cull %.2f ms record %.2f ms | "
                 "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f, xoa %u) | pipelines %u | dev buf %.1f tex %.1f MB | "
                 "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u, %u o nhom, %u bi che, PVS loai %u | "
-                "skin %u (%u anim, %u lod, %u dung, %.2f ms) draw skin %u | npc %u/%u | RSS %.0f MB",
+                "skin %u (%u anim, %u lod, %u dung, %.2f ms) draw skin %u | npc %u/%u (an %u) | RSS %.0f MB",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
@@ -342,7 +342,53 @@ void ViewerApp::logStats() const {
                 s.scenes, s.loadDone, s.loadTotal, m_renderer.isSceneReady() ? "" : " (dang nap)", s.cellsVisible,
                 s.cells, s.cellsDetail, s.cellsLoading, s.hlodVisible, s.cellGroups, s.cellsCovered, s.cellsPvsCulled,
                 s.skins, s.skinsAnimated, s.skinsLod, s.skinsFrozen, s.animMs, s.skinnedDraws, m_npcs.stats().spawned,
-                m_npcs.stats().entries, static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
+                m_npcs.stats().entries, m_npcs.stats().hiddenQuest,
+                static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
+}
+
+void ViewerApp::setQuests(const char* spec) {
+    using namespace world;
+    m_questTable.clear();
+    m_questSrc = NpcQuestSource{NpcQuestMode::Window};
+    if (!spec || std::strcmp(spec, "window") == 0) return;
+    if (std::strcmp(spec, "none") == 0) {
+        m_questSrc.mode = NpcQuestMode::None;
+        return;
+    }
+    if (std::strcmp(spec, "all") == 0) {
+        m_questSrc.mode = NpcQuestMode::All;
+        return;
+    }
+    // id=a|c|s[m],id=...
+    const char* p = spec;
+    while (*p) {
+        char* end = nullptr;
+        const unsigned long id = std::strtoul(p, &end, 10);
+        if (end == p || *end != '=') {
+            TE_LOG_WARN("sample", "--quests: bo qua '%s' (can id=a|c|s[m])", p);
+            break;
+        }
+        QuestEntry q{static_cast<u32>(id), {}};
+        for (p = end + 1; *p && *p != ','; ++p) {
+            if (*p == 'a') q.info.stage = QuestStage::Accepted;
+            else if (*p == 'c') q.info.stage = QuestStage::Complete;
+            else if (*p == 's') q.info.stage = QuestStage::Submitted;
+            else if (*p == 'm') q.info.main = true;
+        }
+        m_questTable.pushBack(q);
+        if (*p == ',') ++p;
+    }
+    m_questSrc.mode = NpcQuestMode::Query;
+    m_questSrc.query = &ViewerApp::queryQuest;
+    m_questSrc.user = this;
+}
+
+world::QuestInfo ViewerApp::queryQuest(void* user, u32 id) {
+    const auto* self = static_cast<const ViewerApp*>(user);
+    for (usize i = 0; i < self->m_questTable.size(); ++i) {
+        if (self->m_questTable[i].id == id) return self->m_questTable[i].info;
+    }
+    return world::QuestInfo{};
 }
 
 bool ViewerApp::saveScreenshotPpm(const char* path) {
