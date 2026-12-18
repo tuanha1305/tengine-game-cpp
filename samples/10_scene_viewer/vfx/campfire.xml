@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dong lua: lua (additive, con nhap nhay), khoi (alpha, bay len, to dan), tia lua (stretched theo van toc). -->
+<Effect name="campfire">
+  <Emitter name="fire" mode="billboard" blend="additive" texture="@tex/glow" max="48" rate="28" life="0.5,0.9"
+           shape="circle" radius="0.25" direction="0,1,0" angle="12" speed="0.9,1.6" size="0.45,0.7" sizeEnd="0.25"
+           gravity="0,0.6,0" drag="0.4" rotation="-40,40" randomRotation="true" soft="0.4" priority="200" prewarm="true"
+           color="#FFF0A0FF > #FF9A30F0 > #FF4010A0 > #40100000" />
+  <Emitter name="smoke" mode="billboard" blend="alpha" texture="@tex/smoke" max="24" rate="6" life="2.0,3.0"
+           shape="circle" radius="0.15" direction="0,1,0" angle="10" speed="0.6,1.0" size="0.5,0.8" sizeEnd="2.6"
+           gravity="0.15,0.25,0.05" drag="0.2" rotation="-20,20" randomRotation="true" soft="0.6" priority="60" prewarm="true" delay="0.4"
+           color="#50504800 > #6A6A6490 > #80807C60 > #90908C00" />
+  <Emitter name="sparks" mode="stretched" blend="additive" texture="@tex/spark" max="40" rate="14" life="0.6,1.2"
+           shape="cone" radius="0.1" direction="0,1,0" angle="35" speed="2.0,3.5" size="0.05,0.08" stretch="0.12"
+           gravity="0,-3,0" drag="0.6" priority="100" color="#FFE8A0FF > #FF8030FF > #FF300000" />
+</Effect>

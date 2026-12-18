@@ -2685,7 +2685,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     rp.colors = Span<const ColorAttachment>(&ca, 1);
     rp.depth.texture = rt.depth;
     rp.depth.load = LoadOp::Clear;
-    rp.depth.store = StoreOp::DontCare;
+    rp.depth.store = rt.storeDepth ? StoreOp::Store : StoreOp::DontCare;
     rp.depth.clear.depth = 0.0f;
     rp.width = rt.width;
     rp.height = rt.height;
@@ -2731,6 +2731,11 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         ++draws;
         skyDraws += b.sky ? 1u : 0u;
         tris += static_cast<u64>(lod.indexCount / 3) * b.instanceCount;
+    }
+    if (rt.overlay) {
+        cmd->pushDebugGroup("scene_overlay");
+        rt.overlay(cmd, rt.overlayUser);
+        cmd->popDebugGroup();
     }
     cmd->endRenderPass();
     cmd->popDebugGroup();

@@ -4,6 +4,7 @@
 #include "cook_audio.h"
 #include "cook_script.h"
 #include "cook_ui.h"
+#include "cook_vfx.h"
 #include "cook_overrides.h"
 #include "cook_scene.h"
 #include "import_gltf.h"
@@ -44,6 +45,7 @@ void usage() {
               "                 [--script <file|dir>]  (bien dich Luau -> asset scripts/<ten>, lap lai duoc)\n"
               "                 [--ui <file.xml|dir>]  (UI XML -> asset ui/<ten> + texture ui/<anh> RGBA8, lap lai duoc)\n"
               "                 [--font <file.ttf>]    (asset fonts/<ten>; dau tien them fonts/default, lap lai duoc)\n"
+              "                 [--vfx <file.xml|dir>] (hieu ung particle XML -> asset vfx/<ten> + texture vfx/<anh> + mesh vfx/mesh/<glb>, lap lai duoc)\n"
               "                 [--no-collision] [--no-navmesh] [--nav-cell M] [--nav-agent R,H,CLIMB,SLOPE]  (collision BVH + navmesh Recast/Detour)\n"
               "--input lap lai duoc. Moi file .glb/.gltf -> 1 scene (zone) -> <output>/<zone>.pak; asset >= 2 zone dung\n"
               "-> <output>/<name>_shared.pak; kem <output>/<name>.manifest (mac dinh name = ten file/thu muc dau).");
@@ -151,6 +153,9 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName, std::vector<
         } else if (!std::strcmp(a, "--font")) {
             if (!next(v)) return false;
             o.fonts.push_back(v);
+        } else if (!std::strcmp(a, "--vfx")) {
+            if (!next(v)) return false;
+            o.vfx.push_back(v);
         } else if (!std::strcmp(a, "--no-collision")) {
             o.collision = false;
         } else if (!std::strcmp(a, "--no-navmesh")) {
@@ -358,6 +363,21 @@ int main(int argc, char** argv) {
         TE_LOG_INFO("cooker", "ui: %u man hinh, %u node, %u binding, %u template, %u texture, %u font, %u thieu, %u loi (%.1f KB, %.0f ms)",
                     uiStats.screens, uiStats.nodes, uiStats.bindings, uiStats.templates, uiStats.textures, uiStats.fonts,
                     uiStats.missing, uiStats.errors, static_cast<f64>(uiStats.bytes) / 1e3, uiStats.ms);
+    }
+    // VFX: XML hieu ung -> VfxEffect (+ texture RGBA8 co mip, mesh tu glb); asset khong thuoc zone -> pak chung
+    VfxCookStats vfxStats;
+    if (!opt.vfx.empty()) {
+        TextureEncoder vfxEncoder(TexEncoding::Rgba8, 0.0f, 1);
+        for (const std::string& vp : opt.vfx) {
+            if (!cookVfx(vp, pak, vfxEncoder, vfxStats)) {
+                return 1;
+            }
+        }
+    }
+    if (vfxStats.effects || vfxStats.errors) {
+        TE_LOG_INFO("cooker", "vfx: %u hieu ung, %u emitter, %u texture, %u mesh, %u thieu, %u loi (%.1f KB, %.0f ms)", vfxStats.effects,
+                    vfxStats.emitters, vfxStats.textures, vfxStats.meshes, vfxStats.missing, vfxStats.errors,
+                    static_cast<f64>(vfxStats.bytes) / 1e3, vfxStats.ms);
     }
     Stopwatch swPak;
     resource::PakSetWriter::Output out;

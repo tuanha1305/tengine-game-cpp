@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fixture test_vfx: burst xac dinh (dem hat), rate on dinh, stretched, trail, mesh quad. -->
+<Effect name="test">
+  <Emitter name="burst" mode="billboard" blend="additive" texture="@tex/dot" max="100" rate="0" burst="20" burstTime="0"
+           duration="1" loop="false" life="1.0,1.0" shape="sphere" radius="0.5" speed="1,1" size="0.5" gravity="0,-9.8,0"
+           color="#FF0000FF > #FF000000" />
+  <Emitter name="steady" mode="billboard" blend="alpha" max="64" rate="30" life="0.5,0.5" shape="point" speed="0" size="0.3,0.3"
+           priority="40" color="#00FF00FF" />
+  <Emitter name="streak" mode="stretched" blend="additive" texture="@tex/dot" max="16" rate="10" life="0.5" speed="4,4" stretch="0.1"
+           size="0.1" direction="1,0,0" color="#0000FFFF" />
+  <Emitter name="trail" mode="trail" blend="additive" max="8" rate="8" life="0.6" speed="2,2" direction="0,1,0" size="0.2"
+           trailLife="0.5" trailStep="0.02" color="#FFFF00FF" />
+  <Emitter name="mesh" mode="mesh" mesh="quad.glb" blend="additive" texture="@tex/dot" max="4" rate="0" burst="2" burstTime="0"
+           duration="1" loop="true" life="1,1" speed="0" size="1" color="#FFFFFFFF" />
+</Effect>

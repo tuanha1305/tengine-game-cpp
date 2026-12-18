@@ -255,7 +255,20 @@ Thuộc tính layout dùng tên Yoga (`width/height/min*/max*` px|%|auto, `flexG
 Cả hai không gắn zone → pak chung. Sample 10: `samples/10_scene_viewer/ui/` (viewer.xml + panel/btn/row.png + strings.txt);
 fixture `tests/assets/ui/` trong ctest `te_cooker_ground_spawns`, `test_ui.cpp` đọc lại.
 
+## VFX XML → `VfxEffect` (`--vfx`, `cook_vfx.cpp`)
+
+`--vfx <file.xml | thư mục>` (lặp lại được) → asset `VfxEffect` `vfx/<stem>` (v11: header 64 B + mảng `VfxEmitterData`
+208 B, ≤ 16 emitter/XML). `<Effect name>` chứa `<Emitter>` với: `mode` (billboard|stretched|mesh|trail), `blend`
+(additive|alpha), `shape` (point|sphere|cone|box|circle) + `radius`/`extents`/`shell`, `texture="@tex/<ảnh>"` → Texture
+`vfx/<ảnh>` RGBA8 đủ mip, `mesh="<file.glb>"` (tương đối thư mục XML, primitive đầu, không skin) → Mesh `vfx/mesh/<stem>`,
+`max`, `rate`, `burst`, `burstTime`, `duration`, `delay`, `life="a,b"`, `speed`, `size`, `sizeEnd`, `rotation`, `direction`,
+`angle`/`spread`, `gravity`, `drag`, `stretch`, `inherit`, `soft`, `uvScroll`, `trailLife`, `trailStep`, `flipbook="CxR@fps"`,
+`color="#RRGGBB[AA] > ..."` (≤ 8 mốc → LUT 8 nấc), cờ `loop`/`local`/`upright`/`randomRotation`/`prewarm`, `priority` (0–255,
+< 128 bị tắt trước khi vượt ngân sách fill). Cooker tính `boundsRadius` (shape + speed·life + gravity + size), `duration` (0 nếu
+có emitter lặp) và `fillCost` ước lượng. Không gắn zone → pak chung. Sample 10: `samples/10_scene_viewer/vfx/` (campfire,
+lingqi, swordqi + dot/glow/smoke/spark.png + ring.glb); fixture `tests/assets/vfx/` trong ctest `te_cooker_ground_spawns`.
+
 ## Chưa làm (theo docs/06 §7)
 
-ETC2 (chỉ khi cần), pad non-pow2, primitive Unity mặc định, nén clip (ozz) + clip từ UnityFS, instanced skinning,
+ETC2 (chỉ khi cần), ASTC cho texture UI/VFX, pad non-pow2, primitive Unity mặc định, nén clip (ozz) + clip từ UnityFS, instanced skinning,
 incremental cache, chạy song song (mới có PVS/texture), dictionary zstd, patch manifest.

@@ -17,6 +17,9 @@ class AudioSystem;
 namespace te::ui {
 class UiSystem;
 }
+namespace te::vfx {
+class VfxSystem;
+}
 namespace te::world {
 class WorldSystem;
 }
@@ -73,6 +76,7 @@ public:
     TE_API void attachWorld(world::WorldSystem* w);
     TE_API void attachAudio(audio::AudioSystem* a);
     TE_API void attachUi(ui::UiSystem* u); // te.ui.* + su kien tap -> hook "ui:<handler>"(screen, index)
+    TE_API void attachVfx(vfx::VfxSystem* v); // te.vfx.spawn/stop/move/alive/count
 
     // Module: moi module 1 thread Luau voi env rieng (sandboxthread); chay lai = go module cu (hook/timer cua no bi huy).
     // runSource bien dich tai cho (dev); runBytecode cho bytecode da cook; loadModuleBlob cho asset "scripts/<ten>".
@@ -110,6 +114,7 @@ private:
     world::WorldSystem* m_world = nullptr;
     audio::AudioSystem* m_audio = nullptr;
     ui::UiSystem* m_ui = nullptr;
+    vfx::VfxSystem* m_vfx = nullptr;
     char m_lastError[512] = "";
 };
 

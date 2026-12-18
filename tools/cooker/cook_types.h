@@ -42,6 +42,7 @@ struct Options {
     std::vector<std::string> scripts; // file/thu muc .luau (--script, lap lai duoc) -> asset scripts/<stem>
     std::vector<std::string> ui;      // file/thu muc XML UI (--ui, lap lai duoc) -> asset ui/<stem> (+ texture ui/<ten>)
     std::vector<std::string> fonts;   // file TTF/OTF (--font, lap lai duoc) -> asset fonts/<stem>; dau tien them fonts/default
+    std::vector<std::string> vfx;     // file/thu muc XML hieu ung (--vfx, lap lai duoc) -> asset vfx/<stem> (+ texture vfx/<ten>, mesh vfx/mesh/<ten>)
     bool collision = true;       // collision/<zone> (BVH tam giac tinh)
     bool navmesh = true;         // navmesh/<zone> (Recast -> Detour)
     f32 navCell = 0.3f;          // canh o Recast (m)

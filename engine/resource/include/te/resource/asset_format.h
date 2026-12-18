@@ -18,7 +18,7 @@ constexpr u32 fourcc(char a, char b, char c, char d) noexcept {
 
 enum class AssetType : u16 {
     Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Skeleton = 5, Animation = 6, SpawnTable = 7,
-    Collision = 8, NavMesh = 9, AudioClip = 10, AudioBank = 11, Script = 12, Font = 13, UiLayout = 14, Count
+    Collision = 8, NavMesh = 9, AudioClip = 10, AudioBank = 11, Script = 12, Font = 13, UiLayout = 14, VfxEffect = 15, Count
 };
 TE_API const char* assetTypeName(AssetType t);
 
@@ -27,10 +27,10 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 10; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+inline constexpr u16 kAssetVersion = 11; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
                                          //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable; 6: SpawnEntry 64 B
                                          //    (dieu kien nhiem vu); 7: Collision + NavMesh; 8: AudioClip + AudioBank; 9: Script (bytecode Luau)
-                                         //    10: Font (TTF) + UiLayout (.uib tu XML)
+                                         //    10: Font (TTF) + UiLayout (.uib tu XML); 11: VfxEffect (emitter particle tu XML)
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -570,6 +570,76 @@ struct UiLayoutHeader {
 };
 static_assert(sizeof(UiLayoutHeader) == 64);
 static_assert(sizeof(ScriptHeader) == 48);
+
+// ---------------------------------------------------------------------------
+// VfxEffect (docs/02 §4.9): 1 hieu ung = mang emitter cook tu XML (tools/cooker --vfx). Moi emitter mo ta sinh hat
+// (shape, rate/burst, doi song, toc do), chuyen dong (gravity/drag), hinh ve (billboard/stretched/mesh/trail), mau theo
+// doi song = LUT 8 mau RGBA8 (cooker lay mau gradient), flipbook, uv scroll. Runtime (te::vfx) sim CPU SoA, khong parse.
+// ---------------------------------------------------------------------------
+enum class VfxRenderMode : u8 { Billboard = 0, Stretched = 1, Mesh = 2, Trail = 3 };
+enum class VfxBlend : u8 { Additive = 0, Alpha = 1 };
+enum class VfxShape : u8 { Point = 0, Sphere = 1, Cone = 2, Box = 3, Circle = 4 };
+enum VfxEmitterFlags : u32 {
+    VfxFlag_Loop = 1u << 0,            // lap sau duration (khong co: phat 1 lan roi het)
+    VfxFlag_Local = 1u << 1,           // hat sim trong khong gian emitter (di theo instance)
+    VfxFlag_Soft = 1u << 2,            // soft particle (mo khi gan be mat; chi khi pass co depth)
+    VfxFlag_Upright = 1u << 3,         // billboard dung thang theo +Y (cay lua, cot sang)
+    VfxFlag_RandomRotation = 1u << 4,  // goc xoay ban dau ngau nhien
+    VfxFlag_Prewarm = 1u << 5,         // sim truoc 1 chu ky khi spawn (khoi/lua da chay san)
+    VfxFlag_InheritVelocity = 1u << 6, // hat them van toc cua instance * inheritVelocity
+    VfxFlag_Shell = 1u << 7,           // Sphere/Circle: chi tren vo (ban kinh = radius), khong trong long
+};
+struct VfxEmitterData {
+    AssetId texture = kInvalidAssetId; // 0: Texture "vfx/<ten>" (RGBA8 co mip); kInvalid = trang
+    AssetId mesh = kInvalidAssetId;    // 8: Mesh "vfx/mesh/<ten>" (renderMode Mesh)
+    u32 flags = 0;                     // 16: VfxEmitterFlags
+    u32 maxParticles = 64;             // 20
+    u8 renderMode = 0;                 // 24: VfxRenderMode
+    u8 blend = 0;                      // 25: VfxBlend
+    u8 shape = 0;                      // 26: VfxShape
+    u8 priority = 128;                 // 27: 0 thap .. 255 cao; vuot ngan sach fill -> tat emitter uu tien thap truoc
+    f32 duration = 2.0f;               // 28: chu ky (s); Loop: lap; khong Loop: ngung sinh sau duration
+    f32 delay = 0.0f;                  // 32: bat dau sinh sau (s) tinh tu spawn
+    f32 rate = 10.0f;                  // 36: hat/s
+    u32 burstCount = 0;                // 40: so hat sinh 1 luc tai burstTime (moi chu ky)
+    f32 burstTime = 0.0f;              // 44
+    f32 lifeMin = 1.0f, lifeMax = 1.0f;       // 48
+    f32 speedMin = 1.0f, speedMax = 1.0f;     // 56
+    float3 direction{0.0f, 1.0f, 0.0f};       // 64: truc phat (local), chuan hoa
+    f32 spread = 0.0f;                        // 76: goc non (do) quanh direction (Cone) / lech ngau nhien
+    float3 shapeExtents{0.0f, 0.0f, 0.0f};    // 80: Box: nua canh
+    f32 shapeRadius = 0.0f;                   // 92: Sphere/Cone/Circle
+    float3 gravity{0.0f, 0.0f, 0.0f};         // 96: m/s^2 (world)
+    f32 drag = 0.0f;                          // 108: v *= 1 - drag*dt
+    f32 sizeMin = 0.5f, sizeMax = 0.5f;       // 112: kich thuoc dau (m, canh billboard / scale mesh)
+    f32 sizeEndScale = 1.0f;                  // 120: kich thuoc cuoi = dau * sizeEndScale (tuyen tinh theo doi song)
+    f32 stretch = 1.0f;                       // 124: Stretched: dai theo van toc = speed * stretch (m/(m/s))
+    f32 rotMin = 0.0f, rotMax = 0.0f;         // 128: toc do xoay (do/s) ngau nhien trong [min, max]
+    f32 inheritVelocity = 0.0f;               // 136
+    f32 softDistance = 0.5f;                  // 140: khoang cach (m) mo soft particle
+    u32 colorLut[8] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                       0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu}; // 144: RGBA8 (R byte thap) theo t = age/life
+    u16 flipCols = 1, flipRows = 1;           // 176: flipbook (frame theo doi song hoac flipFps)
+    f32 flipFps = 0.0f;                       // 180: 0 = frame = t * so frame; > 0 = theo thoi gian (lap)
+    float2 uvScroll{0.0f, 0.0f};              // 184: uv += uvScroll * tuoi (mesh/trail: lieu quang)
+    f32 trailLife = 0.3f;                     // 192: Trail: duoi dai theo thoi gian (s)
+    f32 trailMinDist = 0.05f;                 // 196: Trail: khoang cach toi thieu giua 2 diem duoi
+    f32 fillCost = 0.0f;                      // 200: cooker uoc luong: rate*life*size^2 (m^2 trung binh tren man)
+    u32 reserved = 0;                         // 204
+};
+static_assert(sizeof(VfxEmitterData) == 208);
+
+struct VfxEffectHeader {
+    AssetHeader header;
+    u32 emitterCount = 0;
+    u32 emittersOffset = 0; // VfxEmitterData[emitterCount], align 16
+    u32 nameOffset = 0;     // chuoi ten (NUL) tu dau blob
+    u32 nameSize = 0;       // ke ca NUL
+    f32 boundsRadius = 1.0f; // ban kinh uoc luong quanh goc instance (cull)
+    f32 duration = 0.0f;     // lon nhat trong emitter khong Loop; 0 = co emitter lap (song den khi stop)
+    u32 reserved[6] = {};
+};
+static_assert(sizeof(VfxEffectHeader) == 64);
 
 // ---------------------------------------------------------------------------
 // Pak: container nhieu asset, moi entry nen zstd rieng (hoac khong nen). Table + string table o cuoi file.

@@ -98,6 +98,7 @@ Trick: cache shadow map cascade xa (update mỗi 2–4 frame hoặc khi camera d
 - Sort back-to-front theo bucket; particle additive gộp 1 ubershader với flags uniform (soft particle chỉ tier Mid+).
 - **Half-res particle pass** (tier Low/Mid): render hạt vào RT half-res RGBA8 (transient, memoryless không được vì cần composite — chấp nhận 1 store/1 load nhỏ 0.25 pixel count) rồi composite. Bật khi ước lượng fill > ngưỡng, tắt khi ít hạt để tránh pass thừa.
 - Ngân sách fill: tổng pixel alpha-blend/frame ≤ 2× màn hình tier Low. VFX tool hiển thị "chi phí" cho artist.
+- Hiện trạng (`te::vfx`): fill ước lượng trên CPU khi build quad (Σ diện tích chiếu, kẹp 1 màn/hạt), throttle rate về budget/fill, emitter `priority < 128` ngừng sinh khi > 1.5× budget; half-res tự bật khi fill > 0.6× budget và tắt < 0.3× (hysteresis), soft particle chỉ ở half-res (có depth sampled); full-res vẽ trong pass chính để không phải store depth.
 
 ---
 

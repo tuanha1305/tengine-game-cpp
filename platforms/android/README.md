@@ -90,5 +90,8 @@ UI: `te::ui` mở `ui/viewer` + `fonts/default` nếu pak có (cook `--ui sample
 (info, nút Tour/BGM/ẩn, List NPC gần → chạm = đi tới); ngón chạm đầu tiên là con trỏ UI (bấm/kéo cuộn/tap), chạm trên UI
 không xuyên xuống scene (không click-to-move). dp = min(w/1280, h/720) → 1920×1080 = 1.5. HUD dòng `ui ...`.
 
+VFX: `te::vfx` (cook `--vfx samples/10_scene_viewer/vfx`): script spawn đống lửa + vòng linh khí theo người chơi, kiếm khí khi
+chạy; half-res tự bật theo fill (`--vfx-half` trên desktop, Android mặc định auto). HUD dòng `vfx ...`, log tag `vfx`.
+
 Lưu ý: CI job Android chỉ build thư viện engine bằng CMake thuần (không Gradle, không prefab) → host
 GameActivity và APK chưa được build trên CI. Chưa chạy trên điện thoại thật.

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Kiem khi khi chay: hat chay cung nhan vat (inherit 1.0) de lai dai (trail) keo dai phia sau. Spawn/di chuyen theo nguoi choi tu script. -->
+<Effect name="swordqi">
+  <Emitter name="trail" mode="trail" blend="additive" texture="@tex/spark" max="12" rate="8" life="0.5,0.7"
+           shape="sphere" radius="0.25" direction="0,1,0" angle="90" speed="0.1,0.3" size="0.35,0.5" sizeEnd="0.6"
+           inherit="1.0" trailLife="0.5" trailStep="0.04" priority="150" color="#A0F0FFFF > #40A0FFF0 > #2040FF00" />
+  <Emitter name="flash" mode="billboard" blend="additive" texture="@tex/glow" max="12" rate="5" life="0.25,0.4"
+           shape="point" speed="0" size="0.5,0.8" sizeEnd="1.8" inherit="0.4" priority="150" color="#FFFFFFFF > #80C0FF00" />
+</Effect>

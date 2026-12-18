@@ -2,6 +2,7 @@
 -- hoac chay truc tiep: sample_10_scene_viewer --script samples/10_scene_viewer/scripts/viewer.luau, sua file = nap lai).
 -- API (te.log/warn noi chuoi cac doi so, dung string.format): te.log/warn/time/dt/on/schedule/every/cancel,
 -- te.cvar.get/set, te.world.*, te.audio.setBus/bus, te.ui.* (man hinh "ui/viewer" do ViewerApp mo; su kien ui:<Handler>).
+-- te.vfx.spawn(ten, pos, yaw?, scale?)/stop/move/alive/count: hieu ung "vfx/<ten>" (cook --vfx samples/10_scene_viewer/vfx).
 
 local tourStep = 0
 local tour = {
@@ -13,6 +14,10 @@ local screen = nil     -- man hinh ui/viewer: ViewerApp mo va dua handle qua su 
 local npcList = {}     -- index hang -> entity
 local bgmOn = true
 local tourOn = false
+local auraId = nil     -- vfx/lingqi: vong linh khi quanh nguoi choi (di theo)
+local trailId = nil    -- vfx/swordqi: kiem khi khi chay (bat/tat theo toc do)
+local fireId = nil     -- vfx/campfire: dong lua canh cho dung ban dau
+local lastPos = nil    -- vi tri nguoi choi frame truoc (huong di chuyen cho kiem khi)
 
 local function fmtDist(d)
     if d < 10 then return string.format("%.1f m", d) end
@@ -61,6 +66,14 @@ te.on("zone", function(uiScreen)
     screen = (uiScreen and uiScreen > 0) and uiScreen or nil
     refreshInfo()
     refreshNpcs()
+    -- VFX demo: dong lua canh cho dung, vong linh khi theo nguoi choi
+    local p = te.world.player()
+    if te.vfx and p then
+        local pos = te.world.position(p)
+        fireId = te.vfx.spawn("vfx/campfire", pos + vector.create(-2.2, 0, 1.8))
+        auraId = te.vfx.spawn("vfx/lingqi", pos + vector.create(0, 0.08, 0), te.world.yaw(p))
+        te.log(string.format("vfx: lua %s, linh khi %s", tostring(fireId), tostring(auraId)))
+    end
 end)
 
 -- nut UI
@@ -112,6 +125,32 @@ te.every(2, refreshNpcs)
 local accum = 0
 te.on("update", function(dt)
     accum += dt
+    local p = te.world.player()
+    if te.vfx and p then
+        local pos = te.world.position(p)
+        local yaw = te.world.yaw(p)
+        if auraId then te.vfx.move(auraId, pos + vector.create(0, 0.08, 0), yaw) end
+        local moving = te.world.speed(p) > 0.5
+        -- kiem khi dat sau lung (nguoc huong di chuyen) de khong bi than nhan vat che (depth test)
+        local back = vector.create(0, 0, 0)
+        if lastPos and moving then
+            local d = pos - lastPos
+            local len = vector.magnitude(d)
+            if len > 1e-4 then back = d * (-0.4 / len) end
+        end
+        lastPos = pos
+        local trailPos = pos + back + vector.create(0, 1.0, 0)
+        if moving and not trailId then
+            trailId = te.vfx.spawn("vfx/swordqi", trailPos, yaw)
+        elseif trailId then
+            if moving then
+                te.vfx.move(trailId, trailPos, yaw)
+            else
+                te.vfx.stop(trailId)
+                trailId = nil
+            end
+        end
+    end
     if accum >= 30 then
         accum = 0
         te.log(string.format("script song %.0f s, r.debugView = %d", te.time(), te.cvar.get("r.debugView")))

@@ -11,6 +11,7 @@
 #include <te/rhi/rhi.h>
 #include <te/script/script.h>
 #include <te/ui/ui.h>
+#include <te/vfx/vfx.h>
 #include <te/world/input_map.h>
 #include <te/world/world.h>
 
@@ -70,6 +71,12 @@ public:
     void setScript(const char* sourcePath) { m_scriptPath = sourcePath; }
     // UI (te::ui): man hinh "ui/viewer" + font "fonts/default" trong pak (cook --ui/--font); false = tat.
     void setUi(bool on) { m_uiOn = on; }
+    // VFX (te::vfx): hieu ung "vfx/<ten>" trong pak (cook --vfx); half 0 tat / 1 bat / 2 tu dong; budget = so lan man hinh fill.
+    void setVfx(bool on, te::u8 half, te::f32 budgetScreens) {
+        m_vfxOn = on;
+        m_vfxHalf = half;
+        m_vfxBudget = budgetScreens;
+    }
     // HUD overlay (F4) va hinh debug 3D (F5) luc khoi dong.
     void setHud(bool hud, bool shapes) {
         m_hud = hud;
@@ -123,6 +130,11 @@ private:
     te::ui::ScreenHandle m_uiScreen;
     bool m_uiOn = true;
     te::i32 m_uiPointerId = -1; // ngon cham dang lam con tro UI (Android)
+    te::vfx::VfxSystem m_vfx;
+    bool m_vfxOn = true;
+    te::u8 m_vfxHalf = 0;
+    te::f32 m_vfxBudget = 2.0f;
+    bool m_depthSampled = false;
     bool m_audioOn = true;
     bool m_hud = true, m_debugShapes = true;
     te::f32 m_frameMsSmooth = 0.0f;

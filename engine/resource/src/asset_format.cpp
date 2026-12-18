@@ -20,6 +20,7 @@ const char* assetTypeName(AssetType t) {
     case AssetType::Script: return "script";
     case AssetType::Font: return "font";
     case AssetType::UiLayout: return "uilayout";
+    case AssetType::VfxEffect: return "vfx";
     default: return "unknown";
     }
 }

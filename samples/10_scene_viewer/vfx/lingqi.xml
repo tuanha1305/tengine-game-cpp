@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Linh khi quanh nhan vat: vong phap tran (mesh ring, uv scroll, local = di theo instance) + hat sang bay len. -->
+<Effect name="lingqi">
+  <Emitter name="ring" mode="mesh" mesh="ring.glb" blend="additive" texture="@tex/spark" max="1" rate="0" burst="1" burstTime="0"
+           duration="1" loop="true" life="1.0,1.0" speed="0" size="1.3" rotation="90,90" local="true" uvScroll="0.8,0"
+           direction="0,1,0" priority="220" color="#60C0FFFF" />
+  <Emitter name="motes" mode="billboard" blend="additive" texture="@tex/dot" max="40" rate="16" life="1.2,2.0"
+           shape="circle" radius="0.9" shell="true" direction="0,1,0" angle="8" speed="0.5,0.9" size="0.16,0.28" sizeEnd="0.2"
+           local="true" priority="120" color="#A0E0FF00 > #B0F0FFFF > #60A0FF00" />
+</Effect>

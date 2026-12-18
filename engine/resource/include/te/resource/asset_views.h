@@ -527,4 +527,29 @@ struct UiLayoutView {
     const char* name() const noexcept { return string(header->nameOffset); }
 };
 
+struct VfxEffectView {
+    const VfxEffectHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static VfxEffectView parse(Span<const u8> b) noexcept {
+        VfxEffectView v;
+        if (!detail::checkHeader(b, AssetType::VfxEffect, sizeof(VfxEffectHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const VfxEffectHeader*>(b.data());
+        if (h->emitterCount == 0 || h->emitterCount > 64 ||
+            static_cast<u64>(h->emittersOffset) + static_cast<u64>(h->emitterCount) * sizeof(VfxEmitterData) > b.size() ||
+            h->nameSize == 0 || static_cast<u64>(h->nameOffset) + h->nameSize > b.size() || b[h->nameOffset + h->nameSize - 1] != 0) {
+            return v;
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    Span<const VfxEmitterData> emitters() const noexcept {
+        return Span<const VfxEmitterData>(reinterpret_cast<const VfxEmitterData*>(blob.data() + header->emittersOffset), header->emitterCount);
+    }
+    const char* name() const noexcept { return reinterpret_cast<const char*>(blob.data() + header->nameOffset); }
+};
+
 } // namespace te::resource

@@ -74,6 +74,13 @@ struct SceneRenderTarget {
     rhi::TextureHandle depth; // D32_FLOAT, kich thuoc swapchainSize()
     u32 width = 0, height = 0;
     float4x4 preRotation; // surfaceRotationMatrix(dev->surfaceTransform())
+    // Giu depth sau pass (StoreOp::Store) de pass sau doc (vfx half-res, soft particle); depth phai co TextureUsage::Sampled.
+    // Mac dinh DontCare (TBDR khong ghi ra bo nho).
+    bool storeDepth = false;
+    // Ve them trong pass chinh (sau moi batch, truoc endRenderPass): particle/overlay can depth test voi scene (depth
+    // Transient khong doc duoc ngoai pass). Pipeline cua overlay phai khop format swapchain + D32.
+    void (*overlay)(rhi::CommandList* cmd, void* user) = nullptr;
+    void* overlayUser = nullptr;
 };
 
 struct SceneRenderStats {

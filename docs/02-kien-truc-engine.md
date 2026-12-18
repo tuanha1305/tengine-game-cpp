@@ -221,6 +221,7 @@ Xem chi tiết kỹ thuật ở [03-rendering-mobile.md](03-rendering-mobile.md)
 - CPU sim theo job (SoA), GPU instancing billboard/mesh/ribbon/trail; emitter mô tả bằng data cook sẵn (curve → texture 1D / bảng LUT).
 - **Ngân sách overdraw**: ước lượng pixel fill/frame; khi vượt → giảm số hạt, giảm kích thước, tắt emitter ưu tiên thấp. Particle render ở **half-res** trên tier Low với depth-aware upsample (hoặc không post, chỉ half-res additive).
 - Hiệu ứng tiên hiệp (kiếm khí, phi hành, pháp bảo): dựa trên trail/ribbon + mesh VFX với UV scroll/distortion; shader VFX là 1 "ubershader" với flags, không viết riêng từng skill.
+- **Đã làm** (`te/vfx/vfx.h`, roadmap Phase 2): asset `VfxEffect` cook từ XML (`--vfx`), CPU sim SoA (rng riêng từng emitter → xác định; job theo instance), 4 render mode (billboard/stretched/mesh/trail), LUT màu 8 nấc, flipbook + uvScroll, 1 ubershader premultiplied (additive = alpha 0), fill budget → throttle + tắt emitter ưu tiên thấp, full-res qua overlay hook của SceneRenderer (depth test cứng) hoặc half-res (depth Sampled, test tay + soft particle, composite 1 pass), binding `te.vfx`. Chưa: GPU sim, distortion, curve ngoài màu, collision, sub-emitter, editor preview.
 
 ### 4.10 `audio/`
 

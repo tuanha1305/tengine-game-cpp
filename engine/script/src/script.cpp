@@ -9,6 +9,7 @@
 #include <te/platform/platform.h>
 #include <te/resource/asset_views.h>
 #include <te/ui/ui.h>
+#include <te/vfx/vfx.h>
 #include <te/world/character.h>
 #include <te/world/world.h>
 
@@ -152,6 +153,11 @@ struct ScriptSystem::Impl {
     static int l_uiText(lua_State* L);
     static int l_uiVisible(lua_State* L);
     static int l_uiScroll(lua_State* L);
+    static int l_vfxSpawn(lua_State* L);
+    static int l_vfxStop(lua_State* L);
+    static int l_vfxMove(lua_State* L);
+    static int l_vfxAlive(lua_State* L);
+    static int l_vfxCount(lua_State* L);
     static ui::ScreenHandle screenArg(lua_State* L, int idx) { return ui::ScreenHandle{luaL_checkunsigned(L, idx)}; }
     static world::Entity entityArg(lua_State* L, int idx) { return static_cast<world::Entity>(luaL_checkunsigned(L, idx)); }
     static int addTimer(lua_State* L, bool repeat);
@@ -250,6 +256,7 @@ void ScriptSystem::attachAudio(audio::AudioSystem* a) {
     m_audio = a;
 }
 
+void ScriptSystem::attachVfx(vfx::VfxSystem* v) { m_vfx = v; }
 void ScriptSystem::attachUi(ui::UiSystem* u) {
     m_ui = u;
 }
@@ -949,6 +956,49 @@ int ScriptSystem::Impl::l_uiScroll(lua_State* L) {
     return 1;
 }
 
+// te.vfx.spawn(name, pos, [yawRad], [scale]) -> id | nil ; te.vfx.stop(id, [immediate]) ; te.vfx.move(id, pos, [yawRad])
+// te.vfx.alive(id) ; te.vfx.count() = so instance song
+int ScriptSystem::Impl::l_vfxSpawn(lua_State* L) {
+    Impl::EngineScope scope(self(L)->m_impl); // lan dau: nap asset hieu ung + texture/mesh len GPU = thoi gian cua engine
+    vfx::VfxSystem* v = self(L)->m_vfx;
+    const char* name = luaL_checkstring(L, 1);
+    const float* p = luaL_checkvector(L, 2);
+    const f32 yaw = static_cast<f32>(luaL_optnumber(L, 3, 0.0));
+    const f32 scale = static_cast<f32>(luaL_optnumber(L, 4, 1.0));
+    const vfx::VfxInstance h = v ? v->spawnAsset(name, float3(p[0], p[1], p[2]), yaw, scale) : vfx::VfxInstance{};
+    if (!h.isValid()) lua_pushnil(L);
+    else lua_pushunsigned(L, h.value);
+    return 1;
+}
+int ScriptSystem::Impl::l_vfxStop(lua_State* L) {
+    vfx::VfxSystem* v = self(L)->m_vfx;
+    const bool ok = v && v->stop(vfx::VfxInstance{luaL_checkunsigned(L, 1)}, lua_toboolean(L, 2) != 0);
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+int ScriptSystem::Impl::l_vfxMove(lua_State* L) {
+    vfx::VfxSystem* v = self(L)->m_vfx;
+    const vfx::VfxInstance h{luaL_checkunsigned(L, 1)};
+    const float* p = luaL_checkvector(L, 2);
+    bool ok = false;
+    if (v) {
+        const f32 yaw = lua_isnumber(L, 3) ? static_cast<f32>(lua_tonumber(L, 3)) : 0.0f;
+        ok = v->setTransform(h, float3(p[0], p[1], p[2]), yaw);
+    }
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+int ScriptSystem::Impl::l_vfxAlive(lua_State* L) {
+    vfx::VfxSystem* v = self(L)->m_vfx;
+    lua_pushboolean(L, v && v->alive(vfx::VfxInstance{luaL_checkunsigned(L, 1)}) ? 1 : 0);
+    return 1;
+}
+int ScriptSystem::Impl::l_vfxCount(lua_State* L) {
+    vfx::VfxSystem* v = self(L)->m_vfx;
+    lua_pushunsigned(L, v ? v->stats().instances : 0u);
+    return 1;
+}
+
 void ScriptSystem::registerBindings(lua_State* L) {
     static const luaL_Reg teLib[] = {{"log", &Impl::l_log},           {"warn", &Impl::l_warn},     {"time", &Impl::l_time},
                                      {"dt", &Impl::l_dt},             {"on", &Impl::l_on},         {"schedule", &Impl::l_schedule},
@@ -963,6 +1013,8 @@ void ScriptSystem::registerBindings(lua_State* L) {
                                      {"setItems", &Impl::l_uiSetItems}, {"find", &Impl::l_uiFind}, {"text", &Impl::l_uiText},
                                      {"visible", &Impl::l_uiVisible}, {"scroll", &Impl::l_uiScroll}, {nullptr, nullptr}};
     static const luaL_Reg audioLib[] = {{"setBus", &Impl::l_audioSetBus}, {"bus", &Impl::l_audioBus}, {nullptr, nullptr}};
+    static const luaL_Reg vfxLib[] = {{"spawn", &Impl::l_vfxSpawn}, {"stop", &Impl::l_vfxStop},   {"move", &Impl::l_vfxMove},
+                                      {"alive", &Impl::l_vfxAlive}, {"count", &Impl::l_vfxCount}, {nullptr, nullptr}};
     luaL_register(L, "te", teLib); // global te
     luaL_register(L, "te.cvar", cvarLib);
     lua_pop(L, 1);
@@ -971,6 +1023,8 @@ void ScriptSystem::registerBindings(lua_State* L) {
     luaL_register(L, "te.audio", audioLib);
     lua_pop(L, 1);
     luaL_register(L, "te.ui", uiLib);
+    lua_pop(L, 1);
+    luaL_register(L, "te.vfx", vfxLib);
     lua_pop(L, 1);
     lua_pop(L, 1);
 }

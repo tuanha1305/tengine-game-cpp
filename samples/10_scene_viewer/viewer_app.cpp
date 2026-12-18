@@ -122,6 +122,15 @@ bool ViewerApp::initScene(const char* sceneName) {
             TE_LOG_WARN("sample", "ui: khong khoi tao duoc -> tat UI");
         }
     }
+    if (m_vfxOn) {
+        vfx::VfxConfig vc;
+        vc.framesInFlight = cfg.framesInFlight;
+        vc.halfRes = m_vfxHalf;
+        vc.fillBudgetScreens = m_vfxBudget;
+        if (!m_vfx.init(dev, &m_res, vc)) {
+            TE_LOG_WARN("sample", "vfx: khong khoi tao duoc -> tat VFX");
+        }
+    }
     if (!m_world.init(world::WorldConfig{})) {
         return false;
     }
@@ -140,6 +149,7 @@ bool ViewerApp::initScene(const char* sceneName) {
         m_script.attachWorld(&m_world);
         if (m_audio.isInitialized()) m_script.attachAudio(&m_audio);
         if (m_ui.isInitialized()) m_script.attachUi(&m_ui);
+        if (m_vfx.isInitialized()) m_script.attachVfx(&m_vfx);
     }
     bindInput();
     char path[256];
@@ -339,6 +349,7 @@ void ViewerApp::shutdown() {
     }
     m_dev->waitIdle();
     m_script.shutdown(); // truoc world/audio/ui: script dang giu con tro
+    m_vfx.shutdown();
     m_ui.shutdown();
     m_world.shutdown(); // go NPC + scene entity khoi renderer (+ dung am thanh zone)
     m_audio.shutdown();
@@ -353,17 +364,20 @@ void ViewerApp::shutdown() {
 }
 
 void ViewerApp::ensureDepth(u32 w, u32 h) {
-    if (m_depth.isValid() && m_depthW == w && m_depthH == h) {
+    const bool sampled = m_vfx.isInitialized() && m_vfx.wantsSampledDepth(); // vfx half-res doc depth sau pass
+    if (m_depth.isValid() && m_depthW == w && m_depthH == h && m_depthSampled == sampled) {
         return;
     }
     if (m_depth.isValid()) {
+        m_dev->waitIdle();
         m_dev->destroyTexture(m_depth);
     }
+    m_depthSampled = sampled;
     TextureDesc dd;
     dd.format = Format::D32_FLOAT;
     dd.width = w;
     dd.height = h;
-    dd.usage = TextureUsage::DepthStencil | TextureUsage::Transient;
+    dd.usage = sampled ? (TextureUsage::DepthStencil | TextureUsage::Sampled) : (TextureUsage::DepthStencil | TextureUsage::Transient);
     dd.debugName = "depth";
     m_depth = m_dev->createTexture(dd);
     m_depthW = w;
@@ -463,6 +477,7 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     renderer::SceneCamera cam;
     const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height ? height : 1u);
     m_world.buildSceneCamera(m_camera, aspect, cam);
+    if (m_vfx.isInitialized()) m_vfx.update(dt, cam, width, height); // sim + cull + fill (sau world: vi tri moi)
 
     renderer::SceneRenderTarget rt;
     rt.color = m_dev->swapchainTexture();
@@ -470,7 +485,9 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     rt.width = width;
     rt.height = height;
     rt.preRotation = surfaceRotationMatrix(m_dev->surfaceTransform());
+    if (m_vfx.isInitialized()) m_vfx.prepare(rt); // full-res: overlay trong pass chinh; half-res: giu depth
     m_renderer.render(rt, cam, m_renderer.defaultLighting(), timeSec);
+    if (m_vfx.isInitialized()) m_vfx.render(rt); // half-res: pass hat 1/2 + ghep (full-res: khong lam gi)
     if (m_debug.isInitialized() && (m_hud || m_debugShapes)) {
         drawHud(width, height, dt);
         m_debug.render(rt, cam);
@@ -559,7 +576,7 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
     f32 y = 8.0f * scale;
     const u32 white = DebugDraw::rgba(255, 255, 255), yellow = DebugDraw::rgba(255, 230, 120),
               grey = DebugDraw::rgba(200, 200, 200);
-    char lines[7][192];
+    char lines[10][256];
     u32 n = 0;
     const CVar* dv = CVarRegistry::find("r.debugView");
     std::snprintf(lines[n++], sizeof(lines[0]), "TEngine | %s %s | %.1f ms (%.0f fps) | %ux%u", rhi::backendName(m_dev->caps().backend),
@@ -589,6 +606,14 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
         std::snprintf(lines[n++], sizeof(lines[0]), "ui %u man hinh, %u/%u widget ve, %u hang list, %u draw, %u dinh, %u glyph (atlas %u%%), layout %.2f + ve %.2f ms, dp %.2f",
                       us.screens, us.widgetsDrawn, us.widgets, us.listRows, us.draws, us.vertices, us.glyphs, us.atlasUsedPct,
                       static_cast<f64>(us.layoutMs), static_cast<f64>(us.buildMs), static_cast<f64>(m_ui.dpScale()));
+    }
+    if (m_vfx.isInitialized()) {
+        const vfx::VfxStats& vs = m_vfx.stats();
+        std::snprintf(lines[n++], sizeof(lines[0]),
+                      "vfx %u instance (%u cull), %u emitter, %u/%u hat ve, %u quad, %u mesh, %u draw, fill %.2fx man (throttle %.2f, %u emitter tat), sim %.2f + dung %.2f ms%s",
+                      vs.instances, vs.culled, vs.emitters, vs.particlesDrawn, vs.particles, vs.quads, vs.meshInstances, vs.draws,
+                      static_cast<f64>(vs.fillScreens), static_cast<f64>(vs.throttle), vs.throttledEmitters, static_cast<f64>(vs.simMs),
+                      static_cast<f64>(vs.buildMs), vs.halfResActive ? " | half-res" : "");
     }
     if (hasPlayer) {
         const float3 p = m_world.registry().get<world::LocalTransform>(m_player).position;
@@ -633,7 +658,7 @@ void ViewerApp::logStats() const {
                 "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u, %u o nhom, %u bi che, PVS loai %u | "
                 "skin %u (%u anim, %u lod, %u dung, %.2f ms) draw skin %u | npc %u/%u (an %u) | world %u entity, %u transform, "
                 "%u root dong bo, %.2f ms%s | audio %s %u voice (%u phat, %u lay cho) %u nguon | script %u module %u hook "
-                "%u timer %.2f ms %u KB %u loi %u reload | ui %u man hinh %u/%u widget %u hang %u draw %u glyph %.2f ms | RSS %.0f MB",
+                "%u timer %.2f ms %u KB %u loi %u reload | ui %u man hinh %u/%u widget %u hang %u draw %u glyph %.2f ms | vfx %u inst %u hat %u draw fill %.2fx%s | RSS %.0f MB",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
@@ -650,7 +675,8 @@ void ViewerApp::logStats() const {
                 static_cast<double>(m_script.stats().updateMs), m_script.stats().memoryKb, m_script.stats().errors,
                 m_script.stats().reloads, m_ui.stats().screens, m_ui.stats().widgetsDrawn, m_ui.stats().widgets, m_ui.stats().listRows,
                 m_ui.stats().draws, m_ui.stats().glyphs, static_cast<double>(m_ui.stats().layoutMs + m_ui.stats().buildMs),
-                static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
+                m_vfx.stats().instances, m_vfx.stats().particles, m_vfx.stats().draws, static_cast<double>(m_vfx.stats().fillScreens),
+                m_vfx.stats().halfResActive ? " half" : "", static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
 }
 
 void ViewerApp::setQuests(const char* spec) {
