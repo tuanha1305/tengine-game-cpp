@@ -522,6 +522,6 @@ TEST_CASE("net: NetSystem thread + ket noi that bai (khong server)") {
         platform::sleepMs(10);
     }
     CHECK(client.state() == NetState::Failed);
-    CHECK(client.stats().updates > 10);
+    CHECK(client.stats().updates > 0); // thread net co chay; so vong phu thuoc may (runner macOS CI tung chi 9 vong truoc khi TCP bi tu choi ngay)
     client.shutdown();
 }
