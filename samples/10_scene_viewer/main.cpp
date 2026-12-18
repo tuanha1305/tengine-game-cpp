@@ -17,6 +17,7 @@
 //      [--no-static-shadow] (bo ban do bong tinh bake) [--no-probes] (bo probe SH bake)
 //      [--msaa 1|2|4|8] (MSAA pass chinh, mac dinh 4; CVar r.msaa) [--anisotropy N] (loc di huong, mac dinh 8; CVar r.anisotropy)
 //      [--no-fog] [--no-tonemap] [--terrain-detail 0|1] (CVar r.fog, r.tonemap, r.terrainDetail)
+//      [--crash-test] (frame 30 crash co y -> te_crash.txt; lan chay sau log + analytics crash_report)
 //      [--no-governor] (tat do phan giai dong r.dynamicScale; --cvar r.governorTargetMs=20 de ep ha)
 //      [--tier low|mid|high] (preset CVar tier: bong, MSAA, anisotropy, terrain, r.cellBudget, r.renderScale, r.viewDistance,
 //       r.hlodScale; ap truoc cac co le) [--cell-budget N] [--render-scale 0.5..1] [--view-distance m] [--cvar ten=gia_tri]
@@ -30,6 +31,8 @@
 #include "sample_util.h"
 #include "viewer_app.h"
 
+#include <te/core/analytics.h>
+#include <te/core/crash.h>
 #include <te/core/cvar.h>
 #include <te/renderer/quality.h>
 #include <te/platform/platform.h>
@@ -38,12 +41,40 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 using namespace te;
 using namespace te::rhi;
 
 int main(int argc, char** argv) {
     setLogLevel(LogLevel::Info);
+    // Crash report: te_crash.txt trong thu muc chay; report lan truoc -> log + analytics (file te_analytics.jsonl)
+    {
+        crash::CrashConfig cc;
+        cc.reportPath = "te_crash.txt";
+        cc.appVersion = "0.1.0";
+        crash::install(cc);
+        analytics::setSessionId(static_cast<u64>(std::time(nullptr)));
+        analytics::setFileSink("te_analytics.jsonl");
+        Vector<u8> rep;
+        if (crash::takePendingReport(nullptr, rep)) {
+            rep.pushBack(0);
+            const char* txt = reinterpret_cast<const char*>(rep.data());
+            const char* reason = std::strstr(txt, "reason: ");
+            char line[128] = "?";
+            if (reason) {
+                std::snprintf(line, sizeof(line), "%s", reason + 8);
+                if (char* nl = std::strchr(line, '\n')) *nl = '\0';
+            }
+            TE_LOG_WARN("sample", "crash report lan truoc (%u byte): %s", static_cast<u32>(rep.size() - 1), line);
+            const analytics::Field f[] = {analytics::fieldStr("reason", line), analytics::fieldInt("bytes", static_cast<i64>(rep.size() - 1))};
+            analytics::emit("crash_report", Span<const analytics::Field>(f, 2));
+        }
+        const platform::DeviceInfo di = platform::queryDeviceInfo();
+        const analytics::Field f[] = {analytics::fieldStr("platform", di.platformName), analytics::fieldInt("cores", di.logicalCores),
+                                      analytics::fieldInt("ram_mb", static_cast<i64>(di.totalRamBytes >> 20)), analytics::fieldStr("version", "0.1.0")};
+        analytics::emit("session_start", Span<const analytics::Field>(f, 4));
+    }
     u64 maxFrames = 0;
     const char* screenshotPath = nullptr;
     const char* pakPaths[8] = {"cooked/008_SZ.pak"};
@@ -60,6 +91,7 @@ int main(int argc, char** argv) {
     bool hasTarget = false;
     float3 gotoP;
     bool hud = true, shapes = true, audioOn = true;
+    bool crashTest = false;
     const char* scriptPath = nullptr;
     bool uiOn = true;
     bool vfxOn = true;
@@ -122,6 +154,8 @@ int main(int argc, char** argv) {
             if (CVar* cv = CVarRegistry::find("r.msaa")) cv->setInt(std::atoi(argv[++i]));
         } else if (std::strcmp(argv[i], "--anisotropy") == 0 && i + 1 < argc) {
             if (CVar* cv = CVarRegistry::find("r.anisotropy")) cv->setInt(std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--crash-test") == 0) {
+            crashTest = true; // frame 30 ghi null -> te_crash.txt; chay lai se log "crash report lan truoc"
         } else if (std::strcmp(argv[i], "--no-governor") == 0) {
             CVarRegistry::set("r.governor", "0"); // tat do phan giai dong (do dac co dinh)
         } else if (std::strcmp(argv[i], "--tier") == 0 && i + 1 < argc) {
@@ -220,6 +254,7 @@ int main(int argc, char** argv) {
     app.setGpuBudgetMb(budgetMb);
     app.setStreamScene(scene2);
     app.setSoak(soak);
+    app.setCrashTest(crashTest);
     app.setHlodScale(hlodScale);
     app.setPakMode(pakMode);
     app.setLoadPriority(loadPriority, nearDist);

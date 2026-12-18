@@ -70,3 +70,5 @@ cache/cooker/
 
 # Vulkan pipeline cache sample ghi canh file chay
 te_pipeline_cache.bin
+te_crash.txt
+te_analytics.jsonl

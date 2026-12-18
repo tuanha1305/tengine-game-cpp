@@ -32,6 +32,8 @@ public:
     // Ngan sach cache GPU (MB, 0 = khong gioi han) va zone streaming: frame 60 them scene2, frame 120 go scene dau.
     void setGpuBudgetMb(te::u32 mb) { m_budgetMb = mb; }
     void setStreamScene(const char* scene2) { m_scene2 = scene2; }
+    void setCrashTest(bool on) { m_crashTest = on; } // frame 30: ghi vao null -> thu crash report
+
     // Soak test: camera tu di vong tron quanh tam zone (ban kinh 0.3 x canh zone, ~6 m/s) de cell nap/tha lien tuc;
     // co --scene2 thi them/go zone 2 moi 600 frame; log RSS/GPU/bo nho moi 600 frame (xem soakReport()).
     void setSoak(bool on) { m_soak = on; }
@@ -182,6 +184,7 @@ private:
     te::world::OrbitRig m_rig;
     te::world::ZoneHandle m_zone1, m_zone2; // zone chinh / zone phu (soak) hoac zone moi (chuyen canh --scene2)
     bool m_switchLogged = false;
+    bool m_crashTest = false;
     te::world::Entity m_camera = te::world::kNullEntity;
     te::world::Entity m_player = te::world::kNullEntity;
     const char* m_playerPrefab = "npc_duanyu1year";

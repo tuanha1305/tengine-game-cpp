@@ -1,5 +1,7 @@
 #include "viewer_app.h"
 
+#include <te/core/analytics.h>
+#include <te/core/crash.h>
 #include <te/core/cvar.h>
 #include <te/core/memory/allocator.h>
 #include <te/platform/platform.h>
@@ -179,6 +181,14 @@ bool ViewerApp::initScene(const char* sceneName) {
         return false;
     }
     m_scene1 = zi->scene;
+    crash::breadcrumb("zone %s", sceneName);
+    {
+        const analytics::Field f[] = {analytics::fieldStr("zone", sceneName), analytics::fieldInt("npcs", zi->npcs),
+                                      analytics::fieldFloat("load_ms", zi->loadMs),
+                                      analytics::fieldStr("backend", rhi::backendName(m_dev->caps().backend)),
+                                      analytics::fieldStr("gpu", m_dev->caps().gpuName)};
+        analytics::emit("zone_load", Span<const analytics::Field>(f, 5));
+    }
     if (m_useManifest) {
         TE_LOG_INFO("sample", "manifest: %u pak mount cho zone '%s' (%u asset)", m_res.paksMounted(), sceneName,
                     m_res.stats().assetsRegistered);
@@ -657,6 +667,23 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
         }
     }
     ++m_framesSinceRequest;
+    if (m_frame % 600 == 0) {
+        crash::breadcrumb("frame %llu scale %.2f", static_cast<unsigned long long>(m_frame), static_cast<f64>(m_scale));
+        const analytics::Field f[] = {analytics::fieldInt("frame", static_cast<i64>(m_frame)),
+                                      analytics::fieldFloat("ms", static_cast<f64>(m_frameMsSmooth)),
+                                      analytics::fieldFloat("gpu_ms", static_cast<f64>(m_gpuTotalMs)),
+                                      analytics::fieldFloat("scale", static_cast<f64>(m_scale)),
+                                      analytics::fieldFloat("dyn_scale", static_cast<f64>(m_governor.stats().scale)),
+                                      analytics::fieldInt("rss_mb", static_cast<i64>(m_rssNow >> 20)),
+                                      analytics::fieldInt("draws", m_renderer.stats().drawCalls)};
+        analytics::emit("frame_stats", Span<const analytics::Field>(f, 7));
+    }
+    if (m_crashTest && m_frame == 30) {
+        TE_LOG_WARN("sample", "--crash-test: ghi vao dia chi null de thu crash report");
+        crash::breadcrumb("crash-test");
+        volatile int* p = nullptr;
+        *p = 1; // SIGSEGV / ACCESS_VIOLATION
+    }
     if (m_soak && m_frame % 600 == 0) {
         soakSample();
     }

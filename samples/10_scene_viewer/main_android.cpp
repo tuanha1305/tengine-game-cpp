@@ -7,9 +7,12 @@
 #include <te/platform/android_host.h>
 
 #include "sample_android.h"
+#include <te/core/analytics.h>
+#include <te/core/crash.h>
 #include <te/core/cvar.h>
 #include <te/renderer/quality.h>
 #include <cstring>
+#include <ctime>
 #include <sys/sysinfo.h>
 #include <sys/system_properties.h>
 #include <te/platform/platform.h>
@@ -139,6 +142,10 @@ struct State {
             if (__system_property_get("debug.tengine.ui", uiProp) > 0 && uiProp[0] == '0') {
                 app.setUi(false);
             }
+            char crashProp[PROP_VALUE_MAX] = {};
+            if (__system_property_get("debug.tengine.crashtest", crashProp) > 0 && crashProp[0] == '1') {
+                app.setCrashTest(true); // frame 30 crash co y -> te_crash.txt; lan sau log "crash report lan truoc"
+            }
             char soakProp[PROP_VALUE_MAX] = {};
             if (__system_property_get("debug.tengine.soak", soakProp) > 0 && soakProp[0] == '1') {
                 app.setSoak(true); // setprop debug.tengine.soak 1: camera di vong quanh zone + log soak moi 600 frame
@@ -215,6 +222,51 @@ struct State {
 extern "C" void android_main(android_app* androidApp) {
     setLogLevel(LogLevel::Info);
     platform::AndroidHost host(androidApp);
+    {
+        // Crash report: <internalDataPath>/te_crash.txt (SIGSEGV... -> backtrace + log gan nhat, roi tombstone nhu thuong);
+        // lan chay sau doc + log + analytics (te_analytics.jsonl cung thu muc). setprop debug.tengine.crashtest 1 de thu.
+        static char crashPath[512], analyticsPath[512];
+        std::snprintf(crashPath, sizeof(crashPath), "%s/te_crash.txt", host.internalDataPath());
+        std::snprintf(analyticsPath, sizeof(analyticsPath), "%s/te_analytics.jsonl", host.internalDataPath());
+        crash::CrashConfig cc;
+        cc.reportPath = crashPath;
+        cc.appVersion = "0.1.0";
+        crash::install(cc);
+        analytics::setSessionId(static_cast<u64>(time(nullptr)));
+        analytics::setFileSink(analyticsPath);
+        Vector<u8> rep;
+        if (crash::takePendingReport(nullptr, rep)) {
+            rep.pushBack(0);
+            const char* txt = reinterpret_cast<const char*>(rep.data());
+            const char* reason = std::strstr(txt, "reason: ");
+            char line[128] = "?";
+            if (reason) {
+                std::snprintf(line, sizeof(line), "%s", reason + 8);
+                if (char* nl = std::strchr(line, '\n')) *nl = '\0';
+            }
+            TE_LOG_WARN("sample", "crash report lan truoc (%u byte): %s", static_cast<u32>(rep.size() - 1), line);
+            const char* bt = std::strstr(txt, "backtrace (");
+            if (bt) {
+                // 6 khung dau ra logcat (symbolize: ndk-stack / addr2line voi .so co symbol)
+                char head[1024];
+                std::snprintf(head, sizeof(head), "%s", bt);
+                u32 n = 0;
+                for (char* p = head; *p; ++p) {
+                    if (*p == '\n' && ++n >= 7) {
+                        *p = '\0';
+                        break;
+                    }
+                }
+                TE_LOG_WARN("sample", "%s", head);
+            }
+            const analytics::Field cf[] = {analytics::fieldStr("reason", line), analytics::fieldInt("bytes", static_cast<i64>(rep.size() - 1))};
+            analytics::emit("crash_report", Span<const analytics::Field>(cf, 2));
+        }
+        const platform::DeviceInfo di = platform::queryDeviceInfo();
+        const analytics::Field f[] = {analytics::fieldStr("platform", di.platformName), analytics::fieldInt("cores", di.logicalCores),
+                                      analytics::fieldInt("ram_mb", static_cast<i64>(di.totalRamBytes >> 20)), analytics::fieldStr("version", "0.1.0")};
+        analytics::emit("session_start", Span<const analytics::Field>(f, 4));
+    }
     State st;
     st.host = &host;
     host.setEventHandler(&State::onEvent, &st);

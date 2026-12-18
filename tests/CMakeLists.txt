@@ -13,6 +13,7 @@ add_executable(te_tests
   test_renderer_scene.cpp
   test_upscale.cpp
   test_quality_governor.cpp
+  test_crash_analytics.cpp
   test_debug_draw.cpp
   test_animation.cpp
   test_physics.cpp
