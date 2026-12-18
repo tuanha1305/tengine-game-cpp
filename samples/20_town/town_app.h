@@ -9,9 +9,11 @@
 #include <te/world/crowd.h>
 
 struct TownConfig {
-    te::u32 crowd = 60;          // so nhan vat dam dong (0 = tat)
+    te::u32 crowd = 60;          // so nhan vat dam dong (0 = tat); co --server ma khong dat --crowd -> 0 (bot server thay)
+    bool crowdExplicit = false;  // --crowd / debug.tengine.crowd da dat
     te::f32 crowdRadius = 35.0f; // ban kinh quanh nguoi choi (m)
     te::u32 seed = 1;
+    bool autoplay = false;       // vertical slice soak (roadmap 74): script tu di lai, vao/ra pho ban, danh boss (town:autoplay)
 };
 
 class TownApp {
@@ -32,6 +34,9 @@ private:
     TownConfig m_cfg;
     te::world::Crowd m_crowd;
     bool m_spawned = false;
+    bool m_autoplaySent = false;
+    char m_townZone[64] = {};   // zone dau (thanh): dam dong chi o day
+    char m_lastZone[64] = {};
     te::f32 m_statAccum = 0.0f;
     te::u32 m_frames = 0;
     te::f32 m_frameAccum = 0.0f;

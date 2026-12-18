@@ -34,6 +34,7 @@ constexpr TierValue kTable[] = {
     {"r.trilinear", {"0", "1", "1"}},         // Low: bilinear
     {"r.terrainFarDist", {"60", "120", "0"}}, // terrain xa chi lop troi (1 tap)
     {"r.lodBias", {"2", "1.3", "1"}},         // Low: LOD mesh xa som gap doi
+    {"r.maxSkins", {"48", "96", "0"}},        // nhan vat skin gan camera nhat duoc ve (dam dong / 100 bot AOI, roadmap 74)
     {"r.renderMaxPixels", {"640000", "1600000", "0"}}, // Low <= 0.64 Mpix (2400x1080 -> 1200x540; Adreno 610 ~30 fps), Mid <= ~1.6 Mpix
 };
 } // namespace

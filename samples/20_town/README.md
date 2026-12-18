@@ -28,6 +28,25 @@ cd platforms/android && ./gradlew :app:installTownDebug   # hoặc installTownRe
 | Script | `scripts/town.luau` | Túi đồ data (Linh Thạch, Hồi Huyết Đan, ...), chat (`te.ui.value` đọc/xoá ô nhập, `te.net.chat` khi `InZone`, nhận `net:chat`), NPC gần (`te.world.npcs`) → `te.world.moveTo`, tới < 3 m mở hộp thoại; bảng thoại theo tên NPC (khớp chuỗi con, mặc định), lựa chọn `reply`/`buy` (trừ Linh Thạch, cộng vật phẩm)/`close`. |
 | Ô nhập (engine) | `te/ui/ui.h` `UiNodeType::Input`, `textInput/key/focus/blur/setFocusedText`; `Window::setTextInput` (SDL3 `SDL_StartTextInput`); `AndroidHost::setSoftKeyboard/setImeText/takeImeTextChanged/takeImeEnter` (GameTextInput) | Chạm/click vào ô → focus (con trỏ nhấp nháy, placeholder mờ, `*` khi `password`); phím thường → `textInput`, Backspace xoá 1 codepoint, Enter → sự kiện `Submit` (`ui:<onSubmit>(screen, text)`), Esc/chạm ngoài → bỏ focus; khi UI đang nhập, phím của scene bị chặn. Luau: `te.ui.value(s, w [, text])`, `te.ui.focus(s, w)`, `te.ui.blur()`, `te.ui.focused()`. |
 
+## Vertical slice (roadmap 74)
+
+Cùng binary, thêm `--server host:port` (Android: `setprop debug.tengine.server ...`) để chạy online với `te_devserver`: 100 bot trong AOI, 2 zone
+(`008_SZ` thành + `018_JY` phó bản instance riêng từng người chơi, boss "Động Quật Long"), đổi zone và đánh boss từ UI hoặc tự động.
+
+```
+te_devserver --port 7788 --bots 100 --aoi 100 --bot-radius 30 --spawn -143,50,133 --manifest cooked/zones.manifest --zone 008_SZ --dungeon-zone 018_JY [--seconds 7200]
+sample_20_town --manifest cooked/zones.manifest --scene 008_SZ --server 127.0.0.1:7788 [--autoplay] [--script my.luau]
+# Android: adb reverse tcp:7788 tcp:7788; setprop debug.tengine.server 127.0.0.1:7788; setprop debug.tengine.tcp 1; setprop debug.tengine.autoplay 1
+```
+
+| Phần | Ghi chú |
+|---|---|
+| Đổi zone | Nút bên phải (`hud.zoneBtn`: "Vào phó bản" / "Về thành") hoặc lựa chọn NPC "Vào phó bản Động Quật Long" → Luau `te.zone.switch(tên, netZoneId, x, y, z)`: `ViewerApp::requestZone` đổi map cục bộ (`WorldSystem::switchZone`, pak zone mount theo manifest), đặt người chơi ở spawn (`pickGround`), rồi `MmoClient::enterZone(id)`; xong phát `zone:changed(tên)`. Bảng `zones` trong `town.luau` (town id 1 spawn (-143, 50, 133); dungeon id 2 spawn (-31.7, 50.5, 34.1)). |
+| Combat | Khung góc dưới phải (`combat.visible` khi online): HP mình, mục tiêu + HP, nút Mục tiêu (`te.combat.cycleTarget(30)`) và 3 kỹ năng (`te.combat.cast`); `combat:hit` → dòng chat, `combat:reject` → lý do. Boss (`EntityKind::Boss`) vẽ bằng prefab `boss_dongkulong`; server báo "Phó bản hoàn thành" qua chat hệ thống. |
+| Autoplay | `--autoplay` / `debug.tengine.autoplay 1` → `town:autoplay(true)`: mỗi 10 s đi ngẫu nhiên (30 % kèm chat), mỗi 150 s đổi thành↔phó bản, trong phó bản mỗi 2 s khoá mục tiêu (`cycleTarget(40)`), > 12 m thì đi tới, không thì đánh xoay vòng 3 kỹ năng. Dùng cho soak 2 giờ. |
+| Đám đông khi online | `TownApp` đặt crowd = 0 khi có `--server` (bot server thay dân), trừ khi `--crowd N` tường minh; despawn khi rời thành, spawn lại khi về. |
+| Ngân sách skin | CVar `r.maxSkins` (Low 48, Mid 96, High 0): chỉ skin gần camera nhất được cập nhật/vẽ, HUD `skin N (... M an)`. |
+
 ## Đo
 
-Xem `docs/05-roadmap.md` mục 65 (desktop RTX và Redmi Note 11 tier Low, bản Release).
+Xem `docs/05-roadmap.md` mục 65 (đám đông offline) và mục 74 (vertical slice online, soak 2 giờ) — desktop RTX và Redmi Note 11 tier Low, bản Release.

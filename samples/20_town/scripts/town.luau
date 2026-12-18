@@ -11,6 +11,15 @@ local talkTarget = nil     -- entity NPC dang di toi de noi chuyen
 local talkNpc = nil        -- NPC dang noi chuyen
 local stats = { members = 0, moving = 0, fps = 0, ms = 0 }
 
+-- Zone (vertical slice, roadmap 74): thanh 008_SZ (net zone 1) <-> pho ban 018_JY (net zone 2, instance rieng + boss)
+local zones = {
+    town = { name = "008_SZ", id = 1, spawn = vector.create(-143, 50, 133), label = "Tô Châu Thành" },
+    dungeon = { name = "018_JY", id = 2, spawn = vector.create(-31.7, 50.5, 34.1), label = "Phó bản Động Quật Long" },
+}
+local inDungeon = false
+local autoplay = false     -- town:autoplay(true) tu C++ (--autoplay / debug.tengine.autoplay): soak tu choi
+local autoSkill = 0
+
 -- Tui do: data (20 o)
 local inv = {
     { name = "Linh Thạch", count = 12, use = "tiền" },
@@ -32,7 +41,7 @@ local dialogues = {
                   { text = "Tạm biệt", close = true } } },
     { match = "", text = "Chào tiên sinh. Ta bận lắm, có chuyện gì không?",
       options = { { text = "Hỏi thăm", reply = "Mùa này hoa đào Tô Châu đẹp lắm, nên dạo một vòng." },
-                  { text = "Mua Hồi Huyết Đan (5 Linh Thạch)", buy = { name = "Hồi Huyết Đan", cost = 5, use = "hồi 50 máu" } },
+                  { text = "Vào phó bản Động Quật Long", zone = "dungeon" },
                   { text = "Tạm biệt", close = true } } },
 }
 
@@ -141,6 +150,11 @@ local function pickOption(i)
     local o = talkNpc.data.options[i]
     if not o then return end
     if o.close then closeDialogue(); return end
+    if o.zone then
+        closeDialogue()
+        goZone(zones[o.zone])
+        return
+    end
     if o.reply then
         set("dlg.text", o.reply)
         pushChat(te.world.name(talkNpc.entity) or "NPC", o.reply)
@@ -153,6 +167,46 @@ local function pickOption(i)
             set("dlg.text", "Ngươi không đủ Linh Thạch hoặc túi đã đầy!")
         end
     end
+end
+
+local function online()
+    return te.net ~= nil and te.net.state() == "InZone"
+end
+
+local function goZone(z)
+    if te.zone.switching() then return false end
+    local ok = te.zone.switch(z.name, z.id, z.spawn.x, z.spawn.y, z.spawn.z)
+    if ok then pushChat("Hệ thống", "Đang chuyển tới " .. z.label .. "...") end
+    return ok
+end
+
+local function refreshZoneUi()
+    inDungeon = te.zone.name() == zones.dungeon.name
+    set("hud.zoneBtn", inDungeon and "Về thành" or "Phó bản")
+    set("hud.zone", inDungeon and "018_JY (phó bản)" or te.zone.name())
+    set("combat.visible", online())
+    if online() and te.combat then
+        local list = te.combat.skills() or {}
+        for i = 1, 3 do
+            local sk = list[i]
+            set("combat.s" .. i, sk and sk.name or ("Kỹ năng " .. i))
+        end
+    end
+end
+
+local function refreshCombat()
+    if not online() or not te.combat then return end
+    local own = te.net.ownId()
+    local hp = own and te.net.hp(own) or nil
+    local t = te.combat.target()
+    local line = string.format("Bạn HP %s", hp and tostring(hp) or "?")
+    if t and t ~= 0 then
+        local e = te.net.entity(t)
+        if e then line = line .. string.format(" | Mục tiêu %s HP %d/%d", e.name or ("#" .. t), e.hp, e.hpMax) end
+    else
+        line = line .. " | Chưa có mục tiêu (chạm Mục tiêu)"
+    end
+    set("combat.target", line)
 end
 
 local function sendChat(text)
@@ -172,6 +226,7 @@ te.on("zone", function(uiScreen)
     refreshInv()
     refreshNpcs()
     refreshHud()
+    refreshZoneUi()
     pushChat("Hệ thống", "Chào mừng tới Tô Châu Thành! Chạm NPC trong danh sách để nói chuyện.")
     if te.audio then te.audio.setBus("bgm", 0.35) end
 end)
@@ -224,9 +279,78 @@ te.on("ui:OnDlg1", function() pickOption(1) end)
 te.on("ui:OnDlg2", function() pickOption(2) end)
 te.on("ui:OnDlg3", function() pickOption(3) end)
 
--- chat tu mang (te_devserver / nguoi choi khac)
+-- chat tu mang (te_devserver / nguoi choi khac; kenh 2 = he thong, vd "Pho ban hoan thanh")
 te.on("net:chat", function(from, text, channel)
     pushChat(from, text)
+end)
+te.on("net:stage", function(stage)
+    refreshZoneUi()
+    if stage == "InZone" then pushChat("Hệ thống", "Đã nối server (zone " .. tostring(te.zone.id()) .. ")") end
+end)
+
+-- doi zone: thanh <-> pho ban (te.zone, ViewerApp::requestZone; co server -> MmoClient::enterZone)
+te.on("zone:changed", function(name)
+    talkTarget = nil
+    closeDialogue()
+    refreshZoneUi()
+    refreshNpcs()
+    pushChat("Hệ thống", inDungeon and "Đã vào phó bản. Chạm Mục tiêu rồi dùng kỹ năng để hạ Động Quật Long!" or "Đã về Tô Châu Thành.")
+end)
+te.on("ui:OnZoneBtn", function() goZone(inDungeon and zones.town or zones.dungeon) end)
+
+-- chien dau (te.combat, chi khi noi server)
+te.on("ui:OnTarget", function() if online() then te.combat.cycleTarget(30) end end)
+for i = 1, 3 do
+    te.on("ui:OnSkill" .. i, function()
+        if not online() then return end
+        local ok, why = te.combat.cast(i)
+        if not ok then pushChat("Hệ thống", string.format("Kỹ năng %d: %s", i, tostring(why))) end
+    end)
+end
+te.on("combat:hit", function(caster, target, dmg, skillId)
+    local own = te.net.ownId()
+    if caster == own then
+        pushChat("Chiến", string.format("Bạn gây %d sát thương lên %s", dmg, te.net.name(target) or ("#" .. tostring(target))))
+    elseif target == own then
+        pushChat("Chiến", string.format("%s gây %d sát thương lên bạn", te.net.name(caster) or "Boss", dmg))
+    end
+end)
+te.on("combat:reject", function(skillId, code) te.log(string.format("combat: ky nang %d bi tu choi (%s)", skillId, tostring(code))) end)
+te.every(0.5, refreshCombat)
+
+-- autoplay (soak 2 gio): moi 10 s di toi diem ngau nhien (+ doi khi chat), moi 150 s doi thanh <-> pho ban, trong pho ban
+-- moi 2 s chon muc tieu / di toi / tung ky nang luan phien
+te.on("town:autoplay", function(on)
+    autoplay = on
+    pushChat("Hệ thống", on and "Autoplay bật (soak)" or "Autoplay tắt")
+end)
+te.every(10, function()
+    if not autoplay then return end
+    local p = te.world.player()
+    if not p then return end
+    local pos = te.world.position(p)
+    local a, r = math.random() * 2 * math.pi, 5 + math.random() * 20
+    te.world.moveTo(p, pos + vector.create(math.cos(a) * r, 0, math.sin(a) * r))
+    if math.random() < 0.3 then sendChat(({ "Chào cả nhà!", "Ai đi phó bản không?", "Tô Châu đẹp quá" })[math.random(3)]) end
+end)
+te.every(150, function()
+    if autoplay then goZone(inDungeon and zones.town or zones.dungeon) end
+end)
+te.every(2, function()
+    if not (autoplay and inDungeon and online()) then return end
+    local t = te.combat.target()
+    if not t or t == 0 then te.combat.cycleTarget(40); t = te.combat.target() end
+    if not t or t == 0 then return end
+    local e = te.net.entity(t)
+    local p = te.world.player()
+    if not e or not p then return end
+    local d = vector.magnitude(e.pos - te.world.position(p))
+    if d > 12 then
+        te.world.moveTo(p, e.pos)
+    else
+        autoSkill += 1
+        te.combat.cast((autoSkill % 3) + 1)
+    end
 end)
 
 -- toi gan NPC dang di toi (< 3 m) -> mo hop thoai

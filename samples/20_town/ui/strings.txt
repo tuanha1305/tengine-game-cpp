@@ -8,3 +8,4 @@ quick2=Cứu với!
 bagTitle=Túi đồ
 bagHint=Chạm vật phẩm để dùng
 npcTitle=NPC gần đây (chạm để đi tới và nói chuyện)
+target=Mục tiêu

@@ -12,6 +12,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <lua.h>
+#include <lualib.h>
 
 using namespace te;
 using namespace te::rhi;
@@ -21,7 +23,116 @@ const char* debugViewName(i32 v) {
     static const char* names[] = {"tat", "normal", "albedo", "uv", "anh sang", "LOD", "HLOD", "bong", "probe"};
     return v >= 0 && v < 9 ? names[v] : "?";
 }
+// te.zone.* (Luau): upvalue 1 = ViewerApp*
+ViewerApp* appOf(lua_State* L) { return static_cast<ViewerApp*>(lua_touserdata(L, lua_upvalueindex(1))); }
+int l_zoneSwitch(lua_State* L) {
+    ViewerApp* app = appOf(L);
+    const char* name = luaL_checkstring(L, 1);
+    const u32 zoneId = luaL_optunsigned(L, 2, 0);
+    const bool hasSpawn = lua_gettop(L) >= 5;
+    const float3 spawn(static_cast<f32>(luaL_optnumber(L, 3, 0.0)), static_cast<f32>(luaL_optnumber(L, 4, 0.0)),
+                       static_cast<f32>(luaL_optnumber(L, 5, 0.0)));
+    lua_pushboolean(L, app && app->requestZone(name, zoneId, spawn, hasSpawn) ? 1 : 0);
+    return 1;
+}
+int l_zoneName(lua_State* L) {
+    ViewerApp* app = appOf(L);
+    lua_pushstring(L, app ? app->zoneName() : "");
+    return 1;
+}
+int l_zoneSwitching(lua_State* L) {
+    ViewerApp* app = appOf(L);
+    lua_pushboolean(L, app && app->zoneSwitching() ? 1 : 0);
+    return 1;
+}
+int l_zoneId(lua_State* L) {
+    ViewerApp* app = appOf(L);
+    lua_pushunsigned(L, app ? app->mmo().zoneId() : 0u);
+    return 1;
+}
 } // namespace
+
+void ViewerApp::registerLuauExtra(lua_State* L, void* user) {
+    ViewerApp* app = static_cast<ViewerApp*>(user);
+    framework::registerLuauNetExtra(L, &app->m_luauNet);
+    lua_getglobal(L, "te");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_setglobal(L, "te");
+        lua_getglobal(L, "te");
+    }
+    static const luaL_Reg fns[] = {{"switch", &l_zoneSwitch}, {"name", &l_zoneName}, {"switching", &l_zoneSwitching},
+                                   {"id", &l_zoneId}, {nullptr, nullptr}};
+    lua_createtable(L, 0, 4);
+    for (const luaL_Reg* f = fns; f->name; ++f) {
+        lua_pushlightuserdata(L, app);
+        lua_pushcclosure(L, f->func, f->name, 1);
+        lua_setfield(L, -2, f->name);
+    }
+    lua_setfield(L, -2, "zone");
+    lua_pop(L, 1);
+}
+
+bool ViewerApp::requestZone(const char* scene, u32 netZoneId, float3 spawn, bool hasSpawn) {
+    if (!scene || !scene[0] || zoneSwitching() || m_world.stats().zoneSwitching) return false;
+    std::snprintf(m_pendingZoneName, sizeof(m_pendingZoneName), "%s", scene);
+    m_pendingZoneId = netZoneId;
+    m_pendingZoneSpawn = spawn;
+    m_pendingZoneHasSpawn = hasSpawn;
+    return true;
+}
+
+void ViewerApp::updateZoneSwitch() {
+    if (m_pendingZoneName[0] && !m_world.stats().zoneSwitching) {
+        world::ZoneDesc zd;
+        zd.name = m_pendingZoneName;
+        zd.npcs = m_npc;
+        zd.npcClipSpeed = m_animSpeed;
+        zd.quests = &m_questSrc;
+        zd.audio = m_audio.isInitialized();
+        const Stopwatch sw;
+        const world::ZoneHandle h = m_world.switchZone(zd);
+        if (!h.isValid()) {
+            TE_LOG_ERROR("sample", "doi zone: khong nap duoc zone '%s'", m_pendingZoneName);
+            m_pendingZoneName[0] = '\0';
+            return;
+        }
+        m_zone1 = h;
+        m_zoneSwitchActive = true;
+        std::snprintf(m_zoneName, sizeof(m_zoneName), "%s", m_pendingZoneName);
+        m_pendingZoneName[0] = '\0';
+        // nguoi choi: dat tai spawn (vat ly da doi sang zone moi) - co server thi S2C_ZoneReady dat lai sau
+        if (m_pendingZoneHasSpawn && world::valid(m_player) && m_world.registry().valid(m_player)) {
+            float3 p = m_pendingZoneSpawn, hit;
+            if (m_world.pickGround(p + float3(0.0f, 2.0f, 0.0f), float3(0.0f, -1.0f, 0.0f), 8.0f, hit, p.y) ||
+                m_world.pickGround(p + float3(0.0f, 100.0f, 0.0f), float3(0.0f, -1.0f, 0.0f), 400.0f, hit, p.y)) {
+                p = hit;
+            }
+            world::setLocalPosition(m_world.registry(), m_player, p);
+            m_world.registry().get<world::NavAgent>(m_player).count = 0;
+            m_rig.target = p + float3(0.0f, 1.5f, 0.0f);
+        }
+        const bool online = m_mmo.inZone();
+        if (online && m_pendingZoneId) m_mmo.enterZone(m_pendingZoneId);
+        if (m_ui.isInitialized() && m_uiScreen.isValid()) m_ui.set(m_uiScreen, "hud.zone", m_zoneName);
+        TE_LOG_INFO("sample", "doi zone -> '%s' (net zone %u, %s): switchZone %.1f ms, pak mount %u", m_zoneName, m_pendingZoneId,
+                    online ? "co server" : "offline", sw.elapsedMs(), m_res.paksMounted());
+    }
+    if (m_zoneSwitchActive && !m_world.stats().zoneSwitching) {
+        m_zoneSwitchActive = false;
+        const world::ZoneInfo* zi = m_world.zone(m_zone1);
+        m_scene1 = zi ? zi->scene : renderer::SceneHandle{};
+        const renderer::SceneRenderStats& s = m_renderer.stats();
+        TE_LOG_INFO("sample", "doi zone xong: '%s' san sang, zone cu da go; GPU cache %.1f MB, %u mesh %u tex, pak mount %u, RSS %.0f MB",
+                    m_zoneName, static_cast<double>(s.gpuVertexBytes + s.gpuIndexBytes + s.gpuTextureBytes) / 1e6, s.meshes,
+                    s.textures, m_res.paksMounted(), static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
+        if (m_script.isInitialized()) {
+            const script::ScriptArg args[1] = {script::ScriptArg::string(m_zoneName)};
+            m_script.emitArgs("zone:changed", Span<const script::ScriptArg>(args, 1));
+        }
+    }
+}
 
 
 bool ViewerApp::initResources() {
@@ -161,8 +272,8 @@ bool ViewerApp::initScene(const char* sceneName) {
     script::ScriptConfig scriptCfg; // te.net / te.combat (framework) dang ky truoc sandbox; chi hoat dong khi --server
     m_luauNet.mmo = &m_mmo;
     m_luauNet.combat = &m_combat;
-    scriptCfg.registerExtra = framework::registerLuauNetExtra;
-    scriptCfg.registerExtraUser = &m_luauNet;
+    scriptCfg.registerExtra = &ViewerApp::registerLuauExtra; // te.net/te.combat + te.zone
+    scriptCfg.registerExtraUser = this;
     if (!m_script.init(scriptCfg)) {
         TE_LOG_WARN("sample", "script: khong khoi tao duoc Luau VM");
     } else {
@@ -308,6 +419,7 @@ bool ViewerApp::initScene(const char* sceneName) {
             TE_LOG_INFO("sample", "ui: khong co man hinh '%s' (cook voi --ui samples/10_scene_viewer/ui)", m_uiScreenName);
         }
     }
+    std::snprintf(m_zoneName, sizeof(m_zoneName), "%s", sceneName);
     if (m_script.isInitialized()) m_script.emit("zone", static_cast<f64>(m_uiScreen.value)); // sau khi co nguoi choi + camera + UI
     TE_LOG_INFO("sample", "scene bounds (%.1f %.1f %.1f)-(%.1f %.1f %.1f), radius %.1f",
                 static_cast<double>(b.min.x), static_cast<double>(b.min.y), static_cast<double>(b.min.z),
@@ -775,6 +887,7 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     if (m_soak && m_frame % 600 == 0) {
         soakSample();
     }
+    updateZoneSwitch();
     if (m_scene2 && m_soak) { // soak: them zone phu o frame 600, go o 1200, lap lai (mount/unmount pak + cache)
         const u32 ph = m_frame % 1200;
         if (ph == 600 && !m_zone2.isValid()) {
@@ -927,8 +1040,8 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
                   static_cast<f64>(s.gpuVertexBytes) / 1e6, static_cast<f64>(s.gpuIndexBytes) / 1e6,
                   static_cast<f64>(s.gpuTextureBytes) / 1e6, static_cast<f64>(s.gpuUnusedBytes) / 1e6, s.cellsVisible, s.cells,
                   s.cellsDetail, s.hlodVisible, s.cellsPvsCulled, s.loadDone, s.loadTotal, m_renderer.isSceneReady() ? "" : " (dang nap)");
-    std::snprintf(lines[n++], sizeof(lines[0]), "skin %u (anim %u, lod %u, dung %u, %.2f ms) | npc %u/%u | world %u entity %.2f ms | audio %s %u/%u voice, %u nguon | RSS %.0f MB",
-                  s.skins, s.skinsAnimated, s.skinsLod, s.skinsFrozen, static_cast<f64>(s.animMs), m_world.npcs().stats().spawned,
+    std::snprintf(lines[n++], sizeof(lines[0]), "skin %u (anim %u, lod %u, dung %u, an %u, %.2f ms) | npc %u/%u | world %u entity %.2f ms | audio %s %u/%u voice, %u nguon | RSS %.0f MB",
+                  s.skins, s.skinsAnimated, s.skinsLod, s.skinsFrozen, s.skinsHidden, static_cast<f64>(s.animMs), m_world.npcs().stats().spawned,
                   m_world.npcs().stats().entries, m_world.stats().entities, static_cast<f64>(m_world.stats().updateMs),
                   m_audio.isInitialized() ? m_audio.stats().backend : "tat", m_audio.stats().voicesActive,
                   m_audio.isInitialized() ? m_audio.stats().voicesStarted : 0u, m_world.stats().audioSources,
@@ -1035,7 +1148,7 @@ void ViewerApp::logStats() const {
                 "visible %u/%u | draw %u | instance %u | tri %llu | lod %u/%u/%u/%u | cull %.2f ms record %.2f ms | "
                 "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f, xoa %u) | pipelines %u | dev buf %.1f tex %.1f MB | "
                 "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u, %u o nhom, %u bi che, PVS loai %u | "
-                "skin %u (%u anim, %u lod, %u dung, %.2f ms) draw skin %u | npc %u/%u (an %u) | world %u entity, %u transform, "
+                "skin %u (%u anim, %u lod, %u dung, %u an, %.2f ms) draw skin %u | npc %u/%u (an %u) | world %u entity, %u transform, "
                 "%u root dong bo, %.2f ms%s | audio %s %u voice (%u phat, %u lay cho) %u nguon | script %u module %u hook "
                 "%u timer %.2f ms %u KB %u loi %u reload | ui %u man hinh %u/%u widget %u hang %u draw %u glyph %.2f ms | vfx %u inst %u hat %u draw fill %.2fx%s | RSS %.0f MB | gpu %.1f ms (bong %.1f scene %.1f vfx+blit %.1f hud %.1f ui %.1f)",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
@@ -1045,7 +1158,7 @@ void ViewerApp::logStats() const {
                 s.pipelines, static_cast<double>(d.bufferBytes) / 1e6, static_cast<double>(d.textureBytes) / 1e6,
                 s.scenes, s.loadDone, s.loadTotal, m_renderer.isSceneReady() ? "" : " (dang nap)", s.cellsVisible,
                 s.cells, s.cellsDetail, s.cellsLoading, s.hlodVisible, s.cellGroups, s.cellsCovered, s.cellsPvsCulled,
-                s.skins, s.skinsAnimated, s.skinsLod, s.skinsFrozen, s.animMs, s.skinnedDraws,
+                s.skins, s.skinsAnimated, s.skinsLod, s.skinsFrozen, s.skinsHidden, s.animMs, s.skinnedDraws,
                 m_world.npcs().stats().spawned, m_world.npcs().stats().entries, m_world.npcs().stats().hiddenQuest,
                 m_world.stats().entities, m_world.stats().transformsUpdated, m_world.stats().sceneRootsSynced,
                 m_world.stats().updateMs, playerText, m_audio.isInitialized() ? m_audio.stats().backend : "tat",
@@ -1311,8 +1424,10 @@ void ViewerApp::NetBridge::onSpawn(framework::ReplicatedEntity& e, const proto::
         e.entity = entt::to_integral(app->m_player);
         return;
     }
-    // template 0 = nguoi choi khac -> prefab nguoi choi; khac -> NPC mau (npc_10yingwei) neu co trong pak
-    const char* prefab = e.templateId == 0 ? app->m_playerPrefab : "npc_10yingwei";
+    // template 0 = nguoi choi khac -> prefab nguoi choi; Boss -> boss_dongkulong; khac -> NPC mau (npc_10yingwei) neu co trong pak
+    const char* prefab = e.templateId == 0 ? app->m_playerPrefab
+                         : e.kind == static_cast<u8>(proto::EntityKind::Boss) ? "boss_dongkulong"
+                                                                               : "npc_10yingwei";
     char path[256];
     std::snprintf(path, sizeof(path), "scenes/%s", prefab);
     resource::AssetId sid = resource::makeAssetId(path);

@@ -53,6 +53,7 @@ bool DevServer::start(const DevServerConfig& cfg) {
         const float3 p = randomAround(cfg.spawnPos, cfg.botRadius);
         DevEntity& e = createEntity(static_cast<u8>(proto::EntityKind::Npc), cfg.botTemplateId, name, p,
                                     rng01() * kTwoPi - kPi, 0);
+        e.zoneId = cfg.zoneId;
         e.target = e.pos;
         e.idleLeft = rng01() * cfg.botIdleSec;
     }
@@ -93,19 +94,20 @@ u32 DevServer::netIdOfPeer(u32 peerId) const noexcept {
     return p ? (*p)->netId : 0;
 }
 
-float3 DevServer::snapGround(float3 p) const {
-    if (!m_cfg.world) return p;
+float3 DevServer::snapGround(float3 p, u32 zoneId) const {
+    const world::WorldSystem* w = (m_cfg.dungeonZoneId && zoneId == m_cfg.dungeonZoneId) ? m_cfg.dungeonWorld : m_cfg.world;
+    if (!w) return p;
     float3 hit;
-    if (m_cfg.world->pickGround(p + float3(0.0f, 3.0f, 0.0f), float3(0.0f, -1.0f, 0.0f), 60.0f, hit, p.y)) {
+    if (w->pickGround(p + float3(0.0f, 3.0f, 0.0f), float3(0.0f, -1.0f, 0.0f), 60.0f, hit, p.y)) {
         p.y = hit.y;
     }
     return p;
 }
 
-float3 DevServer::randomAround(float3 c, f32 radius) {
+float3 DevServer::randomAround(float3 c, f32 radius, u32 zoneId) {
     const f32 a = rng01() * kTwoPi;
     const f32 r = std::sqrt(rng01()) * radius;
-    return snapGround(float3(c.x + std::cos(a) * r, c.y, c.z + std::sin(a) * r));
+    return snapGround(float3(c.x + std::cos(a) * r, c.y, c.z + std::sin(a) * r), zoneId);
 }
 
 DevEntity& DevServer::createEntity(u8 kind, u32 templateId, const char* name, float3 pos, f32 yaw, u32 peerId) {
@@ -169,6 +171,7 @@ void DevServer::sendToInterested(u32 netId, const Msg& m) {
 void DevServer::removePeer(u32 peerId) {
     Peer* p = findPeer(peerId);
     if (!p) return;
+    if (p->instanceId) leaveDungeon(*p, false); // huy boss cua pho ban rieng
     if (p->netId) destroyEntity(p->netId);
     m_peers.erase(peerId);
     delete p;
@@ -218,21 +221,110 @@ void DevServer::onEnterZone(Peer& p, Span<const u8> payload) {
     if (!p.netId) {
         const float3 pos = randomAround(m_cfg.spawnPos, m_cfg.spawnSpread);
         DevEntity& e = createEntity(static_cast<u8>(proto::EntityKind::Player), 0, p.account, pos, m_cfg.spawnYaw, p.peerId);
+        e.zoneId = m_cfg.zoneId;
+        p.zoneId = m_cfg.zoneId;
+        p.instanceId = 0;
         p.netId = e.netId;
         p.lastInputTick = 0;
         p.lastInputMs = 0;
+    } else if (in.zoneId && in.zoneId != p.zoneId) { // doi zone khi dang trong zone: pho ban <-> thanh
+        if (m_cfg.dungeonZoneId && in.zoneId == m_cfg.dungeonZoneId) enterDungeon(p);
+        else if (in.zoneId == m_cfg.zoneId) leaveDungeon(p, true);
+        else TE_LOG_WARN("framework", "devserver: peer %u xin zone %u khong co -> giu zone %u", p.peerId, in.zoneId, p.zoneId);
+    } else if (in.zoneId && in.zoneId == p.zoneId && p.instanceId && p.dungeonCleared) {
+        leaveDungeon(p, false); // vao lai pho ban da pha -> mo instance moi (boss moi)
+        enterDungeon(p);
     }
     p.interest.clear(); // tick sau gui lai toan bo spawn (ca minh)
     const DevEntity* e = findEntity(p.netId);
     proto::S2C_ZoneReady out;
-    out.zoneId = m_cfg.zoneId;
+    out.zoneId = p.zoneId;
     out.ownNetId = p.netId;
     out.spawnPos = {e->pos.x, e->pos.y, e->pos.z};
     out.spawnYaw = e->yaw;
     sendTo(p.peerId, out);
-    TE_LOG_INFO("framework", "devserver: peer %u vao zone %u (yeu cau %u), net id %u tai (%.1f %.1f %.1f)", p.peerId,
-                m_cfg.zoneId, in.zoneId, p.netId, static_cast<f64>(e->pos.x), static_cast<f64>(e->pos.y),
+    TE_LOG_INFO("framework", "devserver: peer %u vao zone %u (yeu cau %u, instance %u), net id %u tai (%.1f %.1f %.1f)", p.peerId,
+                p.zoneId, in.zoneId, p.instanceId, p.netId, static_cast<f64>(e->pos.x), static_cast<f64>(e->pos.y),
                 static_cast<f64>(e->pos.z));
+}
+
+void DevServer::enterDungeon(Peer& p) {
+    DevEntity* e = findEntity(p.netId);
+    if (!e) return;
+    p.zoneId = m_cfg.dungeonZoneId;
+    p.instanceId = p.peerId;
+    p.dungeonCleared = false;
+    e->zoneId = p.zoneId;
+    e->instanceId = p.instanceId;
+    e->hp = e->hpMax;
+    e->pos = snapGround(m_cfg.dungeonSpawnPos, p.zoneId);
+    e->yaw = m_cfg.dungeonSpawnYaw;
+    e->target = e->pos;
+    e->speed = 0.0f;
+    e->anim = 0;
+    m_grid.update(e->netId, e->pos);
+    // boss phia truoc diem spawn (yaw: huong = (-sin, 0, -cos)), quay mat ve nguoi choi
+    const float3 fwd(-std::sin(e->yaw), 0.0f, -std::cos(e->yaw));
+    const float3 bpos = snapGround(m_cfg.dungeonSpawnPos + fwd * m_cfg.bossOffset, p.zoneId);
+    DevEntity& b = createEntity(static_cast<u8>(proto::EntityKind::Boss), m_cfg.bossTemplateId,
+                                m_cfg.bossName ? m_cfg.bossName : "boss", bpos, e->yaw + kPi, 0);
+    b.zoneId = p.zoneId;
+    b.instanceId = p.instanceId;
+    b.hp = b.hpMax = m_cfg.bossHp;
+    b.attackLeft = m_cfg.bossAttackSec;
+    b.target = b.pos;
+    ++m_stats.dungeons;
+    ++m_stats.zoneChanges;
+    TE_LOG_INFO("framework", "devserver: peer %u vao pho ban (zone %u, instance %u): boss '%s' #%u hp %d tai (%.1f %.1f %.1f)",
+                p.peerId, p.zoneId, p.instanceId, b.name, b.netId, b.hp, static_cast<f64>(bpos.x), static_cast<f64>(bpos.y),
+                static_cast<f64>(bpos.z));
+}
+
+void DevServer::leaveDungeon(Peer& p, bool toTown) {
+    // huy moi entity khong phai nguoi choi cua instance nay (boss)
+    m_scratch.clear();
+    m_entities.forEach([&](const u32& id, DevEntity*& e) {
+        if (e->instanceId == p.peerId && e->peerId == 0) m_scratch.pushBack(id);
+    });
+    for (const u32 id : m_scratch) destroyEntity(id);
+    if (p.instanceId) --m_stats.dungeons;
+    p.instanceId = 0;
+    p.dungeonCleared = false;
+    if (!toTown) return;
+    DevEntity* e = findEntity(p.netId);
+    if (!e) return;
+    p.zoneId = m_cfg.zoneId;
+    e->zoneId = p.zoneId;
+    e->instanceId = 0;
+    e->hp = e->hpMax;
+    e->pos = randomAround(m_cfg.spawnPos, m_cfg.spawnSpread);
+    e->yaw = m_cfg.spawnYaw;
+    e->target = e->pos;
+    e->speed = 0.0f;
+    e->anim = 0;
+    m_grid.update(e->netId, e->pos);
+    ++m_stats.zoneChanges;
+    TE_LOG_INFO("framework", "devserver: peer %u ve thanh (zone %u)", p.peerId, p.zoneId);
+}
+
+void DevServer::onBossKilled(DevEntity& boss, Peer* killer) {
+    ++m_stats.bossKills;
+    proto::S2C_Chat msg;
+    msg.channel = 2; // he thong
+    msg.from.set("Hệ thống");
+    char text[160];
+    std::snprintf(text, sizeof(text), "Phó bản hoàn thành: đã hạ %s", boss.name);
+    msg.text.set(text);
+    // moi peer trong instance (chu pho ban)
+    m_peers.forEach([&](const u32&, Peer*& q) {
+        if (q->netId && q->zoneId == boss.zoneId && q->instanceId == boss.instanceId) {
+            q->dungeonCleared = true;
+            sendTo(q->peerId, msg);
+        }
+    });
+    TE_LOG_INFO("framework", "devserver: boss '%s' #%u bi ha boi peer %u (instance %u)", boss.name, boss.netId,
+                killer ? killer->peerId : 0u, boss.instanceId);
+    destroyEntity(boss.netId); // snapshot sau: removed -> client despawn
 }
 
 void DevServer::onMoveInput(Peer& p, Span<const u8> payload, u64 nowMs) {
@@ -263,7 +355,7 @@ void DevServer::onMoveInput(Peer& p, Span<const u8> payload, u64 nowMs) {
         want = float3(e->pos.x + delta.x * k, want.y, e->pos.z + delta.z * k);
         ++m_stats.clampedInputs;
     }
-    want = snapGround(want);
+    want = snapGround(want, e->zoneId);
     const float3 moved = want - e->pos;
     const f32 speed = std::sqrt(moved.x * moved.x + moved.z * moved.z) / dt;
     e->pos = want;
@@ -333,6 +425,11 @@ void DevServer::onCastSkill(Peer& p, Span<const u8> payload, u64 nowMs) {
         out.damage.pushBack(dmg);
         if (target->hp <= 0) {
             ++caster->kills;
+            if (target->kind == static_cast<u8>(proto::EntityKind::Boss)) {
+                sendToInterested(caster->netId, out); // ket qua don cuoi truoc khi boss bien mat
+                onBossKilled(*target, &p);
+                return;
+            }
             respawn(*target);
         }
     }
@@ -342,7 +439,9 @@ void DevServer::onCastSkill(Peer& p, Span<const u8> payload, u64 nowMs) {
 void DevServer::respawn(DevEntity& e) {
     ++e.deaths;
     e.hp = e.hpMax;
-    e.pos = randomAround(m_cfg.spawnPos, e.peerId ? m_cfg.spawnSpread : m_cfg.botRadius);
+    const bool dungeon = m_cfg.dungeonZoneId && e.zoneId == m_cfg.dungeonZoneId;
+    e.pos = randomAround(dungeon ? m_cfg.dungeonSpawnPos : m_cfg.spawnPos, e.peerId ? m_cfg.spawnSpread : m_cfg.botRadius,
+                         e.zoneId);
     e.target = e.pos;
     e.idleLeft = m_cfg.botIdleSec;
     e.speed = 0.0f;
@@ -402,15 +501,67 @@ void DevServer::handleEvent(const net::ServerEvent& ev, u64 nowMs) {
     }
 }
 
+void DevServer::updateBoss(DevEntity& b, f32 dt) {
+    // muc tieu: nguoi choi cua instance (chu pho ban); ngoai tam aggro thi dung yen
+    Peer* owner = findPeer(b.instanceId);
+    DevEntity* t = owner && owner->netId ? findEntity(owner->netId) : nullptr;
+    if (!t || t->zoneId != b.zoneId || t->instanceId != b.instanceId) {
+        b.speed = 0.0f;
+        b.anim = 0;
+        return;
+    }
+    const float3 d = t->pos - b.pos;
+    const f32 dist = std::sqrt(d.x * d.x + d.z * d.z);
+    if (dist > m_cfg.bossAggroRadius) {
+        b.speed = 0.0f;
+        b.anim = 0;
+        return;
+    }
+    b.yaw = std::atan2(-d.x, -d.z);
+    if (dist > m_cfg.bossAttackRange) {
+        f32 step = m_cfg.bossSpeed * dt;
+        if (step > dist - m_cfg.bossAttackRange * 0.8f) step = dist - m_cfg.bossAttackRange * 0.8f;
+        if (step > 0.0f) b.pos = snapGround(b.pos + float3(d.x, 0.0f, d.z) * (step / dist), b.zoneId);
+        b.speed = m_cfg.bossSpeed;
+        b.anim = m_cfg.bossSpeed < 3.0f ? 1 : 2;
+        m_grid.update(b.netId, b.pos);
+        if (b.attackLeft < m_cfg.bossAttackSec * 0.5f) b.attackLeft = m_cfg.bossAttackSec * 0.5f;
+        return;
+    }
+    b.speed = 0.0f;
+    b.anim = 0;
+    b.attackLeft -= dt;
+    if (b.attackLeft > 0.0f) return;
+    b.attackLeft = m_cfg.bossAttackSec;
+    t->hp -= m_cfg.bossDamage;
+    ++m_stats.bossHits;
+    proto::S2C_SkillResult out; // don can cua boss: skill 0, caster = boss
+    out.tick = m_tick;
+    out.casterNetId = b.netId;
+    out.skillId = 0;
+    out.result = 0;
+    out.hitNetIds.pushBack(t->netId);
+    out.damage.pushBack(m_cfg.bossDamage);
+    sendToInterested(b.netId, out);
+    if (t->hp <= 0) {
+        ++b.kills;
+        respawn(*t);
+    }
+}
+
 void DevServer::updateBots(f32 dt) {
     m_entities.forEach([&](const u32&, DevEntity*& ep) {
         DevEntity& e = *ep;
         if (e.peerId) return;
+        if (e.kind == static_cast<u8>(proto::EntityKind::Boss)) {
+            updateBoss(e, dt);
+            return;
+        }
         if (e.idleLeft > 0.0f) {
             e.idleLeft -= dt;
             e.speed = 0.0f;
             e.anim = 0;
-            if (e.idleLeft <= 0.0f) e.target = randomAround(m_cfg.spawnPos, m_cfg.botRadius);
+            if (e.idleLeft <= 0.0f) e.target = randomAround(m_cfg.spawnPos, m_cfg.botRadius, e.zoneId);
             return;
         }
         const float3 d = e.target - e.pos;
@@ -422,7 +573,7 @@ void DevServer::updateBots(f32 dt) {
             e.speed = 0.0f;
             e.anim = 0;
         } else {
-            e.pos = snapGround(e.pos + d * (step / dist));
+            e.pos = snapGround(e.pos + d * (step / dist), e.zoneId);
             e.yaw = std::atan2(-d.x, -d.z);
             e.speed = m_cfg.botSpeed;
             e.anim = m_cfg.botSpeed < 3.0f ? 1 : 2;
@@ -443,7 +594,7 @@ void DevServer::sendInterest(Peer& p) {
     for (const u32 id : m_query) {
         if (p.interest.contains(id)) continue;
         const DevEntity* e = findEntity(id);
-        if (!e) continue;
+        if (!e || e->zoneId != self->zoneId || e->instanceId != self->instanceId) continue; // khac zone/pho ban
         p.interest.insert(id, u8{1});
         ++m_stats.aoiEnter;
         proto::EntitySpawn& s = spawnMsg.entities.emplaceBack();
@@ -473,7 +624,8 @@ void DevServer::sendInterest(Peer& p) {
     p.interest.forEach([&](const u32& id, u8&) {
         const DevEntity* e = findEntity(id);
         const f32 dx = e ? e->pos.x - self->pos.x : 0.0f, dz = e ? e->pos.z - self->pos.z : 0.0f;
-        if (!e || (id != p.netId && dx * dx + dz * dz > leaveR2)) {
+        if (!e || (id != p.netId && (dx * dx + dz * dz > leaveR2 || e->zoneId != self->zoneId ||
+                                     e->instanceId != self->instanceId))) {
             m_scratch.pushBack(id);
             return;
         }

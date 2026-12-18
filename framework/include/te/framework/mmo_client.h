@@ -79,6 +79,10 @@ public:
     TE_API bool sendChat(u8 channel, const char* text);
     TE_API bool sendCastSkill(u32 skillId, u32 targetNetId, float3 aim);
     TE_API bool send(u16 msgId, Span<const u8> payload); // message game tu dinh nghia
+    // Doi zone khi dang trong zone (pho ban / ve thanh, roadmap 74): gui C2S_EnterZone(zoneId) -> EnteringZone ->
+    // S2C_ZoneReady (replication reset: despawn het, spawn lai). false = chua trong zone.
+    TE_API bool enterZone(u32 zoneId);
+    u32 zoneId() const noexcept { return m_zoneId; }
 
     MmoStage stage() const noexcept { return m_stage; }
     bool inZone() const noexcept { return m_stage == MmoStage::InZone; }
@@ -104,6 +108,7 @@ private:
     net::NetSystem* m_net = nullptr;
     MmoClientConfig m_cfg;
     IMmoClientListener* m_listener = nullptr;
+    u32 m_zoneId = 0; // zone server bao trong S2C_ZoneReady
     ReplicationClient m_rep;
     MmoStage m_stage = MmoStage::Idle;
     MmoClientStats m_stats;

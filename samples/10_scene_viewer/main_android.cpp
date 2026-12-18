@@ -233,7 +233,10 @@ struct State {
         char crowdProp[PROP_VALUE_MAX] = {};
         if (__system_property_get("debug.tengine.crowd", crowdProp) > 0 && crowdProp[0] != '\0') {
             tc.crowd = static_cast<u32>(std::atoi(crowdProp));
+            tc.crowdExplicit = true;
         }
+        char autoProp[PROP_VALUE_MAX] = {}; // setprop debug.tengine.autoplay 1: soak vertical slice (tu choi)
+        tc.autoplay = __system_property_get("debug.tengine.autoplay", autoProp) > 0 && autoProp[0] == '1';
         town.init(app, tc);
 #endif
     }

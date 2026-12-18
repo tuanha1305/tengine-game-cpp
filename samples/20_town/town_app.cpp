@@ -21,6 +21,12 @@ bool TownApp::init(ViewerApp& app, const TownConfig& cfg) {
     m_app = &app;
     m_cfg = cfg;
     m_spawned = false;
+    m_autoplaySent = false;
+    m_townZone[0] = m_lastZone[0] = '\0';
+    if (app.hasServer() && !cfg.crowdExplicit) {
+        m_cfg.crowd = 0; // co server: nguoi choi khac/bot do server dieu khien, khong them dam dong cuc bo
+        TE_LOG_INFO("town", "co --server: tat dam dong cuc bo (dat --crowd N de ep)");
+    }
     return true;
 }
 
@@ -81,7 +87,26 @@ void TownApp::update(f32 dt) {
     if (!m_app) return;
     if (!m_spawned && m_app->sceneReady()) {
         m_spawned = true;
+        std::snprintf(m_townZone, sizeof(m_townZone), "%s", m_app->zoneName());
+        std::snprintf(m_lastZone, sizeof(m_lastZone), "%s", m_app->zoneName());
         if (m_cfg.crowd) spawnCrowd();
+    }
+    if (m_spawned && !m_autoplaySent && m_app->script().isInitialized()) {
+        m_autoplaySent = true;
+        if (m_cfg.autoplay) {
+            const script::ScriptArg args[1] = {script::ScriptArg::boolean(true)};
+            m_app->script().emitArgs("town:autoplay", Span<const script::ScriptArg>(args, 1));
+            TE_LOG_INFO("town", "autoplay bat: script tu di lai / vao-ra pho ban / danh boss (soak)");
+        }
+    }
+    // doi zone (te.zone.switch): dam dong chi o thanh -> go khi roi, dat lai khi ve (zone moi san sang)
+    if (m_spawned && std::strcmp(m_lastZone, m_app->zoneName()) != 0) {
+        std::snprintf(m_lastZone, sizeof(m_lastZone), "%s", m_app->zoneName());
+        if (m_crowd.active()) m_crowd.despawn(m_app->world());
+    }
+    if (m_spawned && m_cfg.crowd && !m_crowd.active() && !m_app->zoneSwitching() && std::strcmp(m_lastZone, m_townZone) == 0 &&
+        m_crowd.stats().members == 0) {
+        spawnCrowd();
     }
     if (m_crowd.active()) m_crowd.update(m_app->world(), dt);
     ++m_frames;

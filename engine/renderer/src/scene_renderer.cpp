@@ -70,6 +70,7 @@ static CVarFloat g_cvLodBias("r.lodBias", 1.0f, "Nhan nguong screenSize khi chon
 static CVarBool g_cvTrilinear("r.trilinear", true, "Loc mip tuyen tinh (trilinear) cho texture material; tat = bilinear (tier Low). Ap luc init", CVar_Tier);
 static CVarBool g_cvShadowStaticPcf("r.shadowStaticPcf", true, "Bong tinh (bake) loc PCF 2x2 (4 tap); tat = 1 tap (tier Low)", CVar_Tier);
 static CVarBool g_cvAlphaPrepass("r.alphaPrepass", true, "Depth prepass cho material alpha test (chi khi khong MSAA)", CVar_Tier);
+static CVarInt g_cvMaxSkins("r.maxSkins", 0, "So nhan vat skin toi da moi frame (N gan camera nhat duoc animate/ve/do bong, con lai an; 0 = khong gioi han; tier Low 48, Mid 96)", CVar_Tier);
 static CVarFloat g_cvViewDistance("r.viewDistance", 0.0f, "Tam nhin (m): vat (khong phai troi) xa hon bi cat khoi frame; 0 = khong gioi han. Nen di cung suong", CVar_Tier);
 static CVarFloat g_cvHlodScale("r.hlodScale", 1.0f, "Nhan vao khoang cach chuyen cell sang proxy HLOD (x cfg.hlodDistanceScale); nho = nhieu proxy hon", CVar_Tier);
 static CVarInt g_cvAnisotropy("r.anisotropy", 8, "Loc di huong texture material: 1 tat, 2..16 (ap dung luc init renderer)", CVar_Tier);
@@ -2734,6 +2735,7 @@ void SceneRenderer::assignProbe(Renderable& r) noexcept {
 }
 
 bool SceneRenderer::renderableActive(const Renderable& r) const noexcept {
+    if (r.skin != ~0u && m_skins[r.skin].hidden) return false;
     if (r.cell == ~0u) return true;
     const Cell& cell = m_scenes[r.scene].cells[r.cell];
     if (cell.covered || !cell.pvsVisible) return false;
@@ -2899,20 +2901,52 @@ void SceneRenderer::playAnimation(SceneHandle h, AssetId clip, bool loop, f32 sp
     }
 }
 
+void SceneRenderer::selectVisibleSkins() {
+    // r.maxSkins (tier Low 48): chi N skin gan camera nhat duoc animate/ve; con lai hidden (renderableActive -> false
+    // cho ca pass chinh va bong). Khoang cach tinh tu hop joint frame truoc (hoac goc instance khi chua co pose).
+    const i32 cap = g_cvMaxSkins.get();
+    u32 alive = 0;
+    for (SkinInstance& s : m_skins) {
+        s.hidden = false;
+        if (s.alive) ++alive;
+    }
+    if (cap <= 0 || !m_hasCam || alive <= static_cast<u32>(cap)) return;
+    m_skinDist.resize(m_skins.size());
+    m_skinOrder.clear();
+    for (usize i = 0; i < m_skins.size(); ++i) {
+        const SkinInstance& s = m_skins[i];
+        if (!s.alive) continue;
+        const float3 q = s.bounds.isValid() ? min(max(m_camPos, s.bounds.min), s.bounds.max) : s.world.translation();
+        m_skinDist[i] = lengthSq(q - m_camPos);
+        m_skinOrder.pushBack(static_cast<u32>(i));
+    }
+    u32* begin = m_skinOrder.data();
+    u32* nth = begin + cap;
+    u32* end = begin + m_skinOrder.size();
+    std::nth_element(begin, nth, end, [this](u32 a, u32 b) { return m_skinDist[a] < m_skinDist[b]; });
+    for (u32* it = nth; it != end; ++it) m_skins[*it].hidden = true;
+}
+
 void SceneRenderer::updateSkins() {
     if (m_skins.empty()) {
-        m_stats.skinsAnimated = m_stats.skinsLod = m_stats.skinsFrozen = 0;
+        m_stats.skinsAnimated = m_stats.skinsLod = m_stats.skinsFrozen = m_stats.skinsHidden = 0;
         m_stats.animMs = 0;
         return;
     }
     Stopwatch sw;
-    u32 animated = 0, lodSkipped = 0, frozen = 0;
+    u32 animated = 0, lodSkipped = 0, frozen = 0, hidden = 0;
     ++m_skinFrame;
+    selectVisibleSkins();
     const u32 lodInterval = m_cfg.animLodInterval > 1 ? m_cfg.animLodInterval : 1u;
     for (usize i = 0; i < m_skins.size(); ++i) {
         SkinInstance& s = m_skins[i];
         s.paletteOffset = ~0u;
         if (!s.alive) continue;
+        if (s.hidden) {
+            ++hidden;
+            s.pendingDt += m_dt; // khi hien lai, lay mau bu thoi gian da troi (nhu anim LOD)
+            continue;
+        }
         const Scene& sc = m_scenes[s.scene];
         if (!sc.alive || s.skeleton >= m_skeletons.size() || !m_skeletons[s.skeleton].alive) continue;
         const SkeletonView skel = SkeletonView::parse(m_skeletons[s.skeleton].blob.span());
@@ -2999,6 +3033,7 @@ void SceneRenderer::updateSkins() {
     m_stats.skinsAnimated = animated;
     m_stats.skinsLod = lodSkipped;
     m_stats.skinsFrozen = frozen;
+    m_stats.skinsHidden = hidden;
     m_stats.animMs = sw.elapsedMs();
 }
 
@@ -3088,6 +3123,7 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
                 continue; // chi tiet chua du (dang nap) -> proxy ve thay
             }
         }
+        if (r.skin != ~0u && m_skins[r.skin].hidden) continue; // r.maxSkins
         const GpuMesh& gm = m_meshes[r.mesh];
         const GpuMaterial& mat = m_materials[r.material];
         if (masked(r, mat)) {

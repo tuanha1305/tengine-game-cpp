@@ -137,6 +137,14 @@ void MmoClient::sendEnterZone() {
     setStage(MmoStage::EnteringZone);
 }
 
+bool MmoClient::enterZone(u32 zoneId) {
+    if (m_stage != MmoStage::InZone || !m_net) return false;
+    m_cfg.zoneId = zoneId;
+    m_stageStartMs = net::nowMs();
+    sendEnterZone();
+    return true;
+}
+
 void MmoClient::handleMessage(const net::NetMessage& m, u64 nowMs) {
     ++m_stats.messagesIn;
     switch (m.id) {
@@ -168,6 +176,7 @@ void MmoClient::handleMessage(const net::NetMessage& m, u64 nowMs) {
         m_stats.zoneMs = static_cast<u32>(nowMs - m_connectStartMs);
         m_rep.reset(true);
         m_rep.setOwnNetId(z.ownNetId);
+        m_zoneId = z.zoneId;
         setStage(MmoStage::InZone);
         if (m_listener) m_listener->onZoneReady(z);
         return;

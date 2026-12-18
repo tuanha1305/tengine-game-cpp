@@ -127,6 +127,7 @@ struct SceneRenderStats {
     // thoi gian pose + palette CPU.
     u32 skins = 0, skinsAnimated = 0, skinnedDraws = 0, skeletons = 0, animations = 0;
     u32 skinsLod = 0, skinsFrozen = 0; // anim LOD: bo qua frame nay (xa) / dung han (rat xa)
+    u32 skinsHidden = 0;               // r.maxSkins: nhan vat skin xa hon N gan nhat -> khong animate/ve/do bong
     f64 animMs = 0;
     // Bong (roadmap 54): che do (0 blob, 1..2 CSM), so cascade ve, caster (instance) + draw trong pass bong, blob ve,
     // scene dang cap bong tinh (bake) / probe, instance co probe, thoi gian ghi pass bong.
@@ -417,6 +418,7 @@ private:
         f32 pendingDt = 0.0f;   // dt don lai khi bi anim LOD bo qua frame
         AABB bounds;            // hop joint + radius (frame nay)
         u32 paletteOffset = ~0u; // byte offset trong skinBuffer frame nay (~0u = chua ghi)
+        bool hidden = false;     // r.maxSkins: ngoai N skin gan camera nhat frame nay
         float4 probe0{0, 0, 0, 0}, probe1{0, 0, 0, 0}; // probe tai vi tri instance (cap nhat moi frame)
     };
     struct CasterItem { // renderable trong pass bong (1 cascade)
@@ -494,7 +496,8 @@ private:
     void cullAndSort(const SceneCamera& cam, const float4x4& viewProj);
     void destroyGpuResources();
     // Bong / probe
-    bool renderableActive(const Renderable& r) const noexcept; // theo cell (chi tiet/proxy), khong frustum
+    bool renderableActive(const Renderable& r) const noexcept; // theo cell (chi tiet/proxy) + skin an (r.maxSkins), khong frustum
+    void selectVisibleSkins();                                  // r.maxSkins: danh dau hidden cho skin ngoai N gan nhat
     void loadLightBake(Scene& sc, resource::AssetId id);
     void releaseLightBake(Scene& sc);
     bool sampleProbe(const float3& p, float4& probe0, float4& probe1) const noexcept;
@@ -547,6 +550,8 @@ private:
     Vector<u32> m_freeMeshes, m_freeTextures, m_freeMaterials, m_freeSkeletons, m_freeAnimations;
     HashMap<resource::AssetId, u32> m_meshIndex, m_textureIndex, m_materialIndex, m_skeletonIndex, m_animationIndex;
     Vector<SkinInstance> m_skins;
+    Vector<f32> m_skinDist{systemAllocator(), MemTag::Renderer};  // r.maxSkins: khoang cach camera moi skin
+    Vector<u32> m_skinOrder{systemAllocator(), MemTag::Renderer}; // r.maxSkins: index skin sap theo khoang cach
     Vector<u32> m_freeSkins;
     Vector<Unused> m_unused; // LRU (FIFO theo thoi diem ve 0 ref)
     u32 m_unusedSerial = 0;

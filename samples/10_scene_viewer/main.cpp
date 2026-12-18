@@ -107,7 +107,7 @@ int main(int argc, char** argv) {
     const char* placementsPath = nullptr; // --placements <file> (bang dat object cua editor)
     const char* remoteHost = nullptr;     // --remote host[:port] (RemoteClient toi te_editor)
 #if TE_TOWN
-    TownConfig townCfg; // --crowd N (so nguoi dam dong, mac dinh 60), --crowd-radius m, --seed n
+    TownConfig townCfg; // --crowd N (so nguoi dam dong, mac dinh 60; 0 khi co --server), --crowd-radius m, --seed n, --autoplay
 #endif
     te::u16 remotePort = te::framework::kRemoteDefaultPort;
     char remoteBuf[128] = {};
@@ -231,6 +231,9 @@ int main(int argc, char** argv) {
 #if TE_TOWN
         } else if (std::strcmp(argv[i], "--crowd") == 0 && i + 1 < argc) {
             townCfg.crowd = static_cast<te::u32>(std::atoi(argv[++i]));
+            townCfg.crowdExplicit = true;
+        } else if (std::strcmp(argv[i], "--autoplay") == 0) {
+            townCfg.autoplay = true; // soak vertical slice: tu di lai, vao/ra pho ban, danh boss
         } else if (std::strcmp(argv[i], "--crowd-radius") == 0 && i + 1 < argc) {
             townCfg.crowdRadius = static_cast<f32>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {

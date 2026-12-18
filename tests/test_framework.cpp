@@ -561,10 +561,11 @@ TEST_CASE("framework: DevServer + MmoClient UDP localhost: login -> zone -> bot 
     mc.account = "tester";
     mc.replication.interpBufferMs = 100;
     mc.reconnectAttempts = 0;
+    mc.loginTimeoutMs = 10000; // may CI dang tai (build song song) tung lam login > 5 s
     REQUIRE(mmo.init(net, mc, &rl, &ml));
     REQUIRE(mmo.connect());
     CHECK(mmo.stage() == MmoStage::Connecting);
-    REQUIRE(pumpUntil(server, net, mmo, 4000, [&] { return mmo.inZone(); }));
+    REQUIRE(pumpUntil(server, net, mmo, 10000, [&] { return mmo.inZone(); }));
     CHECK(ml.zoneReady == 1);
     CHECK(ml.zone.zoneId == 1);
     CHECK(mmo.ownNetId() == ml.zone.ownNetId);
@@ -572,7 +573,7 @@ TEST_CASE("framework: DevServer + MmoClient UDP localhost: login -> zone -> bot 
     CHECK(server.stats().players == 1);
     CHECK(mmo.stats().zoneMs < 3000);
     // spawn: 5 bot + minh
-    REQUIRE(pumpUntil(server, net, mmo, 3000, [&] { return mmo.replication().count() == 6; }));
+    REQUIRE(pumpUntil(server, net, mmo, 6000, [&] { return mmo.replication().count() == 6; }));
     CHECK(rl.spawns == 6);
     CHECK(rl.ownSpawned);
     REQUIRE(mmo.replication().own());
@@ -1110,4 +1111,108 @@ TEST_CASE("framework: remote editor <-> thiet bi qua TCP localhost: hello/stat/l
     CHECK_FALSE(client.enabled());
     // lenh toi peer khong ton tai
     CHECK_FALSE(server.send(99, "ping"));
+}
+
+TEST_CASE("framework: DevServer pho ban: doi zone -> instance rieng + boss, AOI tach zone, boss can, giet boss -> chat he thong, ve thanh") {
+    DevServer server;
+    DevServerConfig sc;
+    sc.port = 0;
+    sc.tcp = false;
+    sc.bots = 3;
+    sc.botRadius = 5.0f;
+    sc.aoiRadius = 50.0f;
+    sc.spawnSpread = 1.0f;
+    sc.tickHz = 20;
+    sc.seed = 5;
+    sc.dungeonZoneId = 2;
+    sc.dungeonSpawnPos = float3(500.0f, 0.0f, 500.0f);
+    sc.bossHp = 30;
+    sc.bossOffset = 2.0f; // trong tam can (3 m) -> boss can ngay
+    sc.bossAttackSec = 0.2f;
+    sc.bossDamage = 5;
+    REQUIRE(server.start(sc));
+    CHECK(server.entityCount() == 3);
+
+    net::NetSystem net;
+    net::NetConfig nc;
+    nc.useThread = false;
+    nc.fallbackTcp = false;
+    nc.session.heartbeatMs = 100;
+    REQUIRE(net.init(nc));
+    RecListener rl;
+    MmoListener ml;
+    MmoClient mmo;
+    MmoClientConfig mc;
+    mc.host = "127.0.0.1";
+    mc.port = server.udpPort();
+    mc.account = "dungeon";
+    mc.reconnectAttempts = 0;
+    REQUIRE(mmo.init(net, mc, &rl, &ml));
+    REQUIRE(mmo.connect());
+    REQUIRE(pumpUntil(server, net, mmo, 4000, [&] { return mmo.inZone(); }));
+    CHECK(ml.zone.zoneId == 1);
+    CHECK(mmo.zoneId() == 1);
+    REQUIRE(pumpUntil(server, net, mmo, 3000, [&] { return mmo.replication().count() == 4; })); // 3 bot + minh
+
+    // vao pho ban: ZoneReady zone 2 tai diem spawn pho ban, replication reset (despawn 4) roi spawn minh + boss
+    REQUIRE(mmo.enterZone(2));
+    CHECK(mmo.stage() == MmoStage::EnteringZone);
+    REQUIRE(pumpUntil(server, net, mmo, 3000, [&] { return mmo.inZone() && ml.zoneReady == 2; }));
+    CHECK(ml.zone.zoneId == 2);
+    CHECK(mmo.zoneId() == 2);
+    CHECK(ml.zone.spawnPos.x == doctest::Approx(500.0f));
+    CHECK(ml.zone.spawnPos.z == doctest::Approx(500.0f));
+    CHECK(server.stats().dungeons == 1);
+    CHECK(server.stats().zoneChanges == 1);
+    REQUIRE(pumpUntil(server, net, mmo, 3000, [&] { return mmo.replication().count() == 2; }));
+    CHECK(rl.despawns >= 4);
+    const ReplicatedEntity* boss = nullptr;
+    mmo.replication().forEach([&](ReplicatedEntity& e) {
+        if (!e.own) boss = &e;
+    });
+    REQUIRE(boss != nullptr);
+    CHECK(boss->kind == static_cast<u8>(proto::EntityKind::Boss));
+    CHECK(boss->templateId == 2);
+    CHECK(boss->hpMax == 30);
+    CHECK(std::strcmp(boss->name, "Động Quật Long") == 0);
+    const u32 bossId = boss->netId;
+    // bot thanh khong vao AOI pho ban du grid chung (zone khac)
+    pumpUntil(server, net, mmo, 300, [&] { return false; });
+    CHECK(mmo.replication().count() == 2);
+    // boss can: hp minh giam, S2C_SkillResult caster = boss
+    REQUIRE(pumpUntil(server, net, mmo, 3000, [&] { return mmo.replication().own() && mmo.replication().own()->hp < 100; }));
+    CHECK(server.stats().bossHits >= 1);
+    CHECK(ml.skills >= 1);
+    CHECK(ml.lastSkill.casterNetId == bossId);
+    // danh boss (3 ky nang mac dinh luan phien de khong vuong cooldown): 30 hp -> 3 don
+    for (int i = 0; i < 12 && server.stats().bossKills == 0; ++i) {
+        mmo.sendCastSkill(static_cast<u32>(i % 3) + 1u, bossId, float3(0, 0, 0));
+        pumpUntil(server, net, mmo, 350, [&] { return server.stats().bossKills == 1; });
+    }
+    CHECK(server.stats().bossKills == 1);
+    REQUIRE(pumpUntil(server, net, mmo, 2000, [&] { return ml.chats >= 1 && mmo.replication().count() == 1; }));
+    CHECK(ml.lastFrom == "Hệ thống");
+    CHECK(ml.lastText.find("Phó bản hoàn thành") != std::string::npos);
+    CHECK(server.stats().dungeons == 1); // instance con mo (da pha) den khi ve thanh
+    // ve thanh: zone 1, instance huy, bot spawn lai
+    REQUIRE(mmo.enterZone(1));
+    REQUIRE(pumpUntil(server, net, mmo, 3000, [&] { return mmo.inZone() && ml.zoneReady == 3; }));
+    CHECK(ml.zone.zoneId == 1);
+    CHECK(server.stats().dungeons == 0);
+    REQUIRE(pumpUntil(server, net, mmo, 3000, [&] { return mmo.replication().count() == 4; }));
+    CHECK(mmo.replication().own()->hp == 100);
+    // vao lai: boss moi
+    REQUIRE(mmo.enterZone(2));
+    REQUIRE(pumpUntil(server, net, mmo, 3000, [&] { return mmo.inZone() && ml.zoneReady == 4; }));
+    REQUIRE(pumpUntil(server, net, mmo, 3000, [&] { return mmo.replication().count() == 2; }));
+    CHECK(server.stats().dungeons == 1);
+    CHECK(server.entityCount() == 5); // 3 bot + minh + boss
+    // ngat trong pho ban: instance + boss huy
+    mmo.disconnect();
+    REQUIRE(pumpUntil(server, net, mmo, 3000, [&] { return server.stats().peers == 0; }));
+    CHECK(server.stats().dungeons == 0);
+    CHECK(server.entityCount() == 3);
+    mmo.shutdown();
+    net.shutdown();
+    server.stop();
 }

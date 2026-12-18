@@ -47,6 +47,21 @@ struct DevServerConfig {
     u32 maxSpawnPerMessage = 64;
     u32 seed = 1;
     const world::WorldSystem* world = nullptr; // pickGround (collision zone) cho y cua bot/nguoi choi; null = giu y
+    // Pho ban (roadmap 74): C2S_EnterZone(dungeonZoneId) khi dang trong zone -> instance rieng cho peer (boss + nguoi choi),
+    // AOI tach theo (zone, instance); C2S_EnterZone(zoneId) = ve thanh (huy instance). dungeonZoneId = 0 tat.
+    u32 dungeonZoneId = 2;
+    float3 dungeonSpawnPos{0, 0, 0};
+    f32 dungeonSpawnYaw = 0.0f;
+    u32 bossTemplateId = 2;           // client: template 2 -> prefab boss (boss_dongkulong)
+    const char* bossName = "Động Quật Long";
+    i32 bossHp = 400;
+    f32 bossOffset = 10.0f;           // boss dung cach diem spawn pho ban (m), phia truoc
+    f32 bossAggroRadius = 18.0f;      // nguoi choi trong tam -> boss duoi
+    f32 bossAttackRange = 3.0f;
+    f32 bossSpeed = 2.5f;
+    f32 bossAttackSec = 2.0f;         // moi lan can
+    i32 bossDamage = 8;
+    const world::WorldSystem* dungeonWorld = nullptr; // collision zone pho ban (bam y); null = giu y spawn
 };
 
 struct DevEntity {
@@ -60,10 +75,12 @@ struct DevEntity {
     u8 flags = 0;
     i32 hp = 0, hpMax = 0;
     u32 peerId = 0;     // 0 = bot/NPC
+    u32 zoneId = 0, instanceId = 0; // instanceId = peerId chu pho ban (0 = zone chung)
     // bot
     float3 target{0, 0, 0};
     f32 idleLeft = 0.0f;
     f32 speed = 0.0f;
+    f32 attackLeft = 0.0f; // boss: dem nguoc lan can
     u32 kills = 0, deaths = 0;
     // cooldown server: skill id -> het han (toi da 8 ky nang theo doi)
     u32 cdSkill[8] = {};
@@ -76,6 +93,8 @@ struct DevServerStats {
     u64 aoiEnter = 0, aoiLeave = 0;
     u32 clampedInputs = 0, rejectedLogins = 0, decodeErrors = 0;
     u32 skillsRejected = 0; // ngoai tam / cooldown
+    u32 dungeons = 0;       // pho ban dang mo
+    u64 zoneChanges = 0, bossKills = 0, bossHits = 0;
     f32 lastTickMs = 0.0f, maxTickMs = 0.0f;
     u64 bytesIn = 0, bytesOut = 0; // tu NetServer
 };
@@ -121,6 +140,8 @@ private:
         u32 lastInputTick = 0;
         u64 lastInputMs = 0;
         char account[32] = {};
+        u32 zoneId = 0, instanceId = 0;
+        bool dungeonCleared = false;
         HashMap<u32, u8> interest; // net id dang trong AOI
     };
     void handleEvent(const net::ServerEvent& ev, u64 nowMs);
@@ -132,12 +153,16 @@ private:
     void removePeer(u32 peerId);
     void runTick(u64 nowMs);
     void updateBots(f32 dt);
+    void updateBoss(DevEntity& boss, f32 dt);
+    void enterDungeon(Peer& p);
+    void leaveDungeon(Peer& p, bool toTown);
+    void onBossKilled(DevEntity& boss, Peer* killer);
     void sendInterest(Peer& p);
     DevEntity& createEntity(u8 kind, u32 templateId, const char* name, float3 pos, f32 yaw, u32 peerId);
     void destroyEntity(u32 netId);
     void respawn(DevEntity& e);
-    float3 snapGround(float3 p) const;
-    float3 randomAround(float3 c, f32 radius);
+    float3 snapGround(float3 p, u32 zoneId = 0) const;
+    float3 randomAround(float3 c, f32 radius, u32 zoneId = 0);
     u32 rng() noexcept;
     f32 rng01() noexcept { return static_cast<f32>(rng() & 0xFFFFFF) / 16777216.0f; }
     template <class Msg>

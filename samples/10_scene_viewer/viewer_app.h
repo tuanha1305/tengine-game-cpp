@@ -141,6 +141,14 @@ public:
     te::script::ScriptSystem& script() { return m_script; }
     te::framework::MmoClient& mmo() { return m_mmo; }
     te::framework::CombatClient& combat() { return m_combat; }
+    bool hasServer() const { return m_serverHost != nullptr; }
+    // Doi zone luc dang chay (roadmap 74: thanh <-> pho ban): WorldSystem::switchZone (zone cu giu den khi zone moi san
+    // sang), nguoi choi dat tai spawn (neu co) va bam nen; co server -> MmoClient::enterZone(netZoneId) (server dat lai
+    // vi tri qua S2C_ZoneReady). Script: te.zone.switch(ten, netZoneId [, x, y, z]) / te.zone.name() / te.zone.switching();
+    // su kien "zone:changed"(ten) khi zone moi san sang. false = dang doi zone / ten rong.
+    bool requestZone(const char* scene, te::u32 netZoneId, te::float3 spawn, bool hasSpawn);
+    const char* zoneName() const { return m_zoneName; }
+    bool zoneSwitching() const { return m_pendingZoneName[0] != '\0' || m_zoneSwitchActive; }
     te::world::Entity cameraEntity() const { return m_camera; }
     te::world::Entity playerEntity() const { return m_player; }
     te::f32 frameMs() const { return m_frameMsSmooth; }
@@ -276,6 +284,14 @@ private:
     bool projectToScreen(te::float3 p, te::u32 width, te::u32 height, te::f32& sx, te::f32& sy) const;
     te::framework::CombatClient m_combat;
     te::framework::LuauNetContext m_luauNet;
+    static void registerLuauExtra(struct lua_State* L, void* user); // te.net/te.combat (framework) + te.zone (viewer)
+    char m_zoneName[64] = {};
+    char m_pendingZoneName[64] = {};
+    te::u32 m_pendingZoneId = 0;
+    te::float3 m_pendingZoneSpawn{0, 0, 0};
+    bool m_pendingZoneHasSpawn = false;
+    bool m_zoneSwitchActive = false;
+    void updateZoneSwitch();
     te::Vector<DamageNumber> m_damageNumbers;
     te::renderer::SceneCamera m_lastCam;
     const char* m_serverHost = nullptr;
