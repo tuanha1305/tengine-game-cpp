@@ -4,6 +4,7 @@
 // SceneInstance -> SceneRenderer::setSceneRoot moi khi WorldTransform doi. Chua: spatial index, prefab blob, streaming.
 #include <te/core/types.h>
 #include <te/world/camera.h>
+#include <te/world/character.h>
 #include <te/world/components.h>
 #include <te/world/npc_spawner.h>
 #include <te/world/transform.h>
@@ -22,6 +23,16 @@ struct WorldStats {
     u32 dirtyRoots = 0;
     u32 sceneRootsSynced = 0;  // setSceneRoot goi trong update() cuoi
     f64 updateMs = 0.0;
+    CharacterStats characters;  // update() cuoi
+};
+
+// Tao nhan vat (nguoi choi/NPC di chuyen) tu scene prefab "scenes/<prefab>" + clip "animations/<prefab>/idle|walk|run".
+struct CharacterDesc {
+    const char* prefab = "";   // vd "npc_duanyu1year"
+    f32 radius = 0.4f, height = 1.8f, stepHeight = 0.5f;
+    f32 speed = 4.5f;          // m/s khi chay
+    f32 walkSpeed = 1.6f, runSpeed = 3.5f; // nguong clip
+    bool player = false;       // them PlayerTag
 };
 
 class WorldSystem {
@@ -66,6 +77,25 @@ public:
     const NpcSpawner& npcs() const noexcept { return m_npcs; }
     Entity npcRoot() const noexcept { return m_npcRoot; }
 
+    // Collision + navmesh cua zone ("collision/<zone>", "navmesh/<zone>"; thieu cai nao bo cai do). true = co it nhat 1.
+    TE_API bool loadZonePhysics(const char* zone);
+    TE_API void unloadZonePhysics();
+    ZonePhysics zonePhysics() const noexcept {
+        ZonePhysics z;
+        z.collision = m_collision.valid() ? &m_collision : nullptr;
+        z.navmesh = m_nav.valid() ? &m_nav : nullptr;
+        return z;
+    }
+    const physics::CollisionMesh& collision() const noexcept { return m_collision; }
+    const nav::NavMesh& navmesh() const noexcept { return m_nav; }
+    // Nhan vat: scene entity + CharacterBody + NavAgent + Locomotion (+ PlayerTag). Vi tri bam nen/navmesh neu co.
+    TE_API Entity createCharacter(const char* name, const CharacterDesc& desc, float3 position, f32 yaw = 0.0f);
+    Entity player() const;
+    // Click-to-move: duong navmesh toi target. false = khong toi duoc.
+    TE_API bool moveTo(Entity e, float3 target);
+    // Diem nen duoi tia (collision; khong co thi cat mat phang y = planeY roi bam navmesh). false = khong trung.
+    TE_API bool pickGround(float3 origin, float3 dir, f32 maxT, float3& out, f32 planeY = 0.0f) const;
+
 private:
     void removeScenesOf(Entity e);
 
@@ -76,6 +106,8 @@ private:
     resource::ResourceSystem* m_res = nullptr;
     NpcSpawner m_npcs;
     Entity m_npcRoot = kNullEntity;
+    physics::CollisionMesh m_collision;
+    nav::NavMesh m_nav;
     bool m_initialized = false;
 };
 

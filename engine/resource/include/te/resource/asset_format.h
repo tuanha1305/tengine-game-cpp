@@ -17,7 +17,8 @@ constexpr u32 fourcc(char a, char b, char c, char d) noexcept {
 }
 
 enum class AssetType : u16 {
-    Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Skeleton = 5, Animation = 6, SpawnTable = 7, Count
+    Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Skeleton = 5, Animation = 6, SpawnTable = 7,
+    Collision = 8, NavMesh = 9, Count
 };
 TE_API const char* assetTypeName(AssetType t);
 
@@ -26,9 +27,9 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 6; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+inline constexpr u16 kAssetVersion = 7; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
                                         //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable; 6: SpawnEntry 64 B
-                                        //    (dieu kien nhiem vu)
+                                        //    (dieu kien nhiem vu); 7: Collision + NavMesh
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -322,6 +323,89 @@ struct SpawnHeader {
     u32 pad[3] = {};
 };
 static_assert(sizeof(SpawnHeader) == 48);
+
+// ---------------------------------------------------------------------------
+// Collision "collision/<zone>": tam giac tinh (opaque + alpha_test, khong skin, khong troi) cua zone, 2 muc:
+// shape = mesh duy nhat trong khong gian cuc bo (dinh i16 chuan hoa theo hop shape, chi so u32, BVH tam giac),
+// instance = (shape, world, inverse) + BVH instance. Truy van ray/capsule o te/physics/collision_mesh.h.
+// ---------------------------------------------------------------------------
+enum CollisionLayer : u32 {
+    CollisionLayer_Static = 1u << 0,
+    CollisionLayer_Terrain = 1u << 1, // material splat (dat): uu tien lam nen
+};
+
+struct CollisionBvhNode { // 32 B; count > 0: la [first, first+count) (tam giac theo shape / instance theo muc tren)
+    float3 min;
+    u32 left = 0; // node trong: con trai (con phai = left + 1)
+    float3 max;
+    u32 count = 0;
+};
+static_assert(sizeof(CollisionBvhNode) == 32);
+
+struct CollisionVertex { // i16 chuan hoa trong hop shape: p = min + q / 32767 * size
+    i16 x = 0, y = 0, z = 0, pad = 0;
+};
+static_assert(sizeof(CollisionVertex) == 8);
+
+struct CollisionShape {
+    float3 boundsMin;
+    u32 vertexOffset = 0; // index vao CollisionVertex[]
+    float3 boundsMax;
+    u32 vertexCount = 0;
+    u32 indexOffset = 0; // index vao u32[] (3/tam giac, index cuc bo trong shape)
+    u32 triangleCount = 0;
+    u32 nodeOffset = 0; // BVH tam giac cua shape (index vao CollisionBvhNode[])
+    u32 nodeCount = 0;
+};
+static_assert(sizeof(CollisionShape) == 48);
+
+struct CollisionInstance { // 128 B
+    float3x4 world;
+    float3x4 inverse;
+    float3 boundsMin; // hop the gioi
+    u32 shape = 0;
+    float3 boundsMax;
+    u32 layers = CollisionLayer_Static;
+};
+static_assert(sizeof(CollisionInstance) == 128);
+
+struct CollisionHeader {
+    AssetHeader header;
+    float3 boundsMin; // ca zone
+    u32 shapeCount = 0;
+    float3 boundsMax;
+    u32 instanceCount = 0;
+    u32 shapesOffset = 0;    // CollisionShape[shapeCount]
+    u32 instancesOffset = 0; // CollisionInstance[instanceCount]
+    u32 verticesOffset = 0;  // CollisionVertex[vertexCount]
+    u32 vertexCount = 0;
+    u32 indicesOffset = 0; // u32[indexCount]
+    u32 indexCount = 0;
+    u32 nodesOffset = 0; // CollisionBvhNode[nodeCount]: BVH cac shape noi tiep nhau
+    u32 nodeCount = 0;
+    u32 topNodesOffset = 0; // CollisionBvhNode[topNodeCount]: BVH instance (la = instance theo instanceOrder)
+    u32 topNodeCount = 0;
+    u32 instanceOrderOffset = 0; // u32[instanceCount]
+    u32 triangleCount = 0;       // tong tam giac shape (thong ke)
+    u32 pad[4] = {};
+};
+static_assert(sizeof(CollisionHeader) == 112);
+
+// ---------------------------------------------------------------------------
+// NavMesh "navmesh/<zone>": du lieu tile Detour (dtCreateNavMeshData, 1 tile) dung bang Recast trong cooker.
+// ---------------------------------------------------------------------------
+struct NavMeshHeader {
+    AssetHeader header;
+    u32 dataOffset = 0; // byte tile Detour (align 8)
+    u32 dataSize = 0;
+    f32 cellSize = 0.3f, cellHeight = 0.2f;
+    f32 agentRadius = 0.4f, agentHeight = 1.8f, agentMaxClimb = 0.5f, agentMaxSlopeDeg = 45.0f;
+    float3 boundsMin;
+    u32 polyCount = 0;
+    float3 boundsMax;
+    u32 vertexCount = 0;
+};
+static_assert(sizeof(NavMeshHeader) == 80);
 
 // ---------------------------------------------------------------------------
 // Pak: container nhieu asset, moi entry nen zstd rieng (hoac khong nen). Table + string table o cuoi file.

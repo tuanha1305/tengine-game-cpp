@@ -1,7 +1,11 @@
 #pragma once
-// Module physics: collision core (capsule/heightfield/BVH), Recast/Detour nav; Jolt tuy chon (docs/02 §4.8)
-// Skeleton: interface se duoc mo rong theo docs/02. Phu thuoc cho phep: te::core te::world
+// Module physics: collision core (collision_mesh.h: BVH tam giac tinh; character_controller.h: capsule), navmesh Detour
+// (navmesh.h). PhysicsSystem giu cau hinh + thong ke; du lieu zone (CollisionMesh/NavMesh) do world/ so huu theo zone.
+// Phu thuoc cho phep: te::core te::resource (+ Detour).
 #include <te/core/types.h>
+#include <te/physics/character_controller.h>
+#include <te/physics/collision_mesh.h>
+#include <te/physics/navmesh.h>
 
 namespace te::physics {
 

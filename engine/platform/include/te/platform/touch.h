@@ -27,6 +27,7 @@ struct TouchGestureFrame {
     f32 panDx = 0.0f, panDy = 0.0f;   // 2 ngon: tam dich chuyen (px)
     f32 pinch = 0.0f;                 // 2 ngon: tong ln(khoang cach moi / cu); > 0 = mo ra
     u32 taps = 0;                     // 1 = cham don (sau doubleTapSec), 2 = cham doi
+    f32 tapX = 0.0f, tapY = 0.0f;     // vi tri cham (px) khi taps > 0
 };
 
 class TouchGesture {

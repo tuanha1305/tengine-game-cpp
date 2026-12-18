@@ -37,6 +37,7 @@ void usage() {
               "                 [--single-pak]  (gop het vao 1 pak thay vi 1 pak/zone + pak chung)\n"
               "                 [--anim-fps N]  (tan so lay mau clip animation, mac dinh 30)\n"
               "                 [--spawns <file>]  (bang spawn NPC theo zone, lap lai duoc; tools/unity_extract/export_spawns.py)\n"
+              "                 [--no-collision] [--no-navmesh] [--nav-cell M] [--nav-agent R,H,CLIMB,SLOPE]  (collision BVH + navmesh Recast/Detour)\n"
               "--input lap lai duoc. Moi file .glb/.gltf -> 1 scene (zone) -> <output>/<zone>.pak; asset >= 2 zone dung\n"
               "-> <output>/<name>_shared.pak; kem <output>/<name>.manifest (mac dinh name = ten file/thu muc dau).");
 }
@@ -131,6 +132,20 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName, std::vector<
         } else if (!std::strcmp(a, "--spawns")) {
             if (!next(v)) return false;
             o.spawns.push_back(v);
+        } else if (!std::strcmp(a, "--no-collision")) {
+            o.collision = false;
+        } else if (!std::strcmp(a, "--no-navmesh")) {
+            o.navmesh = false;
+        } else if (!std::strcmp(a, "--nav-cell")) {
+            if (!next(v)) return false;
+            o.navCell = static_cast<f32>(std::atof(v.c_str()));
+        } else if (!std::strcmp(a, "--nav-agent")) {
+            if (!next(v)) return false;
+            if (std::sscanf(v.c_str(), "%f,%f,%f,%f", &o.navAgentRadius, &o.navAgentHeight, &o.navAgentClimb,
+                            &o.navAgentSlope) < 2) {
+                std::fprintf(stderr, "--nav-agent can R,H[,CLIMB[,SLOPE]]\n");
+                return false;
+            }
         } else if (!std::strcmp(a, "--texture-dir")) {
             if (!next(o.textureDir)) return false;
         } else if (!std::strcmp(a, "--help") || !std::strcmp(a, "-h")) {
@@ -325,6 +340,14 @@ int main(int argc, char** argv) {
         const SpawnCookStats& ss = cooker.spawnStats();
         TE_LOG_INFO("cooker", "spawn: %u bang, %u NPC (%u theo nhiem vu); do nen %u (%u tren san), %u khong do", ss.tables,
                     ss.entries, ss.gated, ss.grounded, ss.onFloor, ss.noGround);
+    }
+    if (cooker.physicsStats().zones) {
+        const PhysicsCookStats& ps = cooker.physicsStats();
+        TE_LOG_INFO("cooker", "physics: %u zone; collision %u shape, %u instance (%u bo vi nho), %u tam giac, %.1f MB (%.0f ms); "
+                    "navmesh %u poly, %u dinh, %.1f KB (%.0f ms)",
+                    ps.zones, ps.shapes, ps.instances, ps.instancesSkipped, ps.triangles,
+                    static_cast<f64>(ps.collisionBytes) / 1e6, ps.collisionMs, ps.navPolys, ps.navVertices,
+                    static_cast<f64>(ps.navBytes) / 1e3, ps.navMs);
     }
     if (rep.mesh.skeletons || rep.mesh.animations) {
         TE_LOG_INFO("cooker", "skin: %u skeleton (toi da %u joint), %u renderable skinned; %u clip, %u track, %u frame "

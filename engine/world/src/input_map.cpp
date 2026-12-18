@@ -1,6 +1,7 @@
 #include <te/world/input_map.h>
 
 #include <te/core/log.h>
+#include <te/core/math/math.h>
 
 namespace te::world {
 
@@ -54,6 +55,15 @@ void InputMap::bindMouseButton(u16 action, u8 button) {
     add(b);
 }
 
+void InputMap::bindMouseClick(u16 action, u8 button, f32 clickSlop) {
+    InputBinding b;
+    b.action = action;
+    b.source = InputSource::MouseClick;
+    b.button = static_cast<i8>(button < 3 ? button : 0);
+    b.scale = clickSlop;
+    add(b);
+}
+
 void InputMap::bindTouch(u16 action, InputSource source, f32 scale) {
     if (source < InputSource::TouchDragX) {
         TE_LOG_WARN("world", "InputMap: bindTouch can nguon Touch*");
@@ -83,10 +93,13 @@ void InputMap::update(const platform::InputState* keys, const platform::TouchGes
     auto keyDown = [&](KeyCode k) { return keys && k != KeyCode::Unknown && keys->keyDown[static_cast<usize>(k)]; };
     auto keyPressed = [&](KeyCode k) { return keys && k != KeyCode::Unknown && keys->keyPressed[static_cast<usize>(k)]; };
     // chuot: nut "pressed" = xuong frame nay (InputState khong co canh len -> theo doi tai day)
-    bool mousePressed[3] = {false, false, false};
+    bool mousePressed[3] = {false, false, false}, mouseClicked[3] = {false, false, false};
     for (int i = 0; i < 3; ++i) {
         const bool d = keys && keys->mouseDown[i];
         mousePressed[i] = d && !m_mouseWas[i];
+        if (mousePressed[i]) m_mouseMoved[i] = 0.0f;
+        if (d && keys) m_mouseMoved[i] += te::abs(keys->mouseDx) + te::abs(keys->mouseDy);
+        mouseClicked[i] = !d && m_mouseWas[i]; // nha nut frame nay (slop kiem tra theo binding)
         m_mouseWas[i] = d;
     }
     for (usize i = 0; i < m_bindings.size(); ++i) {
@@ -122,13 +135,26 @@ void InputMap::update(const platform::InputState* keys, const platform::TouchGes
             if (keys && b.button >= 0 && keys->mouseDown[b.button]) s.down = true;
             if (b.button >= 0 && mousePressed[b.button]) s.pressed = true;
             break;
+        case InputSource::MouseClick:
+            if (keys && b.button >= 0 && mouseClicked[b.button] && m_mouseMoved[b.button] <= b.scale) {
+                s.pressed = s.down = true;
+                s.x = keys->mouseX;
+                s.y = keys->mouseY;
+            }
+            break;
         case InputSource::TouchDragX: if (touch) s.value += touch->dragDx / w * b.scale; break;
         case InputSource::TouchDragY: if (touch) s.value += touch->dragDy / h * b.scale; break;
         case InputSource::TouchPanX: if (touch) s.value += touch->panDx / w * b.scale; break;
         case InputSource::TouchPanY: if (touch) s.value += touch->panDy / h * b.scale; break;
         case InputSource::TouchPinch: if (touch) s.value += touch->pinch * b.scale; break;
-        case InputSource::TouchTap: if (touch && touch->taps == 1) s.pressed = s.down = true; break;
-        case InputSource::TouchDoubleTap: if (touch && touch->taps == 2) s.pressed = s.down = true; break;
+        case InputSource::TouchTap:
+        case InputSource::TouchDoubleTap:
+            if (touch && touch->taps == (b.source == InputSource::TouchTap ? 1u : 2u)) {
+                s.pressed = s.down = true;
+                s.x = touch->tapX;
+                s.y = touch->tapY;
+            }
+            break;
         }
     }
 }

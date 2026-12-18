@@ -214,6 +214,7 @@ Xem chi tiết kỹ thuật ở [03-rendering-mobile.md](03-rendering-mobile.md)
 - **Collision core (tự viết, bắt buộc):** capsule controller vs (heightfield terrain + triangle BVH static + AABB dynamic), raycast/spherecast, trigger volume, layer mask. Deterministic (dùng trong prediction).
 - **Detour** navmesh: pathfinding, crowd avoidance nhẹ (hoặc tắt), tile streaming theo world cell. Navmesh cook bằng Recast offline, **chia sẻ file với server**.
 - **Jolt (module tuỳ chọn, tier Mid+):** ragdoll, vật rơi/phá huỷ trang trí, cloth-lite bằng Jolt soft body giới hạn. Không chạy trên tier Low.
+- *Đã làm (`te/physics/`):* `CollisionMesh` (asset `collision/<zone>`: shape mesh duy nhất đỉnh i16 + BVH tam giác, instance + BVH trên; ray + truy vấn hộp), `moveCapsule` (đẩy ra khỏi tam giác, bước bậc qua `stepHeight`, bám nền tia xuống), `nav::NavMesh` (Detour 1 tile/zone, cook Recast trong cooker). Chưa: heightfield riêng (terrain đi qua BVH tam giác), trigger, crowd, tile streaming.
 
 ### 4.9 `vfx/` (particles & effects)
 

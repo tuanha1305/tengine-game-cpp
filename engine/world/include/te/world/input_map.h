@@ -15,12 +15,13 @@ enum class InputSource : u8 {
     MouseY,      // mouseDy * scale
     MouseWheel,  // wheel * scale
     MouseButton, // down/pressed theo nut
+    MouseClick,  // nut xuong roi nha, di chuyen <= clickSlop px -> pressed + x/y (khong lan voi keo)
     TouchDragX,  // 1 ngon keo: dx / be rong man hinh * scale
     TouchDragY,
     TouchPanX, // 2 ngon keo: dx / be rong * scale
     TouchPanY,
     TouchPinch,     // ln ty le * scale (> 0 mo ra)
-    TouchTap,       // cham don -> pressed
+    TouchTap,       // cham don -> pressed + x/y
     TouchDoubleTap, // cham doi -> pressed
 };
 
@@ -37,6 +38,7 @@ struct ActionState {
     f32 value = 0.0f;     // truc cong don trong frame
     bool down = false;    // dang giu (phim/nut)
     bool pressed = false; // vua nhan trong frame (phim/nut/cham)
+    f32 x = 0.0f, y = 0.0f; // vi tri con tro (px) khi pressed tu MouseClick/TouchTap
 };
 
 class InputMap {
@@ -48,6 +50,8 @@ public:
     // axis = MouseX / MouseY / MouseWheel.
     TE_API void bindMouseAxis(u16 action, InputSource axis, f32 scale, i8 requireButton = -1);
     TE_API void bindMouseButton(u16 action, u8 button);
+    // Click = xuong + nha cung nut, con tro di <= clickSlop px (keo xoay camera khong thanh click).
+    TE_API void bindMouseClick(u16 action, u8 button, f32 clickSlop = 6.0f);
     // source = TouchDragX/Y, TouchPanX/Y, TouchPinch, TouchTap, TouchDoubleTap.
     TE_API void bindTouch(u16 action, InputSource source, f32 scale = 1.0f);
     TE_API void clear();
@@ -66,6 +70,7 @@ private:
     Vector<InputBinding> m_bindings;
     ActionState m_state[kMaxActions];
     bool m_mouseWas[3] = {false, false, false};
+    f32 m_mouseMoved[3] = {0.0f, 0.0f, 0.0f}; // px di chuyen tu luc nut xuong
 };
 
 } // namespace te::world

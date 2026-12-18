@@ -1,4 +1,5 @@
 #pragma once
+#include "cook_physics.h"
 #include "cook_spawns.h"
 #include "cook_texture.h"
 #include "cook_types.h"
@@ -30,12 +31,14 @@ public:
         return false;
     }
     SpawnCookStats& spawnStats() { return m_spawnStats; }
+    const PhysicsCookStats& physicsStats() const { return m_physicsStats; }
 
 private:
     const Options& m_opt;
     const std::vector<SpawnSource>* m_spawns = nullptr;
     std::vector<std::string> m_spawnZonesDone;
     SpawnCookStats m_spawnStats;
+    PhysicsCookStats m_physicsStats;
     TextureEncoder& m_texEncoder;
     HashMap<u64, resource::AssetId> m_textureByHash; // pixelHash -> asset id
     HashMap<u64, resource::AssetId> m_meshByHash;    // contentHash -> asset id

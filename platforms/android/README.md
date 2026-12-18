@@ -68,8 +68,9 @@ GLES3), 185 draw call, 7,3 MB texture ASTC nạp thẳng (`caps.astc = 1`). Lớ
 giải nén ASTC trên host; GLES3 báo 15,6 MB (số thật của máy ARM).
 
 Touch (`te/platform/touch.h`, `AndroidHost::touchEvents()` từ `GameActivityMotionEvent`): 1 ngón kéo = xoay (đi bộ:
-nhìn), 2 ngón pinch = zoom (đi bộ: lên/xuống), 2 ngón kéo = dời mục tiêu, chạm = bật/tắt tự xoay, chạm đôi = orbit ↔
-đi bộ. `TouchGesture` không phụ thuộc nền (test `test_platform_touch.cpp`); thử trên MuMu qua `adb shell input
+nhìn), 2 ngón pinch = zoom (đi bộ: lên/xuống), 2 ngón kéo = dời mục tiêu, chạm = đi tới chỗ chạm khi có người chơi
+(zone có `collision/navmesh`, mặc định `npc_duanyu1year`), không có người chơi thì bật/tắt tự xoay; chạm đôi = orbit ↔
+đi bộ. Host chỉ đưa `TouchGestureFrame` (có `tapX/tapY`), `ViewerApp` map qua `world::InputMap`. `TouchGesture` không phụ thuộc nền (test `test_platform_touch.cpp`); thử trên MuMu qua `adb shell input
 swipe/tap` (pinch chưa giả lập được, chỉ có test đơn vị).
 
 Lưu ý: CI job Android chỉ build thư viện engine bằng CMake thuần (không Gradle, không prefab) → host

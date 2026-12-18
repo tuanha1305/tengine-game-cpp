@@ -90,6 +90,8 @@ void TouchGesture::feed(const TouchEvent& e, f64 timeSec) {
             if (m_pendingTap && timeSec - m_pendingTapTime <= static_cast<f64>(m_cfg.doubleTapSec) &&
                 std::sqrt(tx * tx + ty * ty) <= m_cfg.tapSlop * 2.0f) {
                 m_acc.taps = 2;
+                m_acc.tapX = e.x;
+                m_acc.tapY = e.y;
                 m_pendingTap = false;
             } else {
                 m_pendingTap = true;
@@ -112,6 +114,8 @@ TouchGestureFrame TouchGesture::take(f64 timeSec) {
         m_pendingTap = false;
         if (m_acc.taps == 0) {
             m_acc.taps = 1;
+            m_acc.tapX = m_tapX;
+            m_acc.tapY = m_tapY;
         }
     }
     m_acc.fingers = m_count;

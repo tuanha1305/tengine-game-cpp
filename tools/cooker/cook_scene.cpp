@@ -82,6 +82,20 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
             m_spawnZonesDone.push_back(sp.zone);
         }
     }
+    // --- 2c. collision + navmesh cua zone (tam giac goc, truoc atlas/merge); scene prefab (co skin) khong can ---
+    if ((m_opt.collision || m_opt.navmesh) && scene.skinnedPrimitives == 0 && scene.skins.empty()) {
+        PhysicsCookOptions po;
+        po.collision = m_opt.collision;
+        po.navmesh = m_opt.navmesh;
+        po.navCellSize = m_opt.navCell;
+        po.agentRadius = m_opt.navAgentRadius;
+        po.agentHeight = m_opt.navAgentHeight;
+        po.agentMaxClimb = m_opt.navAgentClimb;
+        po.agentMaxSlopeDeg = m_opt.navAgentSlope;
+        if (!cookZonePhysics(scene, matClass, po, pak, m_physicsStats)) {
+            return false;
+        }
+    }
     // --- 3. atlas: gop material cung shader class, remap UV (them anh/material moi vao scene) ---
     if (m_opt.atlas) {
         AtlasOptions ao;

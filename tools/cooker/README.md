@@ -199,6 +199,27 @@ NPC nhiều part (thân + vũ khí/tóc/thú cưỡi, part cứng gắn xương,
 `inject_clips.py --part/--part-bone/--root-transform/--texture` ghép thành 1 GLB trước khi cook. Chưa làm: NPC kiểu người
 chơi (thân `close_*` không có trong `resource3d`), điểm navigation.
 
+## Collision + navmesh theo zone (`cook_physics.cpp`)
+
+Mỗi zone (scene không có skin) mặc định cook thêm 2 asset từ tam giác **gốc** (trước atlas/merge) của material opaque /
+alpha_test, không sky, không skin; instance (node) có cạnh dài nhất < 0,5 m bị bỏ (đồ vật nhỏ), terrain `splat` luôn giữ:
+
+- **`collision/<zone>`** (`AssetType::Collision`, `CollisionHeader`): shape = mesh duy nhất (đỉnh i16 chuẩn hoá trong hộp
+  shape 8 B, chỉ số u32, BVH tam giác lá ≤ 8) + instance (world, inverse, hộp thế giới, layer `Static|Terrain`) + BVH
+  instance lá ≤ 4. Runtime `physics::CollisionMesh` (`te/physics/collision_mesh.h`): `raycast` (t theo đơn vị dir, 2 mặt),
+  `queryTriangles(hộp)` cho capsule controller (`moveCapsule`). `buildCollisionMesh` nằm trong module physics nên test và
+  cooker dùng chung.
+- **`navmesh/<zone>`** (`AssetType::NavMesh`, `NavMeshHeader` + 1 tile `dtCreateNavMeshData`): Recast với ô `--nav-cell`
+  0,3 m, cao ô 0,2 m, agent `--nav-agent R,H,CLIMB,SLOPE` mặc định 0,4 / 1,8 / 0,5 / 45°; tam giác đi được = |pháp tuyến.y|
+  ≥ cos(dốc) (2 mặt), lọc ledge/low-height chuẩn, erode theo bán kính, region watershed, contour 1,3 ô, ≤ 6 đỉnh/poly,
+  detail 6 ô / 1 ô cao. Giới hạn 1 tile: < 65535 đỉnh/poly (zone lớn hơn → tăng `--nav-cell`). Runtime `nav::NavMesh`
+  (`te/physics/navmesh.h`).
+
+`--no-collision` / `--no-navmesh` tắt. `PakSetWriter` xếp 2 asset vào pak của zone như bảng spawn. `008_SZ`: collision 162
+shape / 163k tam giác / 1205 instance (48 bỏ vì nhỏ) 6,5 MB (0,2 s); navmesh 1001×1061 ô ← 788k tam giác (có instance) →
+3577 poly / 7372 đỉnh, 581 KB (1,9 s). Fixture `ground.glb`: ctest `te_cooker_ground_physics` (1 shape 6 tam giác, 16 poly;
+sàn y = 1 là đảo riêng vì cao hơn `CLIMB`), `test_physics.cpp` đọc pak này qua fixture ctest `ground_pak`.
+
 ## Chưa làm (theo docs/06 §7)
 
 ETC2 (chỉ khi cần), pad non-pow2, primitive Unity mặc định, nén clip (ozz) + clip từ UnityFS, instanced skinning,

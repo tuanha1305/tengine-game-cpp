@@ -10,10 +10,20 @@
 
 namespace te::platform {
 
+namespace {
+// GameActivity mac dinh chi nhan SOURCE_TOUCHSCREEN; gia lap PC (MuMu...) gui cham nhanh thanh click chuot (SOURCE_MOUSE)
+// -> nhan ca chuot/stylus (lop pointer) de tap toi duoc app.
+bool motionFilter(const GameActivityMotionEvent* ev) {
+    const u32 src = static_cast<u32>(ev->source);
+    return (src & static_cast<u32>(AINPUT_SOURCE_TOUCHSCREEN | AINPUT_SOURCE_MOUSE | AINPUT_SOURCE_STYLUS)) != 0u;
+}
+} // namespace
+
 AndroidHost::AndroidHost(android_app* app) : m_app(app) {
     TE_ASSERT(app);
     app->userData = this;
     app->onAppCmd = &AndroidHost::onAppCmd;
+    android_app_set_motion_event_filter(app, &motionFilter);
 }
 
 AndroidHost::~AndroidHost() {

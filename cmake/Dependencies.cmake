@@ -108,6 +108,25 @@ CPMAddPackage(
   OPTIONS "ENTT_INSTALL OFF" "ENTT_BUILD_TESTING OFF" "ENTT_BUILD_DOCS OFF")
 
 # ---------------------------------------------------------------------------
+# Recast/Detour (docs/02 §4.8): Detour cho runtime (navmesh query), Recast chi cooker dung (dung navmesh offline).
+# Khong exception/RTTI, cap phat qua dtAlloc (malloc).
+# ---------------------------------------------------------------------------
+CPMAddPackage(
+  NAME recastnavigation
+  GITHUB_REPOSITORY recastnavigation/recastnavigation
+  GIT_TAG v1.6.0
+  SYSTEM YES
+  OPTIONS "RECASTNAVIGATION_DEMO OFF" "RECASTNAVIGATION_TESTS OFF" "RECASTNAVIGATION_EXAMPLES OFF"
+          "RECASTNAVIGATION_STATIC ON" "BUILD_SHARED_LIBS OFF" "CMAKE_POLICY_VERSION_MINIMUM 3.10")
+if(recastnavigation_ADDED)
+  foreach(t Recast Detour DetourCrowd DetourTileCache DebugUtils)
+    if(TARGET ${t})
+      set_target_properties(${t} PROPERTIES FOLDER "third_party" POSITION_INDEPENDENT_CODE ON)
+    endif()
+  endforeach()
+endif()
+
+# ---------------------------------------------------------------------------
 # Tool offline (cooker): cgltf (header-only), stb_image (header-only), meshoptimizer.
 # ---------------------------------------------------------------------------
 if(TE_BUILD_TOOLS AND TE_HOST_DESKTOP)

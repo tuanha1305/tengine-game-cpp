@@ -12,6 +12,7 @@ add_executable(te_tests
   test_texture_decode.cpp
   test_renderer_scene.cpp
   test_animation.cpp
+  test_physics.cpp
   test_world_core.cpp
   test_world_npc.cpp
   test_runtime_engine.cpp
@@ -28,7 +29,8 @@ target_compile_options(te_test_flags INTERFACE
   # doctest::Approx nhan double; test dung f32
   "$<$<CXX_COMPILER_ID:Clang,AppleClang,GNU>:-Wno-double-promotion>"
 )
-target_compile_definitions(te_tests PRIVATE DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS)
+target_compile_definitions(te_tests PRIVATE DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
+  TE_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}")
 target_link_libraries(te_tests PRIVATE te::compiler_flags te_test_flags te::runtime doctest::doctest)
 target_include_directories(te_tests SYSTEM PRIVATE ${doctest_SOURCE_DIR})
 set_target_properties(te_tests PROPERTIES FOLDER "tests")
@@ -50,8 +52,18 @@ if(TARGET te_cooker)
             --spawns ${CMAKE_SOURCE_DIR}/tests/assets/spawns/ground.txt
             --output ${CMAKE_BINARY_DIR}/cooked_test/ground_spawns --name ground --source-class production --platform desktop
             --texture-format rgba8 --no-hlod --no-pvs)
-  set_tests_properties(te_cooker_ground_spawns PROPERTIES
+  set_tests_properties(te_cooker_ground_spawns PROPERTIES FIXTURES_SETUP ground_pak
                        PASS_REGULAR_EXPRESSION "spawn 'spawns/ground': 4 NPC .* \\(1 theo nhiem vu\\); do nen 3 \\(1 tren san\\), 0 khong do, 6 tam giac")
+  # cung lan cook: collision/ground (1 shape 6 tam giac) + navmesh/ground (Recast: dat 40 m + san + mai -> >= 10 poly);
+  # te_tests (test_physics.cpp) doc pak nay qua fixture ground_pak
+  add_test(NAME te_cooker_ground_physics
+    COMMAND te_cooker --input ${CMAKE_SOURCE_DIR}/tests/assets/gltf/ground.glb --input ${CMAKE_SOURCE_DIR}/tests/assets/gltf/Fox.glb
+            --spawns ${CMAKE_SOURCE_DIR}/tests/assets/spawns/ground.txt
+            --output ${CMAKE_BINARY_DIR}/cooked_test/ground_physics --name ground --source-class production --platform desktop
+            --texture-format rgba8 --no-hlod --no-pvs)
+  set_tests_properties(te_cooker_ground_physics PROPERTIES
+                       PASS_REGULAR_EXPRESSION "physics: 1 zone; collision 1 shape, 1 instance \\(0 bo vi nho\\), 6 tam giac, .*; navmesh [1-9][0-9]* poly")
+  set_tests_properties(te_tests PROPERTIES FIXTURES_REQUIRED ground_pak)
 endif()
 
 # unity_extract: ghep clip JSON (dinh dang lacduong-threejs) + part vao GLB co skin, roi cooker phai giu node to tien co animation

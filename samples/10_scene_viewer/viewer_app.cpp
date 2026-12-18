@@ -167,6 +167,28 @@ bool ViewerApp::initScene(const char* sceneName) {
     m_rig.distance = radius * (m_distScale > 0.0f ? m_distScale : (m_clips.empty() ? 0.55f : 2.2f));
     m_near = max(0.1f, radius * 0.002f);
     m_rig.minDistance = m_near * 4.0f;
+    // collision + navmesh cua zone; nguoi choi tai tam orbit, camera theo sau
+    const bool zonePhysics = m_world.loadZonePhysics(sceneName);
+    if (m_playerPrefab && m_playerPrefab[0] && zonePhysics) {
+        char ppath[256];
+        std::snprintf(ppath, sizeof(ppath), "scenes/%s", m_playerPrefab);
+        const resource::AssetId pid = resource::makeAssetId(ppath);
+        if (!m_res.hasAsset(pid) && m_useManifest) m_res.mountScenePaks(pid);
+        if (m_res.hasAsset(pid)) {
+            world::CharacterDesc cd;
+            cd.prefab = m_playerPrefab;
+            cd.player = true;
+            m_player = m_world.createCharacter("player", cd, m_rig.target, m_rig.yaw + kPi);
+            if (world::valid(m_player)) {
+                m_autoRotate = false;
+                if (m_distScale <= 0.0f) m_rig.distance = 7.0f;
+                m_rig.pitch = 0.3f;
+                if (m_syncLoad) m_renderer.waitScene();
+            }
+        } else {
+            TE_LOG_WARN("sample", "nguoi choi: khong co '%s' trong pak (--no-player de tat)", ppath);
+        }
+    }
     world::CameraComponent cc;
     cc.fovYRad = radians(55.0f);
     cc.nearZ = m_near;
@@ -202,6 +224,30 @@ void ViewerApp::bindInput() {
     m_input.bindTouch(PanRight, InputSource::TouchPanX, 25.0f);
     m_input.bindTouch(ToggleAutoRotate, InputSource::TouchTap);
     m_input.bindTouch(ToggleWalk, InputSource::TouchDoubleTap);
+    m_input.bindMouseClick(Click, 0, 6.0f); // click khong keo = di toi (co nguoi choi)
+    m_input.bindTouch(Click, InputSource::TouchTap);
+}
+
+bool ViewerApp::clickToMove(f32 px, f32 py, u32 width, u32 height) {
+    if (!world::valid(m_player) || !m_world.registry().valid(m_player)) return false;
+    const world::WorldTransform& cw = m_world.registry().get<world::WorldTransform>(m_camera);
+    const world::CameraComponent& cc = m_world.registry().get<world::CameraComponent>(m_camera);
+    const f32 w = static_cast<f32>(width ? width : 1u), h = static_cast<f32>(height ? height : 1u);
+    const f32 ndcX = px / w * 2.0f - 1.0f, ndcY = 1.0f - py / h * 2.0f;
+    const f32 th = te::tan(cc.fovYRad * 0.5f);
+    const float3 dir = normalize(cw.forward() + cw.right() * (ndcX * th * w / h) + cw.up() * (ndcY * th));
+    const float3 playerPos = m_world.registry().get<world::LocalTransform>(m_player).position;
+    float3 hit;
+    if (!m_world.pickGround(cw.position(), dir, 2000.0f, hit, playerPos.y)) {
+        TE_LOG_INFO("sample", "click (%.0f, %.0f): khong trung dat", static_cast<f64>(px), static_cast<f64>(py));
+        return false;
+    }
+    const bool ok = m_world.moveTo(m_player, hit);
+    const world::NavAgent& ag = m_world.registry().get<world::NavAgent>(m_player);
+    TE_LOG_INFO("sample", "click (%.0f, %.0f) -> dat (%.1f, %.1f, %.1f): %s (%u diem, cach %.1f m)", static_cast<f64>(px),
+                static_cast<f64>(py), static_cast<f64>(hit.x), static_cast<f64>(hit.y), static_cast<f64>(hit.z),
+                ok ? "di" : "khong co duong", ag.count, static_cast<f64>(length(hit - playerPos)));
+    return ok;
 }
 
 void ViewerApp::playClip(u32 index) {
@@ -269,8 +315,18 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
 
     // input tho -> hanh dong -> OrbitRig -> LocalTransform camera entity -> world update -> SceneCamera
     m_input.update(in.keys, in.touch, static_cast<f32>(width), static_cast<f32>(height));
-    if (m_input.pressed(ToggleAutoRotate)) {
+    ++m_frame;
+    const bool hasPlayer = world::valid(m_player) && m_world.registry().valid(m_player);
+    if (hasPlayer && m_input.pressed(Click)) {
+        clickToMove(m_input.state(Click).x, m_input.state(Click).y, width, height);
+    } else if (m_input.pressed(ToggleAutoRotate)) {
         m_autoRotate = !m_autoRotate;
+    }
+    if (hasPlayer && m_hasGoto && m_frame == 10) {
+        const bool ok = m_world.moveTo(m_player, m_goto);
+        TE_LOG_INFO("sample", "goto (%.1f, %.1f, %.1f): %s (%u diem)", static_cast<f64>(m_goto.x), static_cast<f64>(m_goto.y),
+                    static_cast<f64>(m_goto.z), ok ? "di" : "khong co duong",
+                    m_world.registry().get<world::NavAgent>(m_player).count);
     }
     if (m_input.pressed(NextAnim)) {
         playClip(m_clipCursor + 1);
@@ -288,8 +344,14 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     m_rig.rotate(m_input.axis(OrbitX), m_input.axis(OrbitY));
     m_rig.zoom(m_input.axis(Zoom));
     m_rig.pan(m_input.axis(PanForward) * m_rig.distance * 0.02f, m_input.axis(PanRight) * m_rig.distance * 0.02f);
-    world::setLocal(m_world.registry(), m_camera, m_rig.transform());
     m_world.update(dt);
+    if (hasPlayer && !m_rig.walk) { // camera theo nguoi choi (sau khi world di chuyen)
+        m_rig.target = m_world.registry().get<world::LocalTransform>(m_player).position + float3(0.0f, 1.5f, 0.0f);
+    }
+    world::setLocal(m_world.registry(), m_camera, m_rig.transform());
+    if (hasPlayer) {
+        world::updateTransforms(m_world.registry()); // camera entity: transform ngay frame nay
+    }
     renderer::SceneCamera cam;
     const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height ? height : 1u);
     m_world.buildSceneCamera(m_camera, aspect, cam);
@@ -357,12 +419,22 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
 void ViewerApp::logStats() const {
     const renderer::SceneRenderStats& s = m_renderer.stats();
     const DeviceStats& d = m_dev->stats();
+    char playerText[160] = "";
+    if (world::valid(m_player) && m_world.registry().valid(m_player)) {
+        const float3 p = m_world.registry().get<world::LocalTransform>(m_player).position;
+        const world::Locomotion& lo = m_world.registry().get<world::Locomotion>(m_player);
+        const world::CharacterBody& body = m_world.registry().get<world::CharacterBody>(m_player);
+        const char* st[3] = {"idle", "walk", "run"};
+        std::snprintf(playerText, sizeof(playerText), " | player (%.1f, %.1f, %.1f) %.1f m/s %s%s", static_cast<f64>(p.x),
+                      static_cast<f64>(p.y), static_cast<f64>(p.z), static_cast<f64>(lo.speed), lo.state < 3 ? st[lo.state] : "-",
+                      body.grounded ? "" : " (roi)");
+    }
     TE_LOG_INFO("sample",
                 "visible %u/%u | draw %u | instance %u | tri %llu | lod %u/%u/%u/%u | cull %.2f ms record %.2f ms | "
                 "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f, xoa %u) | pipelines %u | dev buf %.1f tex %.1f MB | "
                 "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u, %u o nhom, %u bi che, PVS loai %u | "
                 "skin %u (%u anim, %u lod, %u dung, %.2f ms) draw skin %u | npc %u/%u (an %u) | world %u entity, %u transform, "
-                "%u root dong bo, %.2f ms | RSS %.0f MB",
+                "%u root dong bo, %.2f ms%s | RSS %.0f MB",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
@@ -373,7 +445,7 @@ void ViewerApp::logStats() const {
                 s.skins, s.skinsAnimated, s.skinsLod, s.skinsFrozen, s.animMs, s.skinnedDraws,
                 m_world.npcs().stats().spawned, m_world.npcs().stats().entries, m_world.npcs().stats().hiddenQuest,
                 m_world.stats().entities, m_world.stats().transformsUpdated, m_world.stats().sceneRootsSynced,
-                m_world.stats().updateMs, static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
+                m_world.stats().updateMs, playerText, static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
 }
 
 void ViewerApp::setQuests(const char* spec) {

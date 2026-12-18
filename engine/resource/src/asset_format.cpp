@@ -13,6 +13,8 @@ const char* assetTypeName(AssetType t) {
     case AssetType::Skeleton: return "skeleton";
     case AssetType::Animation: return "animation";
     case AssetType::SpawnTable: return "spawn_table";
+    case AssetType::Collision: return "collision";
+    case AssetType::NavMesh: return "navmesh";
     default: return "unknown";
     }
 }

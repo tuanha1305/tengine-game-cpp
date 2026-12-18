@@ -53,6 +53,14 @@ public:
         m_targetOverride = t;
         m_hasTargetOverride = true;
     }
+    // Nguoi choi: prefab "scenes/<prefab>" (mac dinh npc_duanyu1year) dat tai tam orbit, bam nen; camera theo sau;
+    // click/cham xuong dat = di toi do (navmesh/<scene>). nullptr = tat. Can collision/navmesh cua zone trong pak.
+    void setPlayer(const char* prefab) { m_playerPrefab = prefab; }
+    // Tu dong ra lenh di toi (x,y,z) o frame 10 (kiem tra click-to-move khong can chuot).
+    void setGoto(te::float3 p) {
+        m_goto = p;
+        m_hasGoto = true;
+    }
     bool init(te::rhi::Device* dev, te::Span<const char* const> pakPaths, const char* sceneName);
     // Manifest bo pak theo zone: chi mount pak ma zone can; --scene2 mount them pak zone 2 va go pak zone 1.
     bool initWithManifest(te::rhi::Device* dev, const char* manifestPath, const char* sceneName);
@@ -72,7 +80,8 @@ public:
     void logStats() const;
 
 private:
-    enum Action : te::u16 { OrbitX, OrbitY, Zoom, PanForward, PanRight, ToggleAutoRotate, ToggleWalk, NextAnim };
+    enum Action : te::u16 { OrbitX, OrbitY, Zoom, PanForward, PanRight, ToggleAutoRotate, ToggleWalk, NextAnim, Click };
+    bool clickToMove(te::f32 px, te::f32 py, te::u32 width, te::u32 height);
     void bindInput();
     void ensureDepth(te::u32 w, te::u32 h);
     void playClip(te::u32 index);
@@ -110,6 +119,11 @@ private:
     te::world::OrbitRig m_rig;
     te::world::Entity m_sceneEntity = te::world::kNullEntity;
     te::world::Entity m_camera = te::world::kNullEntity;
+    te::world::Entity m_player = te::world::kNullEntity;
+    const char* m_playerPrefab = "npc_duanyu1year";
+    te::float3 m_goto;
+    bool m_hasGoto = false;
+    te::u32 m_frame = 0;
     struct QuestEntry {
         te::u32 id;
         te::world::QuestInfo info;

@@ -184,6 +184,10 @@ extern "C" void android_main(android_app* androidApp) {
         clock.tick();
         const f32 dt = static_cast<f32>(clock.elapsed - lastT);
         lastT = clock.elapsed;
+        for (const platform::TouchEvent& te : host.touchEvents()) {
+            TE_LOG_DEBUG("sample", "touch ev: id %d phase %d (%.0f, %.0f) t %.3f", te.id, static_cast<int>(te.phase),
+                        static_cast<double>(te.x), static_cast<double>(te.y), clock.elapsed);
+        }
         gesture.feed(host.touchEvents(), clock.elapsed);
         const platform::TouchGestureFrame g = gesture.take(clock.elapsed);
         ViewerFrameInput vi; // cu chi cham map trong ViewerApp (InputMap, chuan hoa theo kich thuoc man hinh)

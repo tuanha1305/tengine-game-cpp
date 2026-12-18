@@ -271,6 +271,87 @@ struct AnimationView {
 };
 
 
+struct CollisionView {
+    const CollisionHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static CollisionView parse(Span<const u8> b) noexcept {
+        CollisionView v;
+        if (!detail::checkHeader(b, AssetType::Collision, sizeof(CollisionHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const CollisionHeader*>(b.data());
+        auto fits = [&](u32 off, u64 count, usize elem, u32 align) {
+            return (off % align) == 0 && static_cast<u64>(off) + count * elem <= b.size();
+        };
+        if (!fits(h->shapesOffset, h->shapeCount, sizeof(CollisionShape), 4) ||
+            !fits(h->instancesOffset, h->instanceCount, sizeof(CollisionInstance), 4) ||
+            !fits(h->verticesOffset, h->vertexCount, sizeof(CollisionVertex), 2) ||
+            !fits(h->indicesOffset, h->indexCount, sizeof(u32), 4) ||
+            !fits(h->nodesOffset, h->nodeCount, sizeof(CollisionBvhNode), 4) ||
+            !fits(h->topNodesOffset, h->topNodeCount, sizeof(CollisionBvhNode), 4) ||
+            !fits(h->instanceOrderOffset, h->instanceCount, sizeof(u32), 4)) {
+            return v;
+        }
+        const auto* sh = reinterpret_cast<const CollisionShape*>(b.data() + h->shapesOffset);
+        for (u32 i = 0; i < h->shapeCount; ++i) {
+            if (static_cast<u64>(sh[i].vertexOffset) + sh[i].vertexCount > h->vertexCount ||
+                static_cast<u64>(sh[i].indexOffset) + static_cast<u64>(sh[i].triangleCount) * 3 > h->indexCount ||
+                static_cast<u64>(sh[i].nodeOffset) + sh[i].nodeCount > h->nodeCount) {
+                return v;
+            }
+        }
+        const auto* in = reinterpret_cast<const CollisionInstance*>(b.data() + h->instancesOffset);
+        for (u32 i = 0; i < h->instanceCount; ++i) {
+            if (in[i].shape >= h->shapeCount) return v;
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    Span<const CollisionShape> shapes() const noexcept {
+        return {reinterpret_cast<const CollisionShape*>(blob.data() + header->shapesOffset), header->shapeCount};
+    }
+    Span<const CollisionInstance> instances() const noexcept {
+        return {reinterpret_cast<const CollisionInstance*>(blob.data() + header->instancesOffset), header->instanceCount};
+    }
+    Span<const CollisionVertex> vertices() const noexcept {
+        return {reinterpret_cast<const CollisionVertex*>(blob.data() + header->verticesOffset), header->vertexCount};
+    }
+    Span<const u32> indices() const noexcept {
+        return {reinterpret_cast<const u32*>(blob.data() + header->indicesOffset), header->indexCount};
+    }
+    Span<const CollisionBvhNode> nodes() const noexcept {
+        return {reinterpret_cast<const CollisionBvhNode*>(blob.data() + header->nodesOffset), header->nodeCount};
+    }
+    Span<const CollisionBvhNode> topNodes() const noexcept {
+        return {reinterpret_cast<const CollisionBvhNode*>(blob.data() + header->topNodesOffset), header->topNodeCount};
+    }
+    Span<const u32> instanceOrder() const noexcept {
+        return {reinterpret_cast<const u32*>(blob.data() + header->instanceOrderOffset), header->instanceCount};
+    }
+};
+
+struct NavMeshView {
+    const NavMeshHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static NavMeshView parse(Span<const u8> b) noexcept {
+        NavMeshView v;
+        if (!detail::checkHeader(b, AssetType::NavMesh, sizeof(NavMeshHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const NavMeshHeader*>(b.data());
+        if ((h->dataOffset & 7u) || h->dataSize == 0 || static_cast<u64>(h->dataOffset) + h->dataSize > b.size()) {
+            return v;
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    Span<const u8> data() const noexcept { return {blob.data() + header->dataOffset, header->dataSize}; }
+};
+
 struct SpawnTableView {
     const SpawnHeader* header = nullptr;
     Span<const u8> blob;

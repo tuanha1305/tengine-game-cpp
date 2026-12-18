@@ -27,6 +27,7 @@ void WorldSystem::shutdown() {
         return;
     }
     despawnNpcs();
+    unloadZonePhysics();
     if (m_renderer) {
         for (Entity e : m_reg.view<SceneInstance>()) {
             const SceneInstance& si = m_reg.get<SceneInstance>(e);
@@ -46,8 +47,11 @@ void WorldSystem::attachRenderer(renderer::SceneRenderer* renderer, resource::Re
 }
 
 void WorldSystem::update(f32 dt) {
-    TE_UNUSED(dt);
     Stopwatch sw;
+    CharacterStats cs;
+    updateAgents(m_reg, zonePhysics(), dt, cs);
+    updateLocomotion(m_reg, m_renderer, cs);
+    m_stats.characters = cs;
     const TransformStats ts = updateTransforms(m_reg);
     u32 synced = 0;
     if (m_renderer) {
@@ -152,6 +156,106 @@ u32 WorldSystem::spawnNpcs(resource::AssetId table, f32 clipSpeed, const NpcQues
     }
     m_stats.npcs = static_cast<u32>(list.size());
     return m_stats.npcs;
+}
+
+bool WorldSystem::loadZonePhysics(const char* zone) {
+    unloadZonePhysics();
+    if (!m_res) return false;
+    char path[256];
+    Vector<u8> blob;
+    std::snprintf(path, sizeof(path), "collision/%s", zone);
+    const resource::AssetId cid = resource::makeAssetId(path);
+    if (m_res->hasAsset(cid) && m_res->loadBlob(cid, blob, resource::AssetType::Collision)) {
+        m_collision.load(static_cast<Vector<u8>&&>(blob));
+    }
+    std::snprintf(path, sizeof(path), "navmesh/%s", zone);
+    const resource::AssetId nid = resource::makeAssetId(path);
+    blob = Vector<u8>{};
+    if (m_res->hasAsset(nid) && m_res->loadBlob(nid, blob, resource::AssetType::NavMesh)) {
+        m_nav.load(blob.span());
+    }
+    if (m_collision.valid() || m_nav.valid()) {
+        TE_LOG_INFO("world", "zone '%s': collision %u instance / %u tam giac (%.1f MB), navmesh %u poly (%.0f KB)", zone,
+                    m_collision.instanceCount(), m_collision.triangleCount(), static_cast<f64>(m_collision.bytes()) / 1e6,
+                    m_nav.stats().polys, static_cast<f64>(m_nav.stats().bytes) / 1e3);
+        return true;
+    }
+    return false;
+}
+
+void WorldSystem::unloadZonePhysics() {
+    m_collision.clear();
+    m_nav.clear();
+}
+
+Entity WorldSystem::createCharacter(const char* name, const CharacterDesc& desc, float3 position, f32 yaw) {
+    char path[256];
+    std::snprintf(path, sizeof(path), "scenes/%s", desc.prefab);
+    const resource::AssetId scene = resource::makeAssetId(path);
+    float3 pos = position;
+    bool grounded = false;
+    if (m_collision.valid()) {
+        grounded = physics::snapToGround(m_collision, pos, 2.0f, 50.0f);
+    } else if (m_nav.valid()) {
+        float3 onNav;
+        if (m_nav.nearestPoint(pos, float3(4.0f, 50.0f, 4.0f), onNav)) pos = onNav;
+    }
+    LocalTransform t;
+    t.position = pos;
+    t.rotation = quat::fromAxisAngle(float3::unitY(), yaw);
+    const Entity e = addSceneEntity(name, scene, t);
+    if (!valid(e)) return kNullEntity;
+    CharacterBody body;
+    body.radius = desc.radius;
+    body.height = desc.height;
+    body.stepHeight = desc.stepHeight;
+    body.grounded = grounded;
+    m_reg.emplace<CharacterBody>(e, body);
+    NavAgent ag;
+    ag.speed = desc.speed;
+    m_reg.emplace<NavAgent>(e, ag);
+    Locomotion lo;
+    lo.walkSpeed = desc.walkSpeed;
+    lo.runSpeed = desc.runSpeed;
+    const char* clipNames[3] = {"idle", "walk", "run"};
+    resource::AssetId* clips[3] = {&lo.idle, &lo.walk, &lo.run};
+    for (int i = 0; i < 3; ++i) {
+        std::snprintf(path, sizeof(path), "animations/%s/%s", desc.prefab, clipNames[i]);
+        const resource::AssetId id = resource::makeAssetId(path);
+        if (m_res && m_res->hasAsset(id)) *clips[i] = id;
+    }
+    m_reg.emplace<Locomotion>(e, lo);
+    if (desc.player) m_reg.emplace<PlayerTag>(e);
+    TE_LOG_INFO("world", "nhan vat '%s' (%s) tai (%.1f, %.1f, %.1f); clip idle %s, walk %s, run %s", name, desc.prefab,
+                static_cast<f64>(pos.x), static_cast<f64>(pos.y), static_cast<f64>(pos.z),
+                lo.idle != resource::kInvalidAssetId ? "co" : "-", lo.walk != resource::kInvalidAssetId ? "co" : "-",
+                lo.run != resource::kInvalidAssetId ? "co" : "-");
+    return e;
+}
+
+Entity WorldSystem::player() const {
+    const auto view = m_reg.view<PlayerTag>();
+    return view.begin() != view.end() ? *view.begin() : kNullEntity;
+}
+
+bool WorldSystem::moveTo(Entity e, float3 target) { return navigateTo(m_reg, e, zonePhysics(), target); }
+
+bool WorldSystem::pickGround(float3 origin, float3 dir, f32 maxT, float3& out, f32 planeY) const {
+    if (m_collision.valid()) {
+        physics::RayHit hit;
+        if (!m_collision.raycast(origin, dir, maxT, hit)) return false;
+        out = hit.point;
+        return true;
+    }
+    if (te::abs(dir.y) < 1e-6f) return false;
+    const f32 t = (planeY - origin.y) / dir.y;
+    if (t <= 0.0f || t > maxT) return false;
+    out = origin + dir * t;
+    if (m_nav.valid()) {
+        float3 onNav;
+        if (m_nav.nearestPoint(out, float3(4.0f, 20.0f, 4.0f), onNav)) out = onNav;
+    }
+    return true;
 }
 
 void WorldSystem::despawnNpcs() {

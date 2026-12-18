@@ -75,4 +75,41 @@ struct NpcInfo {
     resource::AssetId clip = resource::kInvalidAssetId;
 };
 
+// Nhan vat di chuyen bang capsule tren CollisionMesh cua zone (te/physics/character_controller.h). position = chan =
+// LocalTransform.position (entity goc). velocityY: roi tu do khi khong co nen.
+struct CharacterBody {
+    f32 radius = 0.4f;
+    f32 height = 1.8f;
+    f32 stepHeight = 0.5f;
+    f32 maxSlopeDeg = 50.0f;
+    f32 velocityY = 0.0f;
+    bool grounded = false;
+    bool useCollision = true; // false: chi di tren navmesh (khong co collision/<zone>)
+};
+
+// Di theo duong navmesh (click-to-move): waypoints[cursor..count) -> dich; speed m/s; quay mat theo huong di.
+struct NavAgent {
+    static constexpr u32 kMaxWaypoints = 32;
+    float3 waypoints[kMaxWaypoints];
+    u32 count = 0, cursor = 0;
+    f32 speed = 4.5f;         // toc do muc tieu (m/s) khi co duong
+    f32 turnRateRad = 12.0f;  // rad/s quay mat
+    f32 arriveDistance = 0.1f;
+    float3 velocity;          // van toc ngang frame truoc (m/s)
+    bool moving() const noexcept { return cursor < count; }
+};
+
+// Doi clip theo toc do: idle / walk / run (crossfade qua SceneRenderer::playAnimation). state do updateLocomotion dat.
+struct Locomotion {
+    resource::AssetId idle = resource::kInvalidAssetId, walk = resource::kInvalidAssetId, run = resource::kInvalidAssetId;
+    f32 walkSpeed = 1.6f; // >= -> walk; >= runSpeed -> run (hysteresis 10%)
+    f32 runSpeed = 3.5f;
+    f32 blendSec = 0.2f;
+    u8 state = 255; // 0 idle, 1 walk, 2 run; 255 = chua phat (update dau phat idle)
+    f32 speed = 0.0f; // toc do ngang do duoc (m/s)
+};
+
+// Nguoi choi dieu khien (1 entity): camera theo sau, click-to-move.
+struct PlayerTag {};
+
 } // namespace te::world

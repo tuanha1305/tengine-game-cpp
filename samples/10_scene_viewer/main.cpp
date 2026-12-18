@@ -10,7 +10,9 @@
 //      [--target x,y,z] (tam orbit / cho dung ban dau thay vi tam canh; soi NPC: --target -66,3,52 --dist-scale 0.02)
 //      [--quests window|none|all|id=a|c|s[m],...] (trang thai nhiem vu gia lap cho dieu kien hien NPC; mac dinh window)
 //      [--verbose] (log Debug: vi tri moi NPC da them...)
-// Phim: chuot trai keo = xoay, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo.
+//      [--player <prefab>|--no-player] (nguoi choi tai tam orbit, camera theo sau, click dat = di toi; mac dinh npc_duanyu1year
+//      khi pak co collision/navmesh cua zone) [--goto x,y,z] (tu ra lenh di toi o frame 10)
+// Phim: chuot trai keo = xoay, click = di toi, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo.
 #include "sample_util.h"
 #include "viewer_app.h"
 
@@ -40,6 +42,9 @@ int main(int argc, char** argv) {
     bool npc = true;
     const char* quests = nullptr;
     bool hasTarget = false;
+    float3 gotoP;
+    bool hasGoto = false;
+    const char* player = "npc_duanyu1year";
     float3 target;
     const char* animName = nullptr;
     f32 animSpeed = 1.0f;
@@ -74,6 +79,12 @@ int main(int argc, char** argv) {
             quests = argv[++i];
         } else if (std::strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
             hasTarget = std::sscanf(argv[++i], "%f,%f,%f", &target.x, &target.y, &target.z) == 3;
+        } else if (std::strcmp(argv[i], "--goto") == 0 && i + 1 < argc) {
+            hasGoto = std::sscanf(argv[++i], "%f,%f,%f", &gotoP.x, &gotoP.y, &gotoP.z) == 3;
+        } else if (std::strcmp(argv[i], "--player") == 0 && i + 1 < argc) {
+            player = argv[++i];
+        } else if (std::strcmp(argv[i], "--no-player") == 0) {
+            player = nullptr;
         } else if (std::strcmp(argv[i], "--near-dist") == 0 && i + 1 < argc) {
             nearDist = static_cast<f32>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--anim") == 0 && i + 1 < argc) {
@@ -125,6 +136,8 @@ int main(int argc, char** argv) {
     app.setNpc(npc);
     app.setQuests(quests);
     if (hasTarget) app.setTarget(target);
+    app.setPlayer(player);
+    if (hasGoto) app.setGoto(gotoP);
     const bool ok = manifestPath ? app.initWithManifest(dev, manifestPath, sceneName)
                                  : app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName);
     if (!ok) {

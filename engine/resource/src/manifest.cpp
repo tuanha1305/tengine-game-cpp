@@ -206,9 +206,10 @@ bool PakSetWriter::build(const char* baseName, Output& out) {
             return false;
         }
     }
-    // bang spawn "spawns/<zone>" thuoc zone "scenes/<zone>"; scene prefab + clip no phat theo zone do
+    // "spawns/<zone>", "collision/<zone>", "navmesh/<zone>" thuoc zone "scenes/<zone>"; bang spawn keo theo scene prefab + clip
     for (u32 i = 0; i < n; ++i) {
-        if (m_items[i].type != AssetType::SpawnTable) continue;
+        const AssetType ty = m_items[i].type;
+        if (ty != AssetType::SpawnTable && ty != AssetType::Collision && ty != AssetType::NavMesh) continue;
         const char* path = m_strings.data() + m_items[i].pathOffset;
         const char* stem = std::strrchr(path, '/');
         char scenePath[256];
@@ -219,12 +220,13 @@ bool PakSetWriter::build(const char* baseName, Output& out) {
             if (sceneItems[z] == *zoneItem) zi = z;
         }
         if (zi == kNone) {
-            TE_LOG_WARN("manifest", "bang spawn '%s' khong co zone '%s' trong bo pak -> pak chung", path, scenePath);
+            TE_LOG_WARN("manifest", "'%s' khong co zone '%s' trong bo pak -> pak chung", path, scenePath);
             zoneOf[i] = kShared;
             zi = kShared;
         } else {
             zoneOf[i] = zi;
         }
+        if (ty != AssetType::SpawnTable) continue;
         const SpawnTableView tv = SpawnTableView::parse(m_items[i].blob.span());
         for (const SpawnEntry& e : tv.entries()) {
             mark(e.scene, zi);
