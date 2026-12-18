@@ -766,7 +766,7 @@ TEST_CASE("renderer: skinning - skeleton + clip async, skin instance theo (scene
     ResourceSystem res;
     ResourceConfig rc;
     REQUIRE(res.init(rc));
-    REQUIRE(res.mountPakFromMemory(f.pakBytes.span(), "test") == 0);
+    REQUIRE(res.mountPakFromMemory(f.pakBytes.span()) == 0);
     renderer::SceneRenderer r;
     renderer::SceneRendererConfig cfg;
     cfg.framesInFlight = 2;
