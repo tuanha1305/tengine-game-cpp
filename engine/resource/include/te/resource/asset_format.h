@@ -122,6 +122,8 @@ enum class MaterialTemplate : u8 {
     AlphaBlend = 2, // unlit/lit, src-alpha blend, ve sau opaque, sort xa->gan
     Additive = 3,  // fx: one + one, khong ghi depth
     Unlit = 4,     // sky, emissive
+    Water = 5,     // nuoc don gian: blend, song thu tuc theo world XZ + thoi gian, fresnel mau troi, spec mat troi;
+                   // layerTiling.x = ti le song (chu ky/m), .y = toc do, .z = bien do (m); baseColor = mau nuoc (a = do duc)
     Count
 };
 TE_API const char* materialTemplateName(MaterialTemplate t);

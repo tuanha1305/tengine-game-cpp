@@ -33,6 +33,7 @@ const char* materialTemplateName(MaterialTemplate t) {
     case MaterialTemplate::AlphaBlend: return "alpha_blend";
     case MaterialTemplate::Additive: return "additive";
     case MaterialTemplate::Unlit: return "unlit";
+    case MaterialTemplate::Water: return "water";
     default: return "?";
     }
 }

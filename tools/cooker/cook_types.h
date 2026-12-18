@@ -70,11 +70,12 @@ struct ImportedMaterial {
     AlphaMode alphaMode = AlphaMode::Opaque;
     f32 alphaCutoff = 0.5f;
     bool doubleSided = false;
-    std::string forceTemplate; // tu override: opaque|alpha_test|alpha_blend|additive|unlit (rong = tu phan loai)
+    std::string forceTemplate; // tu override: opaque|alpha_test|alpha_blend|additive|unlit|water (rong = tu phan loai)
     i32 forceDoubleSided = -1; // -1 = theo template; 0/1 ep (atlas)
     i32 forceDepthWrite = -1;  // -1 = theo template; 0/1 ep (atlas)
     i32 splatLayers[4] = {-1, -1, -1, -1}; // terrain splat: baseColorImage = control map, layer image index
     float4 splatTiling{1, 1, 1, 1};
+    bool hasTiling = false;    // override tiling= (splat: so lan lap moi lop; water: x = chu ky song/m, y = toc do)
     bool splat = false;
 };
 

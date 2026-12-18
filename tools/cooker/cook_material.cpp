@@ -38,6 +38,10 @@ MaterialClass classifyMaterial(const ImportedMaterial& m, bool textureHasAlpha, 
             c.depthWrite = false;
         } else if (m.forceTemplate == "unlit") {
             c.tmpl = MaterialTemplate::Unlit;
+        } else if (m.forceTemplate == "water") {
+            c.tmpl = MaterialTemplate::Water;
+            c.doubleSided = true;
+            c.depthWrite = false;
         } else {
             c.tmpl = MaterialTemplate::Opaque;
         }
@@ -138,6 +142,10 @@ void buildMaterialBlob(const ImportedMaterial& m, const MaterialClass& cls, reso
             h.layerTextures[k] = layerTextures[k];
         }
         h.layerTiling = m.splatTiling;
+    }
+    if (cls.tmpl == MaterialTemplate::Water) {
+        // tiling.x = chu ky song/m, .y = toc do, .z = bien do m (override tiling=x,y,z); chua dat -> 0,12 / 0,8 / 0,6
+        h.layerTiling = m.hasTiling ? m.splatTiling : float4(0.12f, 0.8f, 0.6f, 1.0f);
     }
     h.baseColorTexture = baseColorTexture;
     h.baseColor = m.baseColor;

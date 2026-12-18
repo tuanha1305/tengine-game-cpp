@@ -2,7 +2,8 @@
 # Cu phap: node <ten node> key=value ... | skip. Texture tim trong --texture-dir (mac dinh <glb>/../textures/<stem>).
 # Terrain: texture= control map RGBA (moi kenh = trong so 1 lop), layers= 4 texture lop, tiling= so lan lap tren UV 0..1.
 node SZ texture=SZ_133.png template=opaque layers=wls_tudi03_111.png,wls_caodi02_124.png,SZ_dimian01_130.png,SZ_dimian02_131.png tiling=24,24,40,40
-node FXWater01 template=alpha_blend color=0.30,0.50,0.70,0.55
+# Nuoc: template water = song thu tuc (tiling.x chu ky/m, .y toc do, .z bien do m) + fresnel mau troi + spec mat troi; color.a = do duc
+node FXWater01 template=water color=0.07,0.22,0.34,0.72 tiling=0.10,0.8,0.6
 node SkyCube skip
 # Tham le hoi (carpet decal) khong co texture trong canh -> bo; be mat san co texture cung ten.
 node GG_qingdianditanzhu03_1 (1) skip

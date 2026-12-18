@@ -7,12 +7,13 @@ namespace te::cook {
 struct NodeOverride {
     std::string node;
     std::string texture; // ten file trong textureDir (rong = khong doi)
-    std::string tmpl;    // opaque|alpha_test|alpha_blend|additive|unlit (rong = tu phan loai)
+    std::string tmpl;    // opaque|alpha_test|alpha_blend|additive|unlit|water (rong = tu phan loai)
     float4 color{1, 1, 1, 1};
     bool hasColor = false;
     bool skip = false;
     std::string layers[4]; // splat: texture= la control map, layers=a,b,c,d tiling=x,y,z,w
     float4 tiling{16, 16, 16, 16};
+    bool hasTiling = false;
     bool splat = false;
 };
 

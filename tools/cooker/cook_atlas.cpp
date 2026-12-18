@@ -110,6 +110,7 @@ const char* templateString(resource::MaterialTemplate t) {
     case MaterialTemplate::AlphaBlend: return "alpha_blend";
     case MaterialTemplate::Additive: return "additive";
     case MaterialTemplate::Unlit: return "unlit";
+    case MaterialTemplate::Water: return "water";
     case MaterialTemplate::Count: break;
     }
     return "opaque";

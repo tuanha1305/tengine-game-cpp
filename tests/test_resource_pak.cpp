@@ -91,6 +91,8 @@ TEST_CASE("resource: pak writer -> reader (zstd + none)") {
     const MaterialView mv = MaterialView::parse(out.span());
     REQUIRE(mv.valid());
     CHECK(mv.header->templateId == static_cast<u8>(MaterialTemplate::AlphaTest));
+    CHECK(std::strcmp(materialTemplateName(MaterialTemplate::Water), "water") == 0);
+    CHECK(static_cast<u8>(MaterialTemplate::Count) == 6);
     CHECK(std::strcmp(mv.header->name, "mat_b") == 0);
     CHECK(!rs.loadBlob("materials/b", out, AssetType::Texture)); // sai loai
 

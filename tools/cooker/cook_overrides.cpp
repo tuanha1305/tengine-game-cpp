@@ -71,6 +71,7 @@ bool loadOverrides(const char* path, std::vector<NodeOverride>& out) {
                     t[k] = t[n - 1];
                 }
                 o.tiling = {t[0], t[1], t[2], t[3]};
+                o.hasTiling = n > 0;
             } else if (tok.rfind("color=", 0) == 0) {
                 f32 c[4] = {1, 1, 1, 1};
                 if (std::sscanf(tok.c_str() + 6, "%f,%f,%f,%f", &c[0], &c[1], &c[2], &c[3]) >= 3) {
@@ -139,6 +140,10 @@ void applyOverrides(const std::vector<NodeOverride>& ov, const std::string& text
                 return static_cast<i32>(scene.images.size() - 1);
             };
             m.baseColorImage = loadImage(o.texture);
+            if (o.hasTiling) {
+                m.splatTiling = o.tiling;
+                m.hasTiling = true;
+            }
             if (o.splat) {
                 m.splat = true;
                 m.splatTiling = o.tiling;

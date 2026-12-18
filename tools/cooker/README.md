@@ -119,10 +119,10 @@ Bảng này là **quy ước đặt tên của pipeline** (docs/06 §6.5); team 
 ## File override theo node (`--overrides`)
 
 Mỗi dòng: `node <tên node, được có dấu cách> key=value ... | skip`; `#` là chú thích. Key: `texture=` (file trong `--texture-dir`),
-`template=opaque|alpha_test|alpha_blend|additive|unlit`, `color=r,g,b,a`, `layers=a,b,c,d` (4 texture lớp terrain, texture chính
-là **control map** RGBA: mỗi kênh = trọng số một lớp), `tiling=x,y,z,w` (số lần lặp UV mỗi lớp). Node bị override nhận material
+`template=opaque|alpha_test|alpha_blend|additive|unlit|water`, `color=r,g,b,a`, `layers=a,b,c,d` (4 texture lớp terrain, texture chính
+là **control map** RGBA: mỗi kênh = trọng số một lớp), `tiling=x,y,z,w` (splat: số lần lặp UV mỗi lớp; water: x = chu kỳ sóng/m, y = tốc độ, z = biên độ m, mặc định 0,12/0,8/0,6). Node bị override nhận material
 riêng `<node>_override` (mesh dùng chung được clone). Ví dụ `overrides/008_SZ.txt`: terrain `SZ` = splat 4 lớp từ `SZ_133.png`,
-`FXWater01` = alpha_blend màu nước, bỏ `SkyCube` (scale 50 000, không texture) và `Sun/Moon/Star/MilkyWay` (quad 5 000 đơn vị đặt ở
+`FXWater01` = `water` (nước đơn giản: sóng value noise theo world XZ + thời gian → pháp tuyến, Fresnel Schlick trộn màu trời hemisphere, specular mặt trời, `color.a` = độ đục; blend, không ghi depth, hai mặt), bỏ `SkyCube` (scale 50 000, không texture) và `Sun/Moon/Star/MilkyWay` (quad 5 000 đơn vị đặt ở
 gốc, vị trí do script ngày-đêm của game đặt lúc chạy; chờ hệ ngày-đêm).
 
 ## Pak theo zone + manifest

@@ -428,10 +428,10 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(rep.mesh.trianglesLod0),
                 static_cast<unsigned long long>(rep.mesh.verticesLod0),
                 static_cast<double>(rep.mesh.vertexBytes) / 1e6, static_cast<double>(rep.mesh.indexBytes) / 1e6);
-    TE_LOG_INFO("cooker", "material: %u (opaque %u, alpha_test %u, alpha_blend %u, additive %u, unlit %u); atlas %u trang "
+    TE_LOG_INFO("cooker", "material: %u (opaque %u, alpha_test %u, alpha_blend %u, additive %u, unlit %u, water %u); atlas %u trang "
                 "(%u material); merge %u nhom (%u instance); scene: %u node, %u renderable",
                 rep.materials, rep.materialsByTemplate[0], rep.materialsByTemplate[1], rep.materialsByTemplate[2],
-                rep.materialsByTemplate[3], rep.materialsByTemplate[4], rep.mesh.atlasPages, rep.mesh.atlasMaterialsIn,
+                rep.materialsByTemplate[3], rep.materialsByTemplate[4], rep.materialsByTemplate[5], rep.mesh.atlasPages, rep.mesh.atlasMaterialsIn,
                 rep.mesh.mergedGroups, rep.mesh.mergedInstances, rep.nodes, rep.renderables);
     TE_LOG_INFO("cooker", "cell: %u o (%u node global); HLOD %u proxy (%u trang atlas) tu %u instance, %llu -> %llu tri; "
                 "%u muc: %u o nhom, %u proxy nhom, %llu tri; PVS %u/%u cap thay nhau (%.0f ms)",

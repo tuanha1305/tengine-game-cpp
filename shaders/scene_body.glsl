@@ -27,8 +27,8 @@ layout(set = 1, binding = 0) uniform texture2D uBaseColor;
 layout(set = 1, binding = 1) uniform sampler uSampler;
 layout(set = 1, binding = 2) uniform MaterialData {
     vec4 baseColor;
-    vec4 params; // x = alpha cutoff (0 = khong test), y = unlit (1), z = khong co texture (1), w = splat (1)
-    vec4 tiling; // splat: so lan lap UV moi lop
+    vec4 params; // x = alpha cutoff (0 = khong test), y = unlit (1), z = khong co texture (1), w = splat (1) / nuoc (2)
+    vec4 tiling; // splat: so lan lap UV moi lop; nuoc: x = chu ky song/m, y = toc do, z = bien do (m)
 } material;
 layout(set = 1, binding = 3) uniform texture2D uLayer0;
 layout(set = 1, binding = 4) uniform texture2D uLayer1;
@@ -144,8 +144,52 @@ mediump vec3 tonemapAces(mediump vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
+#ifndef TE_OPAQUE
+// Do cao song: 2 lop value noise troi nguoc chieu (world XZ -> khong can UV, khong lo noi mesh); tier Low
+// (r.terrainDetail tat, frameMisc.y) chi 1 lop -> 3 thay vi 6 noise/pixel.
+float waveHeight(vec2 p, float t) {
+    float h = valueNoise(p + vec2(t, 0.37 * t));
+    if (frame.frameMisc.y > 0.5) h = h * 0.65 + valueNoise(p * 2.3 + vec2(-0.6 * t, 0.8 * t)) * 0.35;
+    return h;
+}
+#endif
+
 void main() {
     mediump vec4 tex = material.params.z > 0.5 ? vec4(1.0) : texture(sampler2D(uBaseColor, uSampler), vUv);
+#ifndef TE_OPAQUE
+    if (material.params.w > 1.5) { // nuoc don gian (template water): blend, khong ghi depth
+        highp vec2 p = vWorldPos.xz * material.tiling.x;
+        float t = frame.params.x * material.tiling.y;
+        const float e = 0.08;
+        float h0 = waveHeight(p, t);
+        float dhx = waveHeight(p + vec2(e, 0.0), t) - h0;
+        float dhz = waveHeight(p + vec2(0.0, e), t) - h0;
+        // do doc = (dh * bien do m) / (e / chu ky) -> tiling.z = bien do song (m); mac dinh 0,6
+        mediump float amp = material.tiling.z * material.tiling.x;
+        mediump vec3 n = normalize(vec3(-dhx * amp, e, -dhz * amp));
+        mediump vec3 v = normalize(frame.cameraPos.xyz - vWorldPos);
+        mediump vec3 l = normalize(frame.lightDir.xyz);
+        mediump float ndv = max(dot(n, v), 0.0);
+        mediump float fres = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);                    // Schlick
+        mediump float vis = sunVisibility();
+        mediump float spec = pow(max(dot(n, normalize(l + v)), 0.0), 160.0) * frame.lightDir.w * vis;
+        // mau than nuoc: chu yeu anh sang moi truong (khuech tan trong nuoc), mat troi gop it -> khong bac mau
+        mediump vec3 deep = tex.rgb * material.baseColor.rgb *
+                            (ambientOf(vec3(0.0, 1.0, 0.0)) + frame.lightDir.w * 0.25 * max(dot(n, l), 0.0) * vis);
+        mediump vec3 skyRefl = frame.skyColor.rgb * frame.skyColor.w;              // mau troi (hemisphere) phan chieu
+        mediump vec3 color = mix(deep, skyRefl, fres) + spec * 0.6 + 0.04 * h0;   // h0: lap lanh theo song
+        mediump float alpha = clamp(material.baseColor.a * tex.a + fres * (1.0 - material.baseColor.a) + spec * 0.5, 0.0, 1.0);
+        float d = max(length(vWorldPos - frame.cameraPos.xyz) - frame.frameMisc.w, 0.0);
+        color = mix(color, frame.fogColor.rgb, 1.0 - exp(-d * frame.frameMisc.z));
+        if (frame.params.y > 0.5) { // debug view: nhu vat unlit mau nuoc
+            outColor = vec4(n * 0.5 + 0.5, 1.0);
+            return;
+        }
+        if (frame.fogColor.w > 0.0) color = tonemapAces(color * frame.fogColor.w);
+        outColor = vec4(linearToSrgb(color), alpha);
+        return;
+    }
+#endif
     if (material.params.w > 0.5) { // terrain splat: tex = control map (trong so 4 lop)
         mediump vec4 w = tex;
         if (frame.quality.y > 0.0) {

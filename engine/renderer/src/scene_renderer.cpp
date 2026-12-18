@@ -103,7 +103,7 @@ struct ShadowUbo {
 };
 struct MaterialUbo {
     float4 baseColor;
-    float4 params; // x cutoff, y unlit, z noTexture, w splat
+    float4 params; // x cutoff, y unlit, z noTexture, w splat (1) / nuoc (2)
     float4 tiling; // splat: so lan lap moi lop
 };
 struct InstanceData {
@@ -849,7 +849,7 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
     ubo.baseColor = mh.baseColor;
     ubo.params = float4(alphaTest ? (mh.alphaCutoff > 0.0f ? mh.alphaCutoff : 0.5f) : 0.0f,
                         gm.tmpl == MaterialTemplate::Unlit || gm.tmpl == MaterialTemplate::Additive ? 1.0f : 0.0f,
-                        texIdx == ~0u ? 1.0f : 0.0f, splat ? 1.0f : 0.0f);
+                        texIdx == ~0u ? 1.0f : 0.0f, gm.tmpl == MaterialTemplate::Water ? 2.0f : splat ? 1.0f : 0.0f);
     ubo.tiling = mh.layerTiling;
     BufferDesc bd;
     bd.size = m_materialUboStride;
@@ -2400,7 +2400,8 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     const bool doubleSided = mat.doubleSided || sky;
     const u32 sampleBits = m_sampleCount >= 8 ? 3u : m_sampleCount >= 4 ? 2u : m_sampleCount >= 2 ? 1u : 0u;
     // Khong cutoff va khong blend -> scene_opaque.frag (khong discard: early-Z/LRZ tren GPU mobile)
-    const bool opaqueFs = !mat.alphaTest && mat.tmpl != MaterialTemplate::AlphaBlend && mat.tmpl != MaterialTemplate::Additive;
+    const bool opaqueFs = !mat.alphaTest && mat.tmpl != MaterialTemplate::AlphaBlend && mat.tmpl != MaterialTemplate::Additive &&
+                          mat.tmpl != MaterialTemplate::Water;
     key.value = static_cast<u32>(mat.tmpl) | (doubleSided ? 1u << 8 : 0u) | (depthWrite ? 1u << 9 : 0u) |
                 (sky ? 1u << 10 : 0u) | (skinned ? 1u << 11 : 0u) | (opaqueFs ? 1u << 12 : 0u) | (prepassEqual ? 1u << 13 : 0u) |
                 (sampleBits << 14) | (vertexStride << 16);
@@ -2425,6 +2426,7 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     ct.format = caps.swapchainFormat;
     switch (mat.tmpl) {
     case MaterialTemplate::AlphaBlend:
+    case MaterialTemplate::Water:
         ct.blendEnable = true;
         ct.srcColor = BlendFactor::SrcAlpha;
         ct.dstColor = BlendFactor::OneMinusSrcAlpha;
