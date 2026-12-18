@@ -46,6 +46,12 @@ python tools/unity_extract/inject_clips.py --glb <resource3d>/npc/models/npc_10y
 python tools/unity_extract/inject_clips.py --glb a.glb --out b.glb --clip idle=50009189.json --clip run=50009187.json
 ```
 
+`--part <glb>` (lặp lại): ghép GLB part cùng rig vào GLB gốc **trước** bước dựng cây: buffer/bufferView/accessor/ảnh/
+texture/material của part nối vào; node joint của part map theo tên (thiếu thì tạo, cây prefab đặt lại cha sau); skin
+hợp nhất = joint gốc + joint mới của part (inverse bind của part, cảnh báo nếu joint trùng tên mà inverse bind khác);
+`JOINTS_0` của primitive part đánh lại số theo skin hợp nhất; primitive thêm vào mesh thân → cooker ra **1 skeleton,
+1 skin instance** cho cả NPC (vũ khí theo tay, tóc theo đầu). Part không skin (vật cứng) hiện bỏ.
+
 Vì sao cần dựng lại cây: GLB tham chiếu chỉ giữ joint **có trọng số**, ở không gian mesh (nằm dọc trục Z), bỏ node cha
 không biến dạng. Với rig Biped, `Bip01` (hướng đứng + root motion) bị bỏ, `Bip01 Pelvis` thành gốc; boss còn thiếu
 node trung gian (lb_04 treo dưới lb_02 vì thiếu lb_03). Script:
@@ -76,14 +82,19 @@ sample_10_scene_viewer --manifest cooked/zones.manifest --scene 008_SZ --target 
   Việt, uid; `navigation` = điểm AutoSearch, bỏ) + `models/<prefab>.json` (GLB từng part, `scale`, `static`, clip mặc định).
   Quy ước giống `map-npc.js`: vị trí glTF `(-x, nền, z)`, `rotation.y = -yaw°`, scale uniform. Trùng (prefab, x, z) (NPC
   theo điều kiện nhiệm vụ) → 1 thể hiện. Cao độ **không có** trong bảng game (three.js raycast lúc chạy) → cooker đo nền.
-- `--inject`: 1 lần `decode_clips.py` cho mọi prefab của map (vai `idle/walk/run/alert`), rồi `inject_clips.py` từng GLB
-  (part đầu = thân) → `<out>/npc/<map>/<scene>.glb`, tên scene = `<stem GLB>_<prefab>` (vd `npc_duanyu1year_10000016`).
-  Không giải mã được clip / mô hình tĩnh → sao chép GLB, dòng spawn ghi `clip=none`.
+- `--inject`: 1 lần `decode_clips.py` cho mọi prefab của map (vai `idle/walk/run/alert`), rồi `inject_clips.py` từng
+  prefab → `<out>/npc/<map>/<scene>.glb`, tên scene = `<stem GLB thân>_<prefab>` (vd `npc_duanyu1year_10000016`).
+  **NPC nhiều part**: thân = part nhiều joint nhất (thứ tự part không cố định: vũ khí/khiên/tóc có thể đứng trước), các
+  part còn lại có GLB → `--part` ghép vào thân (xem dưới); NPC kiểu người chơi có thân `close_*` không có trong
+  `resource3d` → bỏ cả prefab (vũ khí đứng một mình vô nghĩa). Không giải mã được clip / mô hình tĩnh 1 part → sao chép
+  GLB, dòng spawn ghi `clip=none`. GLB cũ không còn prefab nào dùng bị xoá (cooker sẽ coi GLB thừa là zone riêng).
+- Lọc: trùng (prefab, x, z) → 1 thể hiện; **kho NPC nhiệm vụ** = điểm có ≥ 3 prefab khác nhau cùng (x, z) (008_SZ: 3
+  điểm, 56 NPC `conditions [quest, 3, quest, 2]` chỉ hiện khi nhận nhiệm vụ) → bỏ cả cụm trừ mục không có điều kiện.
 - Ghi `<out>/spawns/<map>.txt` (`zone`, mỗi dòng `npc scene= x= z= yaw= scale= clip= prefab= uid= name=`), cooker
   `--spawns` (xem `tools/cooker/README.md`) → asset `spawns/<zone>`, runtime `world::NpcSpawner`.
-- `008_SZ`: 157 mục quest → 121 spawn (bỏ 14 trùng chỗ, 22 không có model/GLB thân), 88 prefab → 68 GLB có clip, 11 sao
-  chép (prefab tĩnh hoặc không có clip trong CharModelEx), 9 bỏ vì `resource3d` không có GLB thân (NPC kiểu người chơi
-  `close_*/face_*/hair_*`, `ride_tianma`). Cook: 121/121 trúng nền (27 trên sàn/bậc), 72 skeleton, 169 clip, 8 MB clip.
+- `008_SZ`: 157 mục quest → 62 spawn (bỏ 14 trùng chỗ, 56 NPC nhiệm vụ ở 3 kho, 25 không có model/GLB thân), 44 prefab,
+  6 prefab nhiều part (thân + vũ khí: `npc_daozeibing`, `npc_fuzeibing`; thân + khiên `npc_youji`; tóc + chân + thân
+  `npc_abi`; thổ phỉ + thú cưỡi `npc_tufei` 2 rig Bip01/Bip02 → 61 joint). Cook: 62/62 trúng nền.
 
 ## Đã kiểm chứng (2026-12-18)
 
@@ -94,11 +105,12 @@ sample_10_scene_viewer --manifest cooked/zones.manifest --scene 008_SZ --target 
 | `boss_dongkulong` | 17000325 | 148 + 3 | 2 (`chuchang` vào sân, `siwang` chết; clip chiến đấu nằm ở bảng khác) | 151 joint (cap 160), 0,17 ms anim |
 
 Fixture test không phụ thuộc tham chiếu: `tests/assets/clips/rigged_simple_spin.json` + `RiggedSimple.glb` → ctest
-`te_unity_extract_inject` (ghép) và `te_cooker_rigged_anim` (cooker thêm 2 node tổ tiên `Z_UP/Armature` làm joint).
+`te_unity_extract_inject` (ghép clip + `--part` chính nó: skin hợp nhất 2 joint, 2 primitive) và `te_cooker_rigged_anim`
+(cooker thêm 2 node tổ tiên `Z_UP/Armature` làm joint, 2 renderable skinned chung skeleton).
 
 ## Chưa làm
 
 Clip `Take 001` dạng lạ (assert trong `clips.py`), kênh Euler, `events` (bước chân/âm) và `floats`; retarget giữa rig
-khác tên xương; bảng clip của quái/boss (MonsterAttrExTable); nén clip (ozz); NPC nhiều part (thân + vũ khí/tóc/mặt),
-NPC kiểu người chơi (thân không có trong `resource3d`), điểm navigation, điều kiện nhiệm vụ/`conditions`, texture
-`prefab_variant` — xem roadmap Phase 2.
+khác tên xương; bảng clip của quái/boss (MonsterAttrExTable); nén clip (ozz); part không skin gắn vào xương, NPC kiểu
+người chơi (thân không có trong `resource3d`), điểm navigation, điều kiện nhiệm vụ/`conditions` (hiện chỉ lọc kho),
+texture `prefab_variant` — xem roadmap Phase 2.
