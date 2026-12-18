@@ -78,7 +78,10 @@ Máy: Redmi Note 11 (2201117TG, Snapdragon 680, Adreno 610, 4 GB → tier Low t�
 | Depth prepass alpha test (1 tap, write mask 0) + màu depth EQUAL | 53 | alpha test 38 → 15 ms |
 | Bóng tĩnh 1 tap, bilinear, bỏ tap lớp terrain ≈ 0, bỏ ma trận CSM ở vertex | 50,6 | mỗi thứ 1–2,5 ms |
 | `r.renderMaxPixels` 921 600 (scene 1431×644) | 42 | GLES3 38,5 ms; overlay (vfx+blit 1,2 / HUD 0,7 / UI 0,4); `r.lodBias` 2 không đổi (279/292 vật không có LOD: cooker chỉ sinh LOD cho mesh ≥ 2000 tri) |
-| `r.renderMaxPixels` 640 000 (scene 1200×540, preset Low) | **33–35** | GLES3 **29** ms; GPU scene 29 ms + overlay 2,3 ms; bỏ alpha test còn 29 ms → tán lá ≈ 11 ms |
+| `r.renderMaxPixels` 640 000 (scene 1200×540, preset Low) | 33–35 | GLES3 29 ms; GPU scene 29 ms + overlay 2,3 ms; bỏ alpha test còn 29 ms → tán lá ≈ 11 ms |
+| **`mediump`** màu/ánh sáng trong `scene_body.glsl` (fp16 trên Adreno) + **LOD mesh ≥ 300 tri** (cooker, trước 2000) + **decimate quad lá cây** (alpha test: giữ 1/2 rồi 1/4 quad) | **27–28** | GLES3 **24** ms; GPU scene 24 ms; LOD trong khung 225/26/41 (trước 292/0/0), 326k → 278k tri; ép LOD0 (`r.lodBias` 0) 29 ms → LOD ≈ 2 ms, mediump ≈ 4–5 ms; bỏ alpha test còn 17,7 ms → tán lá ≈ 6 ms; bỏ terrain 19,2 → terrain ≈ 5 ms; ở 1431×644 là 36,7 ms |
+| Terrain xa chỉ lớp trọng số lớn nhất (`r.terrainFarDist` 60 m Low / 120 Mid, 1 tap) | 27,4 | không đo được khác biệt ở góc `008_SZ` (terrain xa ít pixel, đã gần 1 lớp); giữ cho map thoáng; ảnh không đổi (0,1 % pixel) |
+| Bản Release (`installViewerRelease`, -O2) | 25,5 | GLES3 24 ms; `gpubusy` 99 % → vẫn GPU giới hạn; CPU cull 1,2 → 0,5 ms, record 1,8 → 2,5 ms (nhiễu); RSS 190 MB |
 
 Bài học: trên GPU tile-based, (1) shader có `discard` (dù nhánh không chạy) làm mất LRZ/early-Z cho toàn bộ draw dùng nó → tách biến thể opaque; (2) lá cây alpha test là lớp đắt nhất: prepass depth 1 tap rồi vẽ màu EQUAL; (3) sau khi hết lãng phí, scene pass ≈ 76 ms / 2,6 Mpix + 11 ms hình học → chỉ còn cách giảm pixel (ngân sách pixel theo tier thay vì tỉ lệ cố định: 0,7 trên màn 1080p vẫn là 1,27 Mpix) hoặc giảm chi phí/pixel (fp16, ít tap). Chưa đạt 33 ms: cần thêm mediump, LOD/billboard tán lá, basemap terrain xa.
 

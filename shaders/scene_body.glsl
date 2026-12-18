@@ -1,4 +1,5 @@
 // Than scene.frag / scene_opaque.frag (include). TE_OPAQUE: khong alpha test, khong discard.
+// mediump cho mau/anh sang (RelaxedPrecision -> fp16 tren Adreno/Mali, 'mediump' trong GLSL ES); uv/world/bong giu highp.
 // Lambert wrap + ambient hemisphere, alpha test theo material UBO, xuat sRGB (swapchain UNORM).
 layout(set = 0, binding = 0) uniform FrameData {
     mat4 viewProj;
@@ -15,7 +16,7 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 shadowMisc;      // x = do dam bong, y = so cascade, z = depth bias dong, w = dung probe (1)
     vec4 frameMisc;       // x = MSAA alpha-to-coverage (1), y = terrain 2 tap chong lap (1), z = mat do suong, w = suong bat dau (m)
     vec4 fogColor;        // rgb = mau suong (linear), w = exposure tonemap ACES (0 = khong tonemap)
-    vec4 quality;         // x = bong tinh 1 tap (1; 0 = PCF 2x2 4 tap), yzw = du phong
+    vec4 quality;         // x = bong tinh 1 tap (1; 0 = PCF 2x2 4 tap), y = terrain xa chi lop troi (m, 0 = tat), zw = du phong
 } frame;
 layout(set = 0, binding = 1) uniform texture2D uStaticShadow;     // RG8 hi/lo depth16 (bake); 1x1 (255,255) khi khong co
 layout(set = 0, binding = 2) uniform sampler uStaticSampler;      // nearest, clamp
@@ -43,7 +44,7 @@ layout(location = 5) in vec3 vShadow0;
 layout(location = 6) in vec3 vShadow1;
 layout(location = 7) flat in vec4 vProbe0;
 layout(location = 8) flat in vec4 vProbe1;
-layout(location = 0) out vec4 outColor;
+layout(location = 0) out mediump vec4 outColor;
 
 float staticDepth(vec2 uv) {
     vec2 hl = texture(sampler2D(uStaticShadow, uStaticSampler), uv).rg;
@@ -99,21 +100,21 @@ float dynamicShadow(vec3 c0, vec3 c1) {
     return r * 0.25;
 }
 
-vec3 ambientOf(vec3 n) {
-    float up = n.y * 0.5 + 0.5;
-    vec3 hemi = mix(frame.groundColor.rgb, frame.skyColor.rgb, up);
+mediump vec3 ambientOf(mediump vec3 n) {
+    mediump float up = n.y * 0.5 + 0.5;
+    mediump vec3 hemi = mix(frame.groundColor.rgb, frame.skyColor.rgb, up);
     if (frame.shadowMisc.w > 0.5 && vProbe1.w > 0.5) {
         hemi = mix(frame.groundColor.rgb * vProbe1.rgb, frame.skyColor.rgb * vProbe0.rgb, up);
     }
     return hemi * frame.skyColor.w;
 }
 
-float sunVisibility() {
-    float s = min(staticShadow(vStatic), dynamicShadow(vShadow0, vShadow1));
+mediump float sunVisibility() {
+    mediump float s = min(staticShadow(vStatic), dynamicShadow(vShadow0, vShadow1));
     return 1.0 - frame.shadowMisc.x * (1.0 - s);
 }
 
-vec3 linearToSrgb(vec3 c) {
+mediump vec3 linearToSrgb(mediump vec3 c) {
     return mix(12.92 * c, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
 }
 
@@ -139,19 +140,26 @@ float valueNoise(vec2 p) {
          : texture(sampler2D(tex, uSampler), (uv)).rgb)
 
 // ACES fitted (Narkowicz 2015)
-vec3 tonemapAces(vec3 x) {
+mediump vec3 tonemapAces(mediump vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
 void main() {
-    vec4 tex = material.params.z > 0.5 ? vec4(1.0) : texture(sampler2D(uBaseColor, uSampler), vUv);
+    mediump vec4 tex = material.params.z > 0.5 ? vec4(1.0) : texture(sampler2D(uBaseColor, uSampler), vUv);
     if (material.params.w > 0.5) { // terrain splat: tex = control map (trong so 4 lop)
-        vec4 w = tex;
-        float sum = max(w.r + w.g + w.b + w.a, 1e-4);
+        mediump vec4 w = tex;
+        if (frame.quality.y > 0.0) {
+            // Terrain xa (tier Low/Mid): chuyen dan sang chi lop trong so lon nhat trong 30 m -> ngoai do 1 tap/pixel
+            // (nhanh TE_LAYER bo qua lop ~0). Khong can basemap bake; mau lech it vi lop phu da chiem da so.
+            mediump float far = clamp((length(vWorldPos.xz - frame.cameraPos.xz) - frame.quality.y) * (1.0 / 30.0), 0.0, 1.0);
+            mediump float m = max(max(w.r, w.g), max(w.b, w.a));
+            w = mix(w, w * vec4(greaterThanEqual(w, vec4(m))), far);
+        }
+        mediump float sum = max(w.r + w.g + w.b + w.a, 1e-4);
         // Noise chong lap chi khi bat (frameMisc.y); lop co trong so ~0 bo qua tap (da so pixel terrain chi 1-2 lop:
         // GPU mobile gioi han boi so texel doc -> tiet kiem ~1/2 so tap).
         float n = frame.frameMisc.y > 0.5 ? valueNoise(vWorldPos.xz * (1.0 / 6.0)) : 0.0;
-        vec3 c = vec3(0.0);
+        mediump vec3 c = vec3(0.0);
         if (w.r > 0.004) c += TE_LAYER(uLayer0, vUv * material.tiling.x, n) * w.r;
         if (w.g > 0.004) c += TE_LAYER(uLayer1, vUv * material.tiling.y, n) * w.g;
         if (w.b > 0.004) c += TE_LAYER(uLayer2, vUv * material.tiling.z, n) * w.b;
@@ -161,7 +169,7 @@ void main() {
         }
         tex = vec4(c / sum, 1.0);
     }
-    vec4 albedo = tex * material.baseColor;
+    mediump vec4 albedo = tex * material.baseColor;
 #ifdef TE_OPAQUE
     // Bien the khong discard (material cutoff = 0): GPU tile-based (Adreno LRZ, Mali FPK) giu early-Z/ghi LRZ ->
     // pixel bi che khong shade. scene.frag (co discard) chi cho material alpha test / blend.
@@ -180,21 +188,21 @@ void main() {
         }
     }
 #endif
-    vec3 color;
+    mediump vec3 color;
     if (material.params.y > 0.5) {
         color = albedo.rgb;
     } else {
-        vec3 n = normalize(vNormal);
+        mediump vec3 n = normalize(vNormal);
         if (!gl_FrontFacing) {
             n = -n;
         }
-        float ndl = dot(n, normalize(frame.lightDir.xyz));
-        float wrap = clamp(ndl * 0.5 + 0.5, 0.0, 1.0); // half-lambert (NPR-ish)
+        mediump float ndl = dot(n, normalize(frame.lightDir.xyz));
+        mediump float wrap = clamp(ndl * 0.5 + 0.5, 0.0, 1.0); // half-lambert (NPR-ish)
         wrap *= wrap;
         color = albedo.rgb * (ambientOf(n) + frame.lightDir.w * wrap * sunVisibility());
         // Suong theo khoang cach (exp), chi vat co anh sang (unlit = troi/emissive giu nguyen)
         float d = max(length(vWorldPos - frame.cameraPos.xyz) - frame.frameMisc.w, 0.0);
-        float fog = 1.0 - exp(-d * frame.frameMisc.z);
+        mediump float fog = 1.0 - exp(-d * frame.frameMisc.z);
         color = mix(color, frame.fogColor.rgb, fog);
     }
     if (frame.params.y > 0.5) {

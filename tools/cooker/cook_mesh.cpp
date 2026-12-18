@@ -44,7 +44,7 @@ constexpr f32 kLodScreenSize[resource::kMeshMaxLods] = {0.0f, 0.0f, 0.0f, 0.0f};
 
 } // namespace
 
-bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out, const SkinCookInfo* skin) {
+bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out, const SkinCookInfo* skin, MeshLodMode lodMode) {
     using namespace resource;
     const usize vcount = prim.positions.size();
     if (vcount == 0 || prim.indices.size() < 3) {
@@ -103,8 +103,32 @@ bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out,
     lodIdx.push_back(idx);
     lodErr.push_back(0.0f);
     const usize triangles = idx.size() / 3;
-    const usize minTrianglesForLod = hasSkin ? 3000 : 2000; // docs/06 §7.6
-    if (makeLods && triangles >= minTrianglesForLod) {
+    // docs/06 §7.6: static >= 300 tri (zone tham chieu: 279/292 vat trong khung < 2000 tri nen nguong cu khong co tac dung),
+    // skinned >= 3000.
+    const usize minTrianglesForLod = hasSkin ? 3000 : 300;
+    if (makeLods && lodMode == MeshLodMode::Decimate && triangles >= minTrianglesForLod) {
+        // Tan la / card alpha test: giu tung cap tam giac (quad) theo hash chi so cap -> LOD1 1/2, LOD2 1/4 so quad.
+        // Khong doi hinh dang card nen khong sliver; o xa + suong thi tan thua chap nhan duoc.
+        const u32 keepOf[] = {2u, 4u}; // giu 1/keepOf
+        for (usize l = 0; l < 2 && lodIdx.size() < kMeshMaxLods; ++l) {
+            std::vector<u32> dst;
+            dst.reserve(idx.size() / keepOf[l] + 6);
+            const usize pairs = idx.size() / 6;
+            for (usize p = 0; p < pairs; ++p) {
+                u32 h = static_cast<u32>(p) * 2654435761u;
+                h ^= h >> 15;
+                if ((h % keepOf[l]) == 0) {
+                    dst.insert(dst.end(), idx.begin() + static_cast<std::ptrdiff_t>(p * 6),
+                               idx.begin() + static_cast<std::ptrdiff_t>(p * 6 + 6));
+                }
+            }
+            if (dst.size() < 12) {
+                break;
+            }
+            lodIdx.push_back(std::move(dst));
+            lodErr.push_back(static_cast<f32>(l + 1) * 0.05f);
+        }
+    } else if (makeLods && triangles >= minTrianglesForLod) {
         const f32 ratios[] = {0.5f, 0.25f, 0.1f};
         const f32 errors[] = {0.01f, 0.03f, 0.08f}; // tuong doi theo extent mesh
         for (usize l = 0; l < 3 && lodIdx.size() < kMeshMaxLods; ++l) {

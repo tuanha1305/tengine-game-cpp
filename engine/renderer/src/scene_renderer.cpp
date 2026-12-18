@@ -64,6 +64,7 @@ static CVarInt g_cvCellBudget("r.cellBudget", 25, "So cell chi tiet (level 0) to
 static CVarInt g_cvDrawMask("r.drawMask", 0xFFFF, "Mat na lop ve (debug): 1 opaque 2 alphaTest 4 unlit 8 blend 16 troi 32 skinned 64 terrain 128 blob 256 hlod 512 cell", CVar_Cheat);
 // Alpha test (la cay) la lop ton GPU nhat tren mobile (overdraw x shader day du, discard tat LRZ): depth prepass 1 tap
 // roi ve mau voi depth EQUAL -> moi pixel shade 1 lan. Redmi Note 11 008_SZ: alpha test 38 ms -> xem docs/04.
+static CVarFloat g_cvTerrainFarDist("r.terrainFarDist", 0.0f, "Khoang cach (m) tu do terrain chi ve lop trong so lon nhat (1 tap); 0 = tat (tier Low 60, Mid 120)", CVar_Tier);
 static CVarFloat g_cvLodBias("r.lodBias", 1.0f, "Nhan nguong screenSize khi chon LOD mesh (>1 = chuyen LOD xa som hon, it tam giac; tier Low 2)", CVar_Tier);
 static CVarBool g_cvTrilinear("r.trilinear", true, "Loc mip tuyen tinh (trilinear) cho texture material; tat = bilinear (tier Low). Ap luc init", CVar_Tier);
 static CVarBool g_cvShadowStaticPcf("r.shadowStaticPcf", true, "Bong tinh (bake) loc PCF 2x2 (4 tap); tat = 1 tap (tier Low)", CVar_Tier);
@@ -94,7 +95,7 @@ struct FrameUbo {
     float4 shadowMisc;   // x do dam, y so cascade, z depth bias dong, w dung probe
     float4 frameMisc;    // x MSAA alpha-to-coverage (1), y terrain 2 tap (1), z mat do suong, w suong bat dau (m)
     float4 fogColor;     // rgb mau suong (linear), w exposure tonemap (0 = tat)
-    float4 quality;      // x bong tinh 1 tap (1) / PCF 4 tap (0), yzw du phong
+    float4 quality;      // x bong tinh 1 tap (1) / PCF 4 tap (0), y terrain xa chi lop troi (m, 0 = tat), zw du phong
 };
 static_assert(sizeof(FrameUbo) == 432);
 struct ShadowUbo {
@@ -3222,7 +3223,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         fu.frameMisc = float4(m_sampleCount > 1 ? 1.0f : 0.0f, g_cvTerrainDetail.get() > 0 ? 1.0f : 0.0f,
                               g_cvFog.get() ? light.fogDensity : 0.0f, light.fogStart);
         fu.fogColor = float4(light.fogColor, g_cvTonemap.get() ? light.exposure : 0.0f);
-        fu.quality = float4(g_cvShadowStaticPcf.get() ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f);
+        fu.quality = float4(g_cvShadowStaticPcf.get() ? 0.0f : 1.0f, g_cvTerrainFarDist.get(), 0.0f, 0.0f);
         void* p = dev->mapBuffer(slot.frameUbo);
         std::memcpy(p, &fu, sizeof(fu));
         dev->unmapBuffer(slot.frameUbo);

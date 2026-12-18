@@ -105,7 +105,7 @@
 | `log/`, `assert/` | Log theo channel & level, ring buffer trong RAM để gửi kèm crash report. `TE_ASSERT` chỉ debug/dev. |
 | `reflection/` | Metadata sinh bằng **codegen** (script Python/Clang-based `tools/reflect`) từ `TE_REFLECT()` macro → dùng cho serialization, Luau binding, editor inspector. Không RTTI. |
 | `serialization/` | Binary POD blob (versioned, memcpy) cho runtime; JSON (yyjson) cho config/tool. |
-| `config/` | CVar hệ thống: mọi tham số tier/quality là CVar, override được từ file, server, console debug. *Đã làm:* `te/core/cvar.h` (cờ `CVar_Tier`), preset tier `te/renderer/quality.h` (`applyQualityTier(Low/Mid/High)` ghi r.shadow, r.msaa, r.anisotropy, r.terrainDetail, r.cellBudget, r.renderScale, r.renderMaxPixels, r.viewDistance, r.hlodScale, r.shadowStaticPcf, r.trilinear, r.lodBias; `suggestQualityTier` theo RAM + backend). |
+| `config/` | CVar hệ thống: mọi tham số tier/quality là CVar, override được từ file, server, console debug. *Đã làm:* `te/core/cvar.h` (cờ `CVar_Tier`), preset tier `te/renderer/quality.h` (`applyQualityTier(Low/Mid/High)` ghi r.shadow, r.msaa, r.anisotropy, r.terrainDetail, r.cellBudget, r.renderScale, r.renderMaxPixels, r.viewDistance, r.hlodScale, r.shadowStaticPcf, r.trilinear, r.lodBias, r.terrainFarDist; `suggestQualityTier` theo RAM + backend). |
 | `event/` | Event queue theo type id, không `std::function`. |
 | `string/` | `StringView`, `FixedString<N>`, `StringId` (hash 64-bit FNV/xxHash, có bảng reverse ở dev build). |
 
@@ -289,6 +289,7 @@ miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance at
 | Tầm nhìn / HLOD (CVar `r.viewDistance` cắt vật ngoài tầm, sương che; `r.hlodScale` nhân khoảng cách chuyển cell sang proxy) | 220 m / 0.5 | 400 m / 0.75 | không giới hạn / 1 |
 | Ngân sách pixel scene (`r.renderMaxPixels`, kẹp thêm vào render scale, không dưới 0,5) | 640 000 (2400×1080 → 1200×540; 1280×720 giữ 0,7) | 1 600 000 | không giới hạn |
 | Lọc texture / bóng tĩnh / LOD (`r.trilinear`, `r.shadowStaticPcf`, `r.lodBias`) | bilinear / 1 tap / ×2 | trilinear / PCF 2×2 / ×1.3 | trilinear / PCF 2×2 / ×1 |
+| Terrain xa chỉ lớp trội, 1 tap (`r.terrainFarDist`) | 60 m | 120 m | tắt |
 | Alpha test (lá cây): depth prepass 1 tap + màu depth EQUAL (`r.alphaPrepass`, tắt khi MSAA) | bật | bật (MSAA 2× → A2C) | A2C |
 | Bóng | Blob/projected cho nhân vật chính, không CSM | 1 cascade 1024 | 2 cascade 2048 |
 | Đèn động | 0–2 (vertex) | Clustered ≤ 16 | Clustered ≤ 64 |

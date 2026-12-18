@@ -28,6 +28,7 @@ constexpr TierValue kTable[] = {
     {"r.hlodScale", {"0.5", "0.75", "1"}},    // Low: cell chuyen proxy o nua khoang cach
     {"r.shadowStaticPcf", {"0", "1", "1"}},   // Low: bong tinh 1 tap thay vi 4
     {"r.trilinear", {"0", "1", "1"}},         // Low: bilinear
+    {"r.terrainFarDist", {"60", "120", "0"}}, // terrain xa chi lop troi (1 tap)
     {"r.lodBias", {"2", "1.3", "1"}},         // Low: LOD mesh xa som gap doi
     {"r.renderMaxPixels", {"640000", "1600000", "0"}}, // Low <= 0.64 Mpix (2400x1080 -> 1200x540; Adreno 610 ~30 fps), Mid <= ~1.6 Mpix
 };

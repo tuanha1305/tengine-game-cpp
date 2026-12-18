@@ -387,7 +387,11 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
                                            : nullptr;
         for (const ImportedPrimitive& p : m.primitives) {
             MeshCookResult r;
-            if (!cookMesh(p, m_opt.lods, r, jointPos)) {
+            const bool alphaTestMat = p.material >= 0 && static_cast<usize>(p.material) < matClass.size() &&
+                                      matClass[static_cast<usize>(p.material)].tmpl == resource::MaterialTemplate::AlphaTest;
+            const bool skyMesh = p.material >= 0 && static_cast<usize>(p.material) < matClass.size() &&
+                                 matClass[static_cast<usize>(p.material)].sky;
+            if (!cookMesh(p, m_opt.lods && !skyMesh, r, jointPos, alphaTestMat ? MeshLodMode::Decimate : MeshLodMode::Simplify)) {
                 TE_LOG_WARN("cooker", "  mesh '%s': cook that bai", p.debugName.c_str());
                 continue;
             }

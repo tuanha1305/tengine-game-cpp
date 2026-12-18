@@ -125,7 +125,7 @@ Nhận xét:
 | 3 | Non-pow2 (392) → pad lên pow2 hoặc atlas; RGBA32/RGB24 (223) → nén | — | — |
 | 4 | **Quantize vertex**: pos f32→i16 (scale/offset per mesh), normal f32x3→oct i16x2 (hoặc i8x4), uv f32→f16, joints u16→u8 (≤ 256 xương), weights f32→u8n | 32 B/đỉnh (skinned 56 B) → **16 B (skinned 24 B)**; mesh data toàn bộ ~0,6 GB → ~0,25 GB | meshoptimizer |
 | 5 | **Vertex cache / overdraw / fetch optimize** + index u16 giữ nguyên | Binning cost mobile giảm 10–30% | meshoptimizer |
-| 6 | **LOD tự động** 4 cấp (100/50/25/10%) cho mọi skinned mesh > 3k tri và static > 2k tri; LOD3 nhân vật xa dùng cho crowd instancing | 12k tri tóc → 1,2k ở LOD3 | meshoptimizer simplify (+ attribute lock cho seam) |
+| 6 | **LOD tự động** 4 cấp (100/50/25/10%) cho mọi skinned mesh ≥ 3k tri và static ≥ 300 tri (đo Redmi: 279/292 vật trong khung < 2k tri nên ngưỡng 2k vô tác dụng); material alpha test (tán lá, card) không simplify mà **bỏ bớt quad theo hash** (LOD1 ½, LOD2 ¼); mesh trời không LOD; LOD3 nhân vật xa dùng cho crowd instancing | 12k tri tóc → 1,2k ở LOD3 | meshoptimizer simplify (+ attribute lock cho seam) / decimate quad |
 | 7 | **Gộp material cảnh**: nhóm primitive cùng shader class → atlas 1024²/2048² ASTC, remap UV; mesh tĩnh cùng material → merge hoặc instancing (nhận diện mesh trùng qua hash geometry + scale) | 75 material/188 prim (`008_SZ`) → **≤ 30 material, ≤ 60 draw call static** | tool riêng + xatlas (nếu cần repack) |
 | 8 | **Khử trùng mesh**: 5.267 object từ scene data phần lớn đã có trong `levels` gộp; dùng hash geometry để tham chiếu 1 bản | 3,0 GB `objects` → phần lớn loại bỏ | — |
 | 9 | Ép **single-sided**, phân loại double-sided theo tên lớp material | Giảm overdraw/fragment ~15–30% trên cảnh nhiều lá | — |
