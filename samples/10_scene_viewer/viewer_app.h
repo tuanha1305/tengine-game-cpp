@@ -10,6 +10,7 @@
 #include <te/resource/resource.h>
 #include <te/rhi/rhi.h>
 #include <te/script/script.h>
+#include <te/ui/ui.h>
 #include <te/world/input_map.h>
 #include <te/world/world.h>
 
@@ -17,6 +18,7 @@
 struct ViewerFrameInput {
     const te::platform::InputState* keys = nullptr;
     const te::platform::TouchGestureFrame* touch = nullptr;
+    te::Span<const te::platform::TouchEvent> touchEvents; // Android: su kien cham tho cho UI (ngon dau = con tro)
     bool startWalk = false; // --walk: vao che do di bo ngay frame dau
 };
 
@@ -66,6 +68,8 @@ public:
     void setPaused(bool paused) { m_audio.setPaused(paused); }
     // Script Luau: file nguon (desktop, hot-reload theo mtime) ngoai module "scripts/viewer" trong pak (neu co).
     void setScript(const char* sourcePath) { m_scriptPath = sourcePath; }
+    // UI (te::ui): man hinh "ui/viewer" + font "fonts/default" trong pak (cook --ui/--font); false = tat.
+    void setUi(bool on) { m_uiOn = on; }
     // HUD overlay (F4) va hinh debug 3D (F5) luc khoi dong.
     void setHud(bool hud, bool shapes) {
         m_hud = hud;
@@ -115,6 +119,10 @@ private:
     te::audio::AudioSystem m_audio;
     te::script::ScriptSystem m_script;
     const char* m_scriptPath = nullptr;
+    te::ui::UiSystem m_ui;
+    te::ui::ScreenHandle m_uiScreen;
+    bool m_uiOn = true;
+    te::i32 m_uiPointerId = -1; // ngon cham dang lam con tro UI (Android)
     bool m_audioOn = true;
     bool m_hud = true, m_debugShapes = true;
     te::f32 m_frameMsSmooth = 0.0f;

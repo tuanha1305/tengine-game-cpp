@@ -1,7 +1,8 @@
 #pragma once
 // Module script (docs/02 §4.12): 1 VM Luau tren main thread, sandbox (global chi doc, moi module 1 thread/env rieng),
 // module = bytecode (asset "scripts/<ten>", cook offline) hoac ma nguon (desktop/test, hot-reload theo mtime).
-// Binding "te" viet tay theo bang (chua codegen): te.log/warn/time/on/schedule/every/cancel, te.cvar, te.world.*, te.audio.*.
+// Binding "te" viet tay theo bang (chua codegen): te.log/warn/time/on/schedule/every/cancel, te.cvar, te.world.*, te.audio.*,
+// te.ui.* (open/close/set/setItems/find/text/visible/scroll; su kien tap -> te.on("ui:<Handler>", fn(screen, index))).
 // Gia tri nho: float3 = vector native cua Luau (vector.create), entity = so nguyen (id EnTT), khong userdata.
 // Phu thuoc cho phep: te::core te::world te::ui
 #include <te/core/containers/span.h>
@@ -13,6 +14,9 @@ struct lua_State;
 namespace te::audio {
 class AudioSystem;
 }
+namespace te::ui {
+class UiSystem;
+}
 namespace te::world {
 class WorldSystem;
 }
@@ -20,7 +24,9 @@ class WorldSystem;
 namespace te::script {
 
 struct ScriptConfig {
-    f32 frameBudgetMs = 3.0f; // ngat script chay qua lau trong 1 lan goi (interrupt callback); 0 = khong gioi han
+    f32 frameBudgetMs = 3.0f; // ngan sach mem: 1 lan goi dung qua -> canh bao (toi da 1 log/frame, dem budgetWarnings); 0 = tat
+    f32 hardBudgetMs = 20.0f; // ngan sach cung: vuot -> ngat (luaL_error, dem budgetBreaks) chong vong lap vo han; 0 = tat.
+                              // Hieu luc = max(hardBudgetMs, frameBudgetMs). Do bang thoi gian CPU cua thread (POSIX).
     u32 gcStepKb = 64;        // lua_gc(LUA_GCSTEP) moi update
     bool sandbox = true;      // luaL_sandbox: global/thu vien chuan chi doc
     bool openLibs = true;
@@ -33,7 +39,8 @@ struct ScriptStats {
     u32 reloads = 0;       // hot-reload thanh cong
     u32 timers = 0;        // timer dang cho
     u32 hooks = 0;         // callback te.on dang dang ky
-    u32 budgetBreaks = 0;  // lan ngat vi qua frameBudgetMs
+    u32 budgetWarnings = 0; // lan goi vuot frameBudgetMs (canh bao)
+    u32 budgetBreaks = 0;   // lan ngat vi qua hardBudgetMs
     f32 updateMs = 0.0f;   // thoi gian script trong update() cuoi
     u32 memoryKb = 0;      // bo nho VM (lua_gc COUNT)
 };
@@ -65,6 +72,7 @@ public:
     // Binding tuy chon (goi truoc khi nap module): te.world.* / te.audio.* chi co khi attach.
     TE_API void attachWorld(world::WorldSystem* w);
     TE_API void attachAudio(audio::AudioSystem* a);
+    TE_API void attachUi(ui::UiSystem* u); // te.ui.* + su kien tap -> hook "ui:<handler>"(screen, index)
 
     // Module: moi module 1 thread Luau voi env rieng (sandboxthread); chay lai = go module cu (hook/timer cua no bi huy).
     // runSource bien dich tai cho (dev); runBytecode cho bytecode da cook; loadModuleBlob cho asset "scripts/<ten>".
@@ -101,6 +109,7 @@ private:
     ScriptStats m_stats;
     world::WorldSystem* m_world = nullptr;
     audio::AudioSystem* m_audio = nullptr;
+    ui::UiSystem* m_ui = nullptr;
     char m_lastError[512] = "";
 };
 

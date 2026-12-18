@@ -48,7 +48,7 @@ bool Engine::init(const EngineConfig& cfg, IGame& game) {
     ok = ok && m_physics.init({});
     ok = ok && m_vfx.init({});
     ok = ok && m_audio.init({});
-    ok = ok && m_ui.init({});
+    ok = ok && m_ui.init(m_device, &m_resources, {});
     ok = ok && m_script.init({});
     ok = ok && m_net.init({});
     if (!ok) {
@@ -132,7 +132,11 @@ bool Engine::runFrame() {
     m_world.update(m_clock.delta);
     m_animation.update(m_clock.delta);
     m_vfx.update(m_clock.delta);
-    m_ui.update(m_clock.delta);
+    {
+        u32 uiW = 0, uiH = 0;
+        m_device->swapchainSize(uiW, uiH);
+        m_ui.update(m_clock.delta, uiW, uiH);
+    }
     m_audio.update(m_clock.delta);
     m_game->onUpdate(*this, m_clock.delta, m_clock.alpha);
     m_resources.update(m_clock.delta);

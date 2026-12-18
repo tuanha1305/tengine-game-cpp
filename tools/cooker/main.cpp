@@ -3,6 +3,7 @@
 // theo ten) / scene -> pak zstd. Chua: ASTC/ETC2, atlas/merge material, cell split, incremental cache.
 #include "cook_audio.h"
 #include "cook_script.h"
+#include "cook_ui.h"
 #include "cook_overrides.h"
 #include "cook_scene.h"
 #include "import_gltf.h"
@@ -41,6 +42,8 @@ void usage() {
               "                 [--spawns <file>]  (bang spawn NPC theo zone, lap lai duoc; tools/unity_extract/export_spawns.py)\n"
               "                 [--audio <file>]  (bank am thanh zone: nhac/moi truong/nguon dat, lap lai duoc; export_audio.py)\n"
               "                 [--script <file|dir>]  (bien dich Luau -> asset scripts/<ten>, lap lai duoc)\n"
+              "                 [--ui <file.xml|dir>]  (UI XML -> asset ui/<ten> + texture ui/<anh> RGBA8, lap lai duoc)\n"
+              "                 [--font <file.ttf>]    (asset fonts/<ten>; dau tien them fonts/default, lap lai duoc)\n"
               "                 [--no-collision] [--no-navmesh] [--nav-cell M] [--nav-agent R,H,CLIMB,SLOPE]  (collision BVH + navmesh Recast/Detour)\n"
               "--input lap lai duoc. Moi file .glb/.gltf -> 1 scene (zone) -> <output>/<zone>.pak; asset >= 2 zone dung\n"
               "-> <output>/<name>_shared.pak; kem <output>/<name>.manifest (mac dinh name = ten file/thu muc dau).");
@@ -142,6 +145,12 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName, std::vector<
         } else if (!std::strcmp(a, "--script")) {
             if (!next(v)) return false;
             o.scripts.push_back(v);
+        } else if (!std::strcmp(a, "--ui")) {
+            if (!next(v)) return false;
+            o.ui.push_back(v);
+        } else if (!std::strcmp(a, "--font")) {
+            if (!next(v)) return false;
+            o.fonts.push_back(v);
         } else if (!std::strcmp(a, "--no-collision")) {
             o.collision = false;
         } else if (!std::strcmp(a, "--no-navmesh")) {
@@ -329,6 +338,26 @@ int main(int argc, char** argv) {
     if (scriptStats.scripts || scriptStats.errors) {
         TE_LOG_INFO("cooker", "script: %u module, %.1f KB bytecode, %u loi (%.0f ms)", scriptStats.scripts,
                     static_cast<f64>(scriptStats.bytecodeBytes) / 1e3, scriptStats.errors, scriptStats.ms);
+    }
+    // UI: font TTF + XML -> .uib (+ texture UI RGBA8); asset khong thuoc zone -> pak chung
+    UiCookStats uiStats;
+    for (usize i = 0; i < opt.fonts.size(); ++i) {
+        if (!cookFont(opt.fonts[i], pak, i == 0, uiStats)) {
+            return 1;
+        }
+    }
+    if (!opt.ui.empty()) {
+        TextureEncoder uiEncoder(TexEncoding::Rgba8, 0.0f, 1);
+        for (const std::string& up : opt.ui) {
+            if (!cookUi(up, pak, uiEncoder, uiStats)) {
+                return 1;
+            }
+        }
+    }
+    if (uiStats.screens || uiStats.fonts || uiStats.errors) {
+        TE_LOG_INFO("cooker", "ui: %u man hinh, %u node, %u binding, %u template, %u texture, %u font, %u thieu, %u loi (%.1f KB, %.0f ms)",
+                    uiStats.screens, uiStats.nodes, uiStats.bindings, uiStats.templates, uiStats.textures, uiStats.fonts,
+                    uiStats.missing, uiStats.errors, static_cast<f64>(uiStats.bytes) / 1e3, uiStats.ms);
     }
     Stopwatch swPak;
     resource::PakSetWriter::Output out;

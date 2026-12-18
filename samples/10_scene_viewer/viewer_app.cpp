@@ -115,6 +115,13 @@ bool ViewerApp::initScene(const char* sceneName) {
         TE_LOG_WARN("sample", "debug overlay: khong khoi tao duoc -> tat HUD");
         m_hud = m_debugShapes = false;
     }
+    if (m_uiOn) {
+        ui::UiConfig uc;
+        uc.framesInFlight = cfg.framesInFlight;
+        if (!m_ui.init(dev, &m_res, uc)) {
+            TE_LOG_WARN("sample", "ui: khong khoi tao duoc -> tat UI");
+        }
+    }
     if (!m_world.init(world::WorldConfig{})) {
         return false;
     }
@@ -132,6 +139,7 @@ bool ViewerApp::initScene(const char* sceneName) {
     } else {
         m_script.attachWorld(&m_world);
         if (m_audio.isInitialized()) m_script.attachAudio(&m_audio);
+        if (m_ui.isInitialized()) m_script.attachUi(&m_ui);
     }
     bindInput();
     char path[256];
@@ -239,7 +247,19 @@ bool ViewerApp::initScene(const char* sceneName) {
     m_camera = m_world.createCamera("camera", cc);
     m_world.registry().get<world::LocalTransform>(m_camera) = m_rig.transform();
     m_world.update(0.0f);
-    if (m_script.isInitialized()) m_script.emit("zone", 0.0); // sau khi co nguoi choi + camera
+    if (m_ui.isInitialized()) {
+        // font "fonts/default" + man hinh "ui/viewer" (samples/10_scene_viewer/ui, cook --ui/--font); script dieu khien qua te.ui
+        if (!m_ui.loadFontAsset("fonts/default").isValid()) {
+            TE_LOG_INFO("sample", "ui: khong co 'fonts/default' (cook voi --font) -> UI khong co chu");
+        }
+        if (m_res.hasAsset(resource::makeAssetId("ui/viewer"))) {
+            m_uiScreen = m_ui.openAsset("ui/viewer");
+            if (m_uiScreen.isValid()) m_ui.set(m_uiScreen, "hud.zone", sceneName);
+        } else {
+            TE_LOG_INFO("sample", "ui: khong co man hinh 'ui/viewer' (cook voi --ui samples/10_scene_viewer/ui)");
+        }
+    }
+    if (m_script.isInitialized()) m_script.emit("zone", static_cast<f64>(m_uiScreen.value)); // sau khi co nguoi choi + camera + UI
     TE_LOG_INFO("sample", "scene bounds (%.1f %.1f %.1f)-(%.1f %.1f %.1f), radius %.1f",
                 static_cast<double>(b.min.x), static_cast<double>(b.min.y), static_cast<double>(b.min.z),
                 static_cast<double>(b.max.x), static_cast<double>(b.max.y), static_cast<double>(b.max.z),
@@ -318,7 +338,8 @@ void ViewerApp::shutdown() {
         return;
     }
     m_dev->waitIdle();
-    m_script.shutdown(); // truoc world/audio: script dang giu con tro
+    m_script.shutdown(); // truoc world/audio/ui: script dang giu con tro
+    m_ui.shutdown();
     m_world.shutdown(); // go NPC + scene entity khoi renderer (+ dung am thanh zone)
     m_audio.shutdown();
     m_debug.shutdown();
@@ -367,8 +388,30 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     // input tho -> hanh dong -> OrbitRig -> LocalTransform camera entity -> world update -> SceneCamera
     m_input.update(in.keys, in.touch, static_cast<f32>(width), static_cast<f32>(height));
     ++m_frame;
+    // UI nhan con tro truoc (chuot trai / ngon cham dau); khi UI giu con tro thi bo qua click/tap cua scene
+    bool uiCaptured = false;
+    if (m_ui.isInitialized()) {
+        if (in.keys) {
+            uiCaptured = m_ui.pointer(in.keys->mouseX, in.keys->mouseY, in.keys->mouseDown[0]);
+            if (in.keys->wheel != 0.0f) m_ui.wheel(in.keys->mouseX, in.keys->mouseY, in.keys->wheel);
+        }
+        for (const platform::TouchEvent& ev : in.touchEvents) { // chi ngon dau tien la con tro UI
+            if (m_uiPointerId < 0) {
+                if (ev.phase != platform::TouchPhase::Down) continue;
+                m_uiPointerId = ev.id;
+            } else if (ev.id != m_uiPointerId) {
+                continue;
+            }
+            const bool down = ev.phase == platform::TouchPhase::Down || ev.phase == platform::TouchPhase::Move;
+            uiCaptured = m_ui.pointer(ev.x, ev.y, down) || uiCaptured;
+            if (!down) m_uiPointerId = -1;
+        }
+        if (m_input.pressed(Click) && m_ui.hitTest(m_input.state(Click).x, m_input.state(Click).y)) uiCaptured = true;
+    }
     const bool hasPlayer = world::valid(m_player) && m_world.registry().valid(m_player);
-    if (hasPlayer && m_input.pressed(Click)) {
+    if (uiCaptured) {
+        // UI da xu ly
+    } else if (hasPlayer && m_input.pressed(Click)) {
         clickToMove(m_input.state(Click).x, m_input.state(Click).y, width, height);
     } else if (m_input.pressed(ToggleAutoRotate)) {
         m_autoRotate = !m_autoRotate;
@@ -404,6 +447,7 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     m_rig.rotate(m_input.axis(OrbitX), m_input.axis(OrbitY));
     m_rig.zoom(m_input.axis(Zoom));
     m_rig.pan(m_input.axis(PanForward) * m_rig.distance * 0.02f, m_input.axis(PanRight) * m_rig.distance * 0.02f);
+    if (m_ui.isInitialized()) m_ui.update(dt, width, height); // truoc script: su kien tap cua frame nay toi hook ui:*
     if (m_script.isInitialized()) m_script.update(dt); // hook "update" truoc world: lenh di chuyen ap dung frame nay
     m_world.update(dt);
     if (hasPlayer && !m_rig.walk) { // camera theo nguoi choi (sau khi world di chuyen)
@@ -431,6 +475,7 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
         drawHud(width, height, dt);
         m_debug.render(rt, cam);
     }
+    if (m_ui.isInitialized()) m_ui.render(rt);
     ++m_framesSinceRequest;
     if (m_scene2) { // demo streaming zone: them zone ke, roi go zone dau -> cache LRU
         if (m_framesSinceRequest == 60) {
@@ -535,9 +580,15 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
                   static_cast<f64>(platform::queryProcessResidentBytes()) / 1e6);
     if (m_script.isInitialized()) {
         const script::ScriptStats& sc = m_script.stats();
-        std::snprintf(lines[n++], sizeof(lines[0]), "script %u module, %u hook, %u timer, %.2f ms, %u KB, %u loi, %u reload%s",
+        std::snprintf(lines[n++], sizeof(lines[0]), "script %u module, %u hook, %u timer, %.2f ms, %u KB, %u loi, %u reload, %u qua ngan sach%s",
                       sc.modules, sc.hooks, sc.timers, static_cast<f64>(sc.updateMs), sc.memoryKb, sc.errors, sc.reloads,
-                      sc.budgetBreaks ? " (qua ngan sach)" : "");
+                      sc.budgetWarnings, sc.budgetBreaks ? " (da ngat)" : "");
+    }
+    if (m_ui.isInitialized()) {
+        const ui::UiStats& us = m_ui.stats();
+        std::snprintf(lines[n++], sizeof(lines[0]), "ui %u man hinh, %u/%u widget ve, %u hang list, %u draw, %u dinh, %u glyph (atlas %u%%), layout %.2f + ve %.2f ms, dp %.2f",
+                      us.screens, us.widgetsDrawn, us.widgets, us.listRows, us.draws, us.vertices, us.glyphs, us.atlasUsedPct,
+                      static_cast<f64>(us.layoutMs), static_cast<f64>(us.buildMs), static_cast<f64>(m_ui.dpScale()));
     }
     if (hasPlayer) {
         const float3 p = m_world.registry().get<world::LocalTransform>(m_player).position;
@@ -582,7 +633,7 @@ void ViewerApp::logStats() const {
                 "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u, %u o nhom, %u bi che, PVS loai %u | "
                 "skin %u (%u anim, %u lod, %u dung, %.2f ms) draw skin %u | npc %u/%u (an %u) | world %u entity, %u transform, "
                 "%u root dong bo, %.2f ms%s | audio %s %u voice (%u phat, %u lay cho) %u nguon | script %u module %u hook "
-                "%u timer %.2f ms %u KB %u loi %u reload | RSS %.0f MB",
+                "%u timer %.2f ms %u KB %u loi %u reload | ui %u man hinh %u/%u widget %u hang %u draw %u glyph %.2f ms | RSS %.0f MB",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
@@ -597,7 +648,9 @@ void ViewerApp::logStats() const {
                 m_audio.stats().voicesActive, m_audio.stats().voicesStarted, m_audio.stats().voicesStolen,
                 m_world.stats().audioSources, m_script.stats().modules, m_script.stats().hooks, m_script.stats().timers,
                 static_cast<double>(m_script.stats().updateMs), m_script.stats().memoryKb, m_script.stats().errors,
-                m_script.stats().reloads, static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
+                m_script.stats().reloads, m_ui.stats().screens, m_ui.stats().widgetsDrawn, m_ui.stats().widgets, m_ui.stats().listRows,
+                m_ui.stats().draws, m_ui.stats().glyphs, static_cast<double>(m_ui.stats().layoutMs + m_ui.stats().buildMs),
+                static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
 }
 
 void ViewerApp::setQuests(const char* spec) {

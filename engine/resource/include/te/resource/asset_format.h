@@ -18,7 +18,7 @@ constexpr u32 fourcc(char a, char b, char c, char d) noexcept {
 
 enum class AssetType : u16 {
     Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Skeleton = 5, Animation = 6, SpawnTable = 7,
-    Collision = 8, NavMesh = 9, AudioClip = 10, AudioBank = 11, Script = 12, Count
+    Collision = 8, NavMesh = 9, AudioClip = 10, AudioBank = 11, Script = 12, Font = 13, UiLayout = 14, Count
 };
 TE_API const char* assetTypeName(AssetType t);
 
@@ -27,9 +27,10 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 9; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
-                                        //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable; 6: SpawnEntry 64 B
-                                        //    (dieu kien nhiem vu); 7: Collision + NavMesh; 8: AudioClip + AudioBank; 9: Script (bytecode Luau)
+inline constexpr u16 kAssetVersion = 10; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+                                         //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable; 6: SpawnEntry 64 B
+                                         //    (dieu kien nhiem vu); 7: Collision + NavMesh; 8: AudioClip + AudioBank; 9: Script (bytecode Luau)
+                                         //    10: Font (TTF) + UiLayout (.uib tu XML)
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -475,6 +476,99 @@ struct ScriptHeader {
     u32 nameSize = 0;
     u32 reserved[2] = {};
 };
+static_assert(sizeof(ScriptHeader) == 48);
+
+// ---------------------------------------------------------------------------
+// Font (docs/07 §4): file TTF/OTF giu nguyen byte (FreeType doc tu bo nho). Asset "fonts/<stem>"; --font dau tien
+// cung ghi them "fonts/default".
+// ---------------------------------------------------------------------------
+struct FontHeader {
+    AssetHeader header;
+    u32 dataOffset = 0; // align 16
+    u32 dataSize = 0;
+    u32 nameOffset = 0; // ten font (chuoi NUL)
+    u32 nameSize = 0;
+    u32 reserved[4] = {};
+};
+static_assert(sizeof(FontHeader) == 48);
+
+// ---------------------------------------------------------------------------
+// UI layout .uib (docs/07 §3): cay widget POD da flatten tu XML, thu tu DFS (con sau cha, anh em lien tiep theo
+// parent). Template (mau item List) la cay con tach rieng: goc co parent = kUiNoNode + co UiNodeFlag_Template, List
+// tro toi qua templateNode. Kich thuoc la dp (720p = 1.0). Chuoi UTF-8 NUL trong bang string (offset 0 = "").
+// ---------------------------------------------------------------------------
+inline constexpr u16 kUiNoNode = 0xFFFFu;
+enum class UiNodeType : u8 { Panel = 0, Image, Text, Button, List, Spacer, Template, Count };
+enum UiUnit : u8 { UiUnit_Undefined = 0, UiUnit_Point, UiUnit_Percent, UiUnit_Auto };
+struct UiDim {
+    f32 value = 0.0f;
+    u8 unit = UiUnit_Undefined;
+    u8 pad[3] = {};
+};
+static_assert(sizeof(UiDim) == 8);
+enum UiNodeFlags : u16 {
+    UiNodeFlag_Visible = 1u << 0,
+    UiNodeFlag_Clip = 1u << 1,
+    UiNodeFlag_HitTest = 1u << 2,    // nhan tap (Button, List)
+    UiNodeFlag_Virtualized = 1u << 3, // List: chi tao widget cho item nhin thay
+    UiNodeFlag_Ellipsis = 1u << 4,   // Text: cat "..." khi qua maxLines
+    UiNodeFlag_Template = 1u << 5,
+    UiNodeFlag_Horizontal = 1u << 6, // List cuon ngang
+    UiNodeFlag_Wrap = 1u << 7,       // flexWrap
+};
+// Gia tri enum khop Yoga: flexDirection 0 column,1 column-reverse,2 row,3 row-reverse; justify 0 flex-start,1 center,
+// 2 flex-end,3 space-between,4 space-around,5 space-evenly; align 0 auto,1 flex-start,2 center,3 flex-end,4 stretch;
+// position 0 static,1 relative,2 absolute; textAlign 0 left,1 center,2 right.
+struct UiNodeData {
+    u8 type = 0; // UiNodeType
+    u8 flexDirection = 0;
+    u8 justify = 0;
+    u8 alignItems = 4; // stretch
+    u8 alignSelf = 0;
+    u8 position = 1;
+    u8 textAlign = 0;
+    u8 valign = 0;    // Text: 0 top, 1 middle, 2 bottom
+    u16 flags = UiNodeFlag_Visible;
+    u16 parent = kUiNoNode;
+    u32 idOffset = 0, textOffset = 0, fontOffset = 0, onTapOffset = 0, onItemTapOffset = 0;
+    UiDim width, height, minWidth, minHeight, maxWidth, maxHeight, flexBasis, left, top, right, bottom;
+    f32 margin[4] = {};  // L T R B (dp)
+    f32 padding[4] = {}; // L T R B
+    f32 flexGrow = 0.0f, flexShrink = 0.0f, gap = 0.0f, fontSize = 16.0f, opacity = 1.0f, spacing = 0.0f, aspectRatio = 0.0f;
+    u32 color = 0xFFFFFFFFu;           // chu (RGBA8, R o byte thap)
+    u32 tint = 0xFFFFFFFFu;            // nhan anh/background
+    u32 backgroundColor = 0;           // mau nen dac (0 = khong)
+    AssetId background = kInvalidAssetId; // texture nen (Panel/Button), 9-slice theo slice
+    AssetId image = kInvalidAssetId;      // Image.src
+    u16 slice = 0;                        // px bien 9-slice (0 = keo gian)
+    u16 maxLines = 0;                     // 0 = khong gioi han
+    u16 templateNode = kUiNoNode;         // List: goc Template
+    u16 reserved = 0;
+};
+static_assert(sizeof(UiNodeData) == 216);
+
+enum class UiBindAttr : u8 { Text = 0, Visible, Image, Items, Color, Opacity, Count };
+struct UiBindingData {
+    u32 pathOffset = 0; // "hud.fps", "item.name" (trong template)
+    u16 node = 0;
+    u8 attr = 0; // UiBindAttr
+    u8 pad = 0;
+};
+static_assert(sizeof(UiBindingData) == 8);
+
+struct UiLayoutHeader {
+    AssetHeader header;
+    u32 nodeCount = 0;
+    u32 nodesOffset = 0; // UiNodeData[nodeCount], align 16
+    u32 bindingCount = 0;
+    u32 bindingsOffset = 0;
+    u32 stringsOffset = 0;
+    u32 stringsSize = 0;
+    u32 nameOffset = 0; // ten man hinh (trong bang string)
+    u32 layer = 0;      // 0 hud, 1 window, 2 popup, 3 toast
+    u32 reserved[4] = {};
+};
+static_assert(sizeof(UiLayoutHeader) == 64);
 static_assert(sizeof(ScriptHeader) == 48);
 
 // ---------------------------------------------------------------------------

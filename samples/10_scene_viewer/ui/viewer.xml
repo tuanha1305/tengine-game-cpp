@@ -1,0 +1,28 @@
+<!-- Man hinh demo cua sample 10 (cook: te_cooker --ui samples/10_scene_viewer/ui --font <ttf>; script scripts/viewer.luau
+     dieu khien qua te.ui). Don vi dp (720p = 1.0). -->
+<Screen name="viewer" layer="hud">
+  <Panel id="root" width="100%" height="100%" alignItems="flex-end" justifyContent="flex-start">
+    <Column id="panel" width="300" marginTop="140" marginRight="12" padding="12" gap="8" background="@tex/panel" slice="8"
+            flexShrink="1" maxHeight="70%">
+      <Row alignItems="center" justifyContent="space-between">
+        <Text text="@str/title" size="22" color="#F2E6C9"/>
+        <Text text="{{hud.zone}}" size="14" color="#D6B25E"/>
+      </Row>
+      <Text id="info" text="{{hud.info}}" size="14" color="#E8E0D0" maxLines="2" ellipsis="true"/>
+      <Row gap="8">
+        <Button id="btnTour" text="@str/tour" flexGrow="1" height="40" background="@tex/btn" slice="6" color="#2A1A08" size="16" onTap="OnTour"/>
+        <Button id="btnBgm" text="{{hud.bgm}}" flexGrow="1" height="40" background="@tex/btn" slice="6" color="#2A1A08" size="16" onTap="OnBgm"/>
+        <Button id="btnHide" text="x" width="40" height="40" background="@tex/btn" slice="6" color="#2A1A08" size="16" onTap="OnHide"/>
+      </Row>
+      <Text text="@str/npcs" size="14" color="#D6B25E"/>
+      <List id="npcs" height="240" items="{{npc.items}}" itemTemplate="@tpl/npc_item" spacing="4"
+            virtualized="true" onItemTap="OnNpc"/>
+    </Column>
+  </Panel>
+  <Template name="npc_item" height="36">
+    <Row background="@tex/row" slice="2" padding="6" alignItems="center" gap="6">
+      <Text text="{{item.name}}" size="15" color="#F2E6C9" flexGrow="1" maxLines="1" ellipsis="true"/>
+      <Text text="{{item.dist}}" size="13" color="#D6B25E"/>
+    </Row>
+  </Template>
+</Screen>

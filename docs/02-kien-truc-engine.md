@@ -235,6 +235,7 @@ miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance at
 - **Virtualized list** cho inventory/chat/ranking (chỉ tạo widget nhìn thấy).
 - Hỗ trợ safe area (notch), DPI scaling, 2 orientation nếu cần.
 - **Layout viết bằng XML** (`Screen/Panel/Row/List/...`, thuộc tính flexbox, `@tex/@str` reference, `{{binding}}`, `onTap="Handler"`), cook offline (pugixml) → `.uib` binary memcpy; runtime không parse XML; hot-reload XML trực tiếp ở dev build. Đặc tả đầy đủ: [07-ui-va-script.md](07-ui-va-script.md).
+- *Đã làm (`te/ui/ui.h`):* cooker `--ui` (pugixml → `.uib`: `UiNodeData` DFS + binding + string; `@tex` → texture RGBA8 `ui/<ảnh>`, `@str`, `@tpl`) + `--font` (TTF → `Font`); runtime Yoga 3.2 (dp theo 720p) + FreeType glyph cache R8 1024² + batcher 1 VB/frame gộp theo (texture, clip) + scissor, 9-slice, List ảo hóa (template + pool), view model `set/setItems` giữ qua hot-reload pak, pointer/wheel/hitTest, sự kiện tap → script (`te.ui.*`, hook `ui:<Handler>`). Chưa: style/anim, IME, Canvas3D, WorldAnchor, atlas ASTC, codegen binding, hot-reload XML trực tiếp (hiện cook lại → pak hot-reload).
 
 ### 4.12 `script/` (Luau)
 
@@ -242,7 +243,7 @@ miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance at
 - Binding sinh bằng codegen từ reflection: entity/component accessor, UI, audio, net message, timer, coroutine-based quest script. Tránh tạo userdata cho giá trị nhỏ (`float3` pass qua vector type native của Luau).
 - Hot-update: bytecode đóng gói theo module trong pak `scripts_<version>.pak`, tải qua CDN, verify chữ ký Ed25519.
 - Giới hạn: budget thời gian script/frame (CVar, mặc định 3 ms tier Low); GC step tuning; profiler hook gửi Tracy.
-- *Đã làm (`te/script/script.h`):* Luau 0.750 (VM + Compiler), 1 VM main thread, `luaL_sandbox` + mỗi module 1 thread con có env riêng; bytecode trong asset `Script` (cooker `--script`, pak chung) hoặc biên dịch nguồn tại chỗ (dev) + `watchSource` hot-reload theo mtime/hash; interrupt callback ngắt khi quá `frameBudgetMs`; binding tay `te.*` (log, timer `schedule/every`, sự kiện `on/emit`, CVar, world: entity là số nguyên + `float3` là vector native, audio bus). Chưa: codegen binding từ reflection, chữ ký Ed25519, pak script theo version/CDN, coroutine quest, Tracy hook.
+- *Đã làm (`te/script/script.h`):* Luau 0.750 (VM + Compiler), 1 VM main thread, `luaL_sandbox` + mỗi module 1 thread con có env riêng; bytecode trong asset `Script` (cooker `--script`, pak chung) hoặc biên dịch nguồn tại chỗ (dev) + `watchSource` hot-reload theo mtime/hash; interrupt callback: quá `frameBudgetMs` (CPU thread) → cảnh báo, quá `hardBudgetMs` → ngắt; binding tay `te.*` (log, timer `schedule/every`, sự kiện `on/emit`, CVar, world: entity là số nguyên + `float3` là vector native, audio bus). Chưa: codegen binding từ reflection, chữ ký Ed25519, pak script theo version/CDN, coroutine quest, Tracy hook.
 
 ### 4.13 `net/` (trong Game Framework, nhưng transport nằm ở engine)
 

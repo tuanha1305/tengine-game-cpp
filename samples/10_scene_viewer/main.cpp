@@ -15,6 +15,7 @@
 //      [--debug-view N] (0 tat, 1 normal, 2 albedo, 3 uv, 4 anh sang, 5 LOD, 6 HLOD; CVar r.debugView)
 //      [--no-hud] (tat overlay stats) [--no-shapes] (tat capsule/duong di debug 3D) [--no-audio] (khong mo thiet bi am thanh)
 //      [--script <file.luau>] (chay file Luau ngoai, hot-reload khi file doi; module "scripts/viewer" trong pak luon tu nap)
+//      [--no-ui] (tat te::ui; mac dinh mo man hinh "ui/viewer" + font "fonts/default" neu pak co: cook --ui samples/10_scene_viewer/ui --font <ttf>)
 // Phim: chuot trai keo = xoay, click = di toi, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo,
 //       F2 = clip, F3 = debug view, F4 = HUD, F5 = hinh debug.
 #include "sample_util.h"
@@ -50,6 +51,7 @@ int main(int argc, char** argv) {
     float3 gotoP;
     bool hud = true, shapes = true, audioOn = true;
     const char* scriptPath = nullptr;
+    bool uiOn = true;
     bool hasGoto = false;
     const char* player = "npc_duanyu1year";
     float3 target;
@@ -100,6 +102,8 @@ int main(int argc, char** argv) {
             audioOn = false;
         } else if (std::strcmp(argv[i], "--script") == 0 && i + 1 < argc) {
             scriptPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--no-ui") == 0) {
+            uiOn = false;
         } else if (std::strcmp(argv[i], "--no-shapes") == 0) {
             shapes = false;
         } else if (std::strcmp(argv[i], "--near-dist") == 0 && i + 1 < argc) {
@@ -158,6 +162,7 @@ int main(int argc, char** argv) {
     app.setHud(hud, shapes);
     app.setAudio(audioOn);
     app.setScript(scriptPath);
+    app.setUi(uiOn);
     const bool ok = manifestPath ? app.initWithManifest(dev, manifestPath, sceneName)
                                  : app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName);
     if (!ok) {

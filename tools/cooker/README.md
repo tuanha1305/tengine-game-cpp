@@ -238,6 +238,23 @@ import scene (cook độc lập). `008_SZ`: 1 bank, 3 clip 1,1 MB, 6 nguồn đ�
 module `scripts/viewer` (`samples/10_scene_viewer/scripts/viewer.luau`); fixture `tests/assets/scripts/hello.luau` trong
 ctest `te_cooker_ground_spawns`, `test_script.cpp` đọc lại bytecode từ `ground_shared.pak`.
 
+## UI XML → `.uib` + font (`--ui`, `--font`, `cook_ui.cpp`)
+
+`--ui <file.xml | thư mục>` (lặp lại được; thư mục: mọi `*.xml`, file gốc `<Template>` chỉ dùng khi được tham chiếu) →
+asset `UiLayout` `ui/<stem>` (docs/07 §2–3): cây widget flatten DFS thành `UiNodeData` (216 B/node, dp), bảng binding
+`{{đường.dẫn}}` (Text/Visible/Image/Items/Color/Opacity) và bảng string; runtime không parse XML. Phần tử: `Screen`
+(gốc, `name`, `layer`), `Panel`/`Column`/`Row`, `Image` (`src`, `slice`, `tint`), `Text` (`text`, `font`, `size`, `color`,
+`align`, `valign`, `maxLines`, `ellipsis`), `Button` (`onTap`, chữ căn giữa), `List` (`items`, `itemTemplate="@tpl/<tên>"`,
+`spacing`, `orientation`, `virtualized`, `onItemTap`), `Spacer`, `Template` (`height`/`width` cố định = kích thước hàng).
+Thuộc tính layout dùng tên Yoga (`width/height/min*/max*` px|%|auto, `flexGrow/Shrink/Basis`, `flexDirection`,
+`justifyContent`, `alignItems/Self`, `flexWrap`, `position`, `left/top/right/bottom`, `margin*`, `padding*`, `gap`,
+`aspectRatio`, `display`), chung `id`, `visible`, `opacity`, `clip`, `hitTest`, `background` (`#RRGGBB[AA]` hoặc `@tex/`).
+`@tex/<tên>` → `<thư mục>/<tên>.png|jpg|tga|bmp` → asset Texture `ui/<tên>` RGBA8 1 mip (mọi platform, chưa ASTC);
+`@str/<khóa>` → `<thư mục>/strings.txt` (`khóa=giá trị`); thiếu → cảnh báo + đếm `thieu`. `--font <ttf|otf>` → asset `Font`
+`fonts/<stem>` (byte giữ nguyên, FreeType đọc từ bộ nhớ); `--font` đầu tiên thêm `fonts/default` (sample 10 nạp tên này).
+Cả hai không gắn zone → pak chung. Sample 10: `samples/10_scene_viewer/ui/` (viewer.xml + panel/btn/row.png + strings.txt);
+fixture `tests/assets/ui/` trong ctest `te_cooker_ground_spawns`, `test_ui.cpp` đọc lại.
+
 ## Chưa làm (theo docs/06 §7)
 
 ETC2 (chỉ khi cần), pad non-pow2, primitive Unity mặc định, nén clip (ozz) + clip từ UnityFS, instanced skinning,

@@ -185,9 +185,57 @@ if(luau_ADDED)
 endif()
 
 # ---------------------------------------------------------------------------
-# Tool offline (cooker): cgltf (header-only), meshoptimizer.
+# UI (docs/02 §4.11, docs/07): Yoga (layout flexbox) + FreeType (glyph cache). Moi platform. Khong zlib/png/harfbuzz/brotli
+# (font TTF thuong, subset san).
+# ---------------------------------------------------------------------------
+CPMAddPackage(
+  NAME yoga
+  GITHUB_REPOSITORY facebook/yoga
+  GIT_TAG v3.2.1
+  DOWNLOAD_ONLY YES) # CMake goc keo GoogleTest cho tests -> chi add thu muc thu vien
+if(yoga_ADDED)
+  set(_te_saved_verbose "${CMAKE_VERBOSE_MAKEFILE}")
+  add_subdirectory("${yoga_SOURCE_DIR}/yoga" "${CMAKE_BINARY_DIR}/_deps/yogacore-build" EXCLUDE_FROM_ALL SYSTEM)
+  set(CMAKE_VERBOSE_MAKEFILE "${_te_saved_verbose}")
+  if(TARGET yogacore)
+    set_target_properties(yogacore PROPERTIES FOLDER "third_party" POSITION_INDEPENDENT_CODE ON
+                          INTERPROCEDURAL_OPTIMIZATION OFF)
+    target_include_directories(yogacore SYSTEM INTERFACE "${yoga_SOURCE_DIR}")
+    if(MSVC)
+      target_compile_options(yogacore PRIVATE /EHsc)
+    endif()
+  endif()
+endif()
+CPMAddPackage(
+  NAME freetype
+  GITHUB_REPOSITORY freetype/freetype
+  GIT_TAG VER-2-13-3
+  SYSTEM YES
+  EXCLUDE_FROM_ALL YES
+  OPTIONS "FT_DISABLE_ZLIB ON" "FT_DISABLE_BZIP2 ON" "FT_DISABLE_PNG ON" "FT_DISABLE_HARFBUZZ ON" "FT_DISABLE_BROTLI ON"
+          "SKIP_INSTALL_ALL ON" "BUILD_SHARED_LIBS OFF" "CMAKE_POLICY_VERSION_MINIMUM 3.10")
+if(freetype_ADDED AND TARGET freetype)
+  set_target_properties(freetype PROPERTIES FOLDER "third_party" POSITION_INDEPENDENT_CODE ON)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tool offline (cooker): cgltf (header-only), meshoptimizer, pugixml (XML UI -> .uib).
 # ---------------------------------------------------------------------------
 if(TE_BUILD_TOOLS AND TE_HOST_DESKTOP)
+  CPMAddPackage(
+    NAME pugixml
+    GITHUB_REPOSITORY zeux/pugixml
+    GIT_TAG v1.14
+    SYSTEM YES
+    EXCLUDE_FROM_ALL YES
+    OPTIONS "PUGIXML_NO_EXCEPTIONS ON" "PUGIXML_BUILD_SHARED_LIBS OFF" "PUGIXML_INSTALL OFF" "PUGIXML_BUILD_TESTS OFF"
+            "CMAKE_POLICY_VERSION_MINIMUM 3.10")
+  if(pugixml_ADDED AND TARGET pugixml-static)
+    set_target_properties(pugixml-static PROPERTIES FOLDER "third_party")
+    if(MSVC)
+      target_compile_options(pugixml-static PRIVATE /EHsc) # <ostream> cua STL can unwind (C4530)
+    endif()
+  endif()
   CPMAddPackage(
     NAME cgltf
     GITHUB_REPOSITORY jkuhlmann/cgltf

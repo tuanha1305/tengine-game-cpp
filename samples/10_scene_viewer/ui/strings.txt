@@ -1,0 +1,3 @@
+title=TEngine
+tour=Tour
+npcs=NPC gần đây (chạm để đi tới)

@@ -197,6 +197,7 @@ extern "C" void android_main(android_app* androidApp) {
         const platform::TouchGestureFrame g = gesture.take(clock.elapsed);
         ViewerFrameInput vi; // cu chi cham map trong ViewerApp (InputMap, chuan hoa theo kich thuoc man hinh)
         vi.touch = &g;
+        vi.touchEvents = host.touchEvents();
         touchDrag += std::fabs(g.dragDx) + std::fabs(g.dragDy);
         touchPan += std::fabs(g.panDx) + std::fabs(g.panDy);
         touchPinch += g.pinch;

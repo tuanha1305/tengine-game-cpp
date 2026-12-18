@@ -7,6 +7,9 @@ namespace te {
 TE_API u64 nowNs() noexcept;
 inline f64 nowSeconds() noexcept { return static_cast<f64>(nowNs()) * 1e-9; }
 inline f64 nsToMs(u64 ns) noexcept { return static_cast<f64>(ns) * 1e-6; }
+// Thoi gian CPU cua thread hien tai (nanosecond), khong tinh luc bi he dieu hanh gianh CPU; 0 neu nen tang khong ho tro
+// (Windows: GetThreadTimes qua tho, QueryThreadCycleTime ra chu ky -> tra 0, nguoi goi dung wall-clock).
+TE_API u64 threadCpuNs() noexcept;
 
 struct Stopwatch {
     u64 start = nowNs();

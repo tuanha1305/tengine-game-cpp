@@ -1,0 +1,21 @@
+<!-- Fixture UI cho te_tests (test_ui.cpp): layout, binding, list ao hoa, su kien tap, anh. -->
+<Screen name="test">
+  <Panel id="root" flexDirection="row" width="100%" height="100%">
+    <Panel id="left" width="50%" height="100%" background="#FF0000"/>
+    <Column id="right" flexGrow="1" padding="10" gap="4" background="@tex/panel" slice="6">
+      <Text id="title" text="{{hud.info}}" size="20" color="#FFFFFF"/>
+      <Row id="toolbar" height="32" gap="8" alignItems="center">
+        <Button id="btn" text="@str/go" width="80" height="32" background="#00FF00" color="#000000" onTap="OnGo"/>
+        <Image id="icon" src="@tex/icon" width="16" height="16"/>
+        <Text id="status" text="an" visible="{{hud.showStatus}}" size="14"/>
+      </Row>
+      <List id="list" flexGrow="1" items="{{npc.items}}" itemTemplate="@tpl/row" spacing="4" virtualized="true" onItemTap="OnRow"/>
+    </Column>
+  </Panel>
+  <Template name="row" height="40">
+    <Row background="#333333" padding="4">
+      <Text id="rowName" text="{{item.name}}" size="16" flexGrow="1"/>
+      <Text text="{{item.dist}}" size="16" color="#FFD866"/>
+    </Row>
+  </Template>
+</Screen>

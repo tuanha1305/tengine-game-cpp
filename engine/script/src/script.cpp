@@ -8,6 +8,7 @@
 #include <te/core/time.h>
 #include <te/platform/platform.h>
 #include <te/resource/asset_views.h>
+#include <te/ui/ui.h>
 #include <te/world/character.h>
 #include <te/world/world.h>
 
@@ -15,6 +16,7 @@
 #include <luacode.h>
 #include <lualib.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -91,20 +93,30 @@ struct ScriptSystem::Impl {
     u32 currentModule = ~0u; // module dang chay (de te.on/te.schedule biet chu)
     f64 timeSec = 0.0;
     f32 lastDt = 0.0f;
-    Stopwatch budgetWatch;
+    // Ngan sach do bang thoi gian CPU cua thread (POSIX: khong tinh luc bi gianh CPU boi driver/he dieu hanh, tranh bao
+    // nham tren may yeu); Windows khong co dong ho thread du min -> wall-clock.
+    u64 budgetStartNs = 0;
+    bool budgetCpuClock = false;
     bool budgetActive = false;
     f64 budgetExcludeMs = 0.0; // thoi gian trong binding nang cua engine (findPath...) khong tinh vao ngan sach script
+    u64 budgetNowNs() const noexcept { return budgetCpuClock ? threadCpuNs() : nowNs(); }
+    f64 budgetUsedMs() const noexcept { return nsToMs(budgetNowNs() - budgetStartNs) - budgetExcludeMs; }
+    bool budgetWarned = false;     // da canh bao trong lan goi nay
+    bool budgetWarnLogged = false; // da log canh bao trong frame nay
     void beginBudget() {
-        budgetWatch.reset();
+        const u64 cpu = threadCpuNs();
+        budgetCpuClock = cpu != 0;
+        budgetStartNs = budgetCpuClock ? cpu : nowNs();
         budgetExcludeMs = 0.0;
         budgetActive = true;
+        budgetWarned = false;
     }
-    // Dat quanh loi goi engine ton thoi gian trong binding: do rieng, tru khoi ngan sach.
+    // Dat quanh loi goi engine ton thoi gian trong binding: do rieng (cung dong ho), tru khoi ngan sach.
     struct EngineScope {
         Impl* im;
-        Stopwatch sw;
-        explicit EngineScope(Impl* i) : im(i) {}
-        ~EngineScope() { im->budgetExcludeMs += sw.elapsedMs(); }
+        u64 start;
+        explicit EngineScope(Impl* i) : im(i), start(i->budgetNowNs()) {}
+        ~EngineScope() { im->budgetExcludeMs += nsToMs(im->budgetNowNs() - start); }
     };
     bool budgetBroken = false;
     usize memory = 0;
@@ -131,6 +143,16 @@ struct ScriptSystem::Impl {
     static int l_worldCount(lua_State* L);
     static int l_audioSetBus(lua_State* L);
     static int l_audioBus(lua_State* L);
+    static int l_worldNpcs(lua_State* L);
+    static int l_uiOpen(lua_State* L);
+    static int l_uiClose(lua_State* L);
+    static int l_uiSet(lua_State* L);
+    static int l_uiSetItems(lua_State* L);
+    static int l_uiFind(lua_State* L);
+    static int l_uiText(lua_State* L);
+    static int l_uiVisible(lua_State* L);
+    static int l_uiScroll(lua_State* L);
+    static ui::ScreenHandle screenArg(lua_State* L, int idx) { return ui::ScreenHandle{luaL_checkunsigned(L, idx)}; }
     static world::Entity entityArg(lua_State* L, int idx) { return static_cast<world::Entity>(luaL_checkunsigned(L, idx)); }
     static int addTimer(lua_State* L, bool repeat);
 };
@@ -155,12 +177,31 @@ void ScriptSystem::luaInterrupt(lua_State* L, int gc) {
     if (gc >= 0) return;
     ScriptSystem* s = Impl::self(L);
     Impl* im = s->m_impl;
-    if (!im->budgetActive || s->m_config.frameBudgetMs <= 0.0f) return;
-    if (im->budgetWatch.elapsedMs() - im->budgetExcludeMs > static_cast<f64>(s->m_config.frameBudgetMs)) {
+    if (!im->budgetActive) return;
+    const f64 soft = static_cast<f64>(s->m_config.frameBudgetMs);
+    const f64 hard = max(static_cast<f64>(s->m_config.hardBudgetMs), soft);
+    const f64 used = im->budgetUsedMs();
+    if (soft > 0.0 && !im->budgetWarned && used > soft) {
+        im->budgetWarned = true; // 1 canh bao / lan goi, va toi da 1 log / frame (budgetWarnLogged reset trong update)
+        ++s->m_stats.budgetWarnings;
+        if (!im->budgetWarnLogged) {
+            im->budgetWarnLogged = true;
+            lua_Debug ar;
+            const char* where = "?";
+            int line = 0;
+            if (lua_getinfo(L, 0, "sl", &ar)) {
+                where = ar.short_src ? ar.short_src : "?";
+                line = ar.currentline;
+            }
+            TE_LOG_WARN("script", "%s:%d: vuot ngan sach %.1f ms/frame (dung %.1f ms %s)", where, line, soft, used,
+                        im->budgetCpuClock ? "cpu" : "wall");
+        }
+    }
+    if (hard > 0.0 && used > hard) {
         im->budgetActive = false;
         im->budgetBroken = true;
         ++s->m_stats.budgetBreaks;
-        luaL_error(L, "script vuot ngan sach %.1f ms/frame", static_cast<f64>(s->m_config.frameBudgetMs));
+        luaL_error(L, "script vuot ngan sach cung %.1f ms (dung %.1f ms %s)", hard, used, im->budgetCpuClock ? "cpu" : "wall");
     }
 }
 
@@ -185,8 +226,8 @@ bool ScriptSystem::init(const ScriptConfig& cfg) {
     if (cfg.openLibs) luaL_openlibs(m_L);
     registerBindings(m_L);
     if (cfg.sandbox) luaL_sandbox(m_L);
-    TE_LOG_INFO("script", "init: Luau VM, sandbox %s, ngan sach %.1f ms/frame", cfg.sandbox ? "bat" : "tat",
-                static_cast<f64>(cfg.frameBudgetMs));
+    TE_LOG_INFO("script", "init: Luau VM, sandbox %s, ngan sach %.1f ms/frame (ngat khi qua %.0f ms)", cfg.sandbox ? "bat" : "tat",
+                static_cast<f64>(cfg.frameBudgetMs), static_cast<f64>(max(cfg.hardBudgetMs, cfg.frameBudgetMs)));
     return true;
 }
 
@@ -207,6 +248,10 @@ void ScriptSystem::attachWorld(world::WorldSystem* w) {
 }
 void ScriptSystem::attachAudio(audio::AudioSystem* a) {
     m_audio = a;
+}
+
+void ScriptSystem::attachUi(ui::UiSystem* u) {
+    m_ui = u;
 }
 
 void ScriptSystem::setError(const char* ctx, const char* msg) {
@@ -468,6 +513,7 @@ void ScriptSystem::update(f32 dt) {
     Impl* im = m_impl;
     im->timeSec += static_cast<f64>(dt);
     im->lastDt = dt;
+    im->budgetWarnLogged = false;
     // hot-reload: theo doi mtime
     for (u32 i = 0; i < im->modules.size(); ++i) {
         Module& m = im->modules[i];
@@ -519,6 +565,16 @@ void ScriptSystem::update(f32 dt) {
             im->timers.popBack();
         } else {
             ++k;
+        }
+    }
+    // su kien UI (tap nut / item) -> hook "ui:<Handler>"(screen, index)
+    if (m_ui) {
+        ui::UiEvent e;
+        u32 guard = 0;
+        while (m_ui->pollEvent(e) && guard++ < 64) {
+            char ev[48];
+            std::snprintf(ev, sizeof(ev), "ui:%s", e.handler);
+            emit(ev, static_cast<f64>(e.screen.value), static_cast<f64>(e.index));
         }
     }
     emit("update", static_cast<f64>(dt), im->timeSec);
@@ -740,6 +796,159 @@ int ScriptSystem::Impl::l_audioBus(lua_State* L) {
     return 1;
 }
 
+// te.world.npcs([origin, maxCount]): co origin -> engine sap theo khoang cach (gan truoc) va cat con maxCount
+int ScriptSystem::Impl::l_worldNpcs(lua_State* L) {
+    world::WorldSystem* w = self(L)->m_world;
+    const float* origin = lua_isvector(L, 1) ? lua_tovector(L, 1) : nullptr;
+    const u32 maxCount = static_cast<u32>(luaL_optunsigned(L, 2, ~0u));
+    lua_newtable(L);
+    if (!w) return 1;
+    int n = 0;
+    if (!origin) {
+        for (world::Entity e : w->registry().view<world::NpcInfo>()) {
+            if (static_cast<u32>(n) >= maxCount) break;
+            lua_pushunsigned(L, static_cast<u32>(e));
+            lua_rawseti(L, -2, ++n);
+        }
+        return 1;
+    }
+    Impl::EngineScope scope(self(L)->m_impl); // duyet + sap xep: thoi gian cua engine
+    struct Entry {
+        f32 d2;
+        world::Entity e;
+    };
+    Vector<Entry> entries{systemAllocator(), MemTag::Script};
+    const float3 o{origin[0], origin[1], origin[2]};
+    for (world::Entity e : w->registry().view<world::NpcInfo, world::LocalTransform>()) {
+        const float3 p = w->registry().get<world::LocalTransform>(e).position;
+        const float3 d{p.x - o.x, p.y - o.y, p.z - o.z};
+        entries.pushBack({d.x * d.x + d.y * d.y + d.z * d.z, e});
+    }
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.d2 < b.d2; });
+    for (const Entry& en : entries) {
+        if (static_cast<u32>(n) >= maxCount) break;
+        lua_pushunsigned(L, static_cast<u32>(en.e));
+        lua_rawseti(L, -2, ++n);
+    }
+    return 1;
+}
+int ScriptSystem::Impl::l_uiOpen(lua_State* L) {
+    ui::UiSystem* u = self(L)->m_ui;
+    const char* name = luaL_checkstring(L, 1);
+    const ui::ScreenHandle s = u ? u->openAsset(name) : ui::ScreenHandle{};
+    if (!s.isValid()) lua_pushnil(L);
+    else lua_pushunsigned(L, s.value);
+    return 1;
+}
+int ScriptSystem::Impl::l_uiClose(lua_State* L) {
+    if (ui::UiSystem* u = self(L)->m_ui) u->close(screenArg(L, 1));
+    return 0;
+}
+int ScriptSystem::Impl::l_uiSet(lua_State* L) {
+    ui::UiSystem* u = self(L)->m_ui;
+    const ui::ScreenHandle s = screenArg(L, 1);
+    const char* path = luaL_checkstring(L, 2);
+    bool ok = false;
+    if (u) {
+        if (lua_isboolean(L, 3)) ok = u->set(s, path, lua_toboolean(L, 3) != 0);
+        else if (lua_type(L, 3) == LUA_TNUMBER) ok = u->set(s, path, lua_tonumber(L, 3));
+        else ok = u->set(s, path, luaL_optstring(L, 3, ""));
+    }
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+// te.ui.setItems(screen, path, { {name="a", dist="3 m"}, ... }); gia tri so/bool doi sang chuoi
+int ScriptSystem::Impl::l_uiSetItems(lua_State* L) {
+    ui::UiSystem* u = self(L)->m_ui;
+    const ui::ScreenHandle s = screenArg(L, 1);
+    const char* path = luaL_checkstring(L, 2);
+    luaL_checktype(L, 3, LUA_TTABLE);
+    if (!u) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    Vector<char> arena{systemAllocator(), MemTag::Script};
+    Vector<u32> offs{systemAllocator(), MemTag::Script}; // key, value xen ke
+    Vector<u32> counts{systemAllocator(), MemTag::Script};
+    auto add = [&](const char* str, usize len) {
+        const u32 off = static_cast<u32>(arena.size());
+        arena.append(Span<const char>(str, len));
+        arena.pushBack('\0');
+        return off;
+    };
+    const int n = lua_objlen(L, 3);
+    for (int i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 3, i);
+        u32 cnt = 0;
+        if (lua_istable(L, -1)) {
+            lua_pushnil(L);
+            while (lua_next(L, -2) != 0) {
+                if (lua_type(L, -2) == LUA_TSTRING) {
+                    usize kl = 0, vl = 0;
+                    const char* k = lua_tolstring(L, -2, &kl);
+                    char num[32];
+                    const char* v = "";
+                    if (lua_type(L, -1) == LUA_TSTRING) v = lua_tolstring(L, -1, &vl);
+                    else if (lua_type(L, -1) == LUA_TNUMBER) {
+                        std::snprintf(num, sizeof(num), "%g", lua_tonumber(L, -1));
+                        v = num;
+                        vl = std::strlen(num);
+                    } else if (lua_isboolean(L, -1)) {
+                        v = lua_toboolean(L, -1) ? "true" : "false";
+                        vl = std::strlen(v);
+                    }
+                    offs.pushBack(add(k, kl));
+                    offs.pushBack(add(v, vl));
+                    ++cnt;
+                }
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+        counts.pushBack(cnt);
+    }
+    Vector<ui::UiField> fields{systemAllocator(), MemTag::Script};
+    fields.resize(offs.size() / 2);
+    for (usize k = 0; k < fields.size(); ++k) {
+        fields[k].key = arena.data() + offs[k * 2];
+        fields[k].value = arena.data() + offs[k * 2 + 1];
+    }
+    Vector<ui::UiItem> items{systemAllocator(), MemTag::Script};
+    items.resize(counts.size());
+    usize cursor = 0;
+    for (usize i = 0; i < counts.size(); ++i) {
+        items[i].fields = Span<const ui::UiField>(fields.data() + cursor, counts[i]);
+        cursor += counts[i];
+    }
+    lua_pushboolean(L, u->setItems(s, path, items.span()) ? 1 : 0);
+    return 1;
+}
+int ScriptSystem::Impl::l_uiFind(lua_State* L) {
+    ui::UiSystem* u = self(L)->m_ui;
+    const u32 w = u ? u->find(screenArg(L, 1), luaL_checkstring(L, 2)) : ui::kUiNoWidget;
+    if (w == ui::kUiNoWidget) lua_pushnil(L);
+    else lua_pushunsigned(L, w);
+    return 1;
+}
+int ScriptSystem::Impl::l_uiText(lua_State* L) {
+    ui::UiSystem* u = self(L)->m_ui;
+    const bool ok = u && u->setText(screenArg(L, 1), luaL_checkunsigned(L, 2), luaL_optstring(L, 3, ""));
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+int ScriptSystem::Impl::l_uiVisible(lua_State* L) {
+    ui::UiSystem* u = self(L)->m_ui;
+    const bool ok = u && u->setVisible(screenArg(L, 1), luaL_checkunsigned(L, 2), lua_toboolean(L, 3) != 0);
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+int ScriptSystem::Impl::l_uiScroll(lua_State* L) {
+    ui::UiSystem* u = self(L)->m_ui;
+    const bool ok = u && u->scrollList(screenArg(L, 1), luaL_checkunsigned(L, 2), static_cast<f32>(luaL_checknumber(L, 3)));
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
 void ScriptSystem::registerBindings(lua_State* L) {
     static const luaL_Reg teLib[] = {{"log", &Impl::l_log},           {"warn", &Impl::l_warn},     {"time", &Impl::l_time},
                                      {"dt", &Impl::l_dt},             {"on", &Impl::l_on},         {"schedule", &Impl::l_schedule},
@@ -749,7 +958,10 @@ void ScriptSystem::registerBindings(lua_State* L) {
                                         {"moveTo", &Impl::l_worldMoveTo}, {"yaw", &Impl::l_worldYaw},
                                         {"name", &Impl::l_worldName},     {"find", &Impl::l_worldFind},
                                         {"speed", &Impl::l_worldSpeed},   {"count", &Impl::l_worldCount},
-                                        {nullptr, nullptr}};
+                                        {"npcs", &Impl::l_worldNpcs},     {nullptr, nullptr}};
+    static const luaL_Reg uiLib[] = {{"open", &Impl::l_uiOpen},   {"close", &Impl::l_uiClose},     {"set", &Impl::l_uiSet},
+                                     {"setItems", &Impl::l_uiSetItems}, {"find", &Impl::l_uiFind}, {"text", &Impl::l_uiText},
+                                     {"visible", &Impl::l_uiVisible}, {"scroll", &Impl::l_uiScroll}, {nullptr, nullptr}};
     static const luaL_Reg audioLib[] = {{"setBus", &Impl::l_audioSetBus}, {"bus", &Impl::l_audioBus}, {nullptr, nullptr}};
     luaL_register(L, "te", teLib); // global te
     luaL_register(L, "te.cvar", cvarLib);
@@ -757,6 +969,8 @@ void ScriptSystem::registerBindings(lua_State* L) {
     luaL_register(L, "te.world", worldLib);
     lua_pop(L, 1);
     luaL_register(L, "te.audio", audioLib);
+    lua_pop(L, 1);
+    luaL_register(L, "te.ui", uiLib);
     lua_pop(L, 1);
     lua_pop(L, 1);
 }

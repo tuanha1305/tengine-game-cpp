@@ -18,6 +18,8 @@ const char* assetTypeName(AssetType t) {
     case AssetType::AudioClip: return "audioclip";
     case AssetType::AudioBank: return "audiobank";
     case AssetType::Script: return "script";
+    case AssetType::Font: return "font";
+    case AssetType::UiLayout: return "uilayout";
     default: return "unknown";
     }
 }

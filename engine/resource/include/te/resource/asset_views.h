@@ -470,4 +470,61 @@ struct SpawnTableView {
     }
 };
 
+
+struct FontView {
+    const FontHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static FontView parse(Span<const u8> b) noexcept {
+        FontView v;
+        if (!detail::checkHeader(b, AssetType::Font, sizeof(FontHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const FontHeader*>(b.data());
+        if (static_cast<u64>(h->dataOffset) + h->dataSize > b.size() || h->dataSize == 0 ||
+            static_cast<u64>(h->nameOffset) + h->nameSize > b.size() || h->nameSize == 0 || b[h->nameOffset + h->nameSize - 1] != 0) {
+            return v;
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    Span<const u8> data() const noexcept { return blob.subspan(header->dataOffset, header->dataSize); }
+    const char* name() const noexcept { return reinterpret_cast<const char*>(blob.data() + header->nameOffset); }
+};
+
+struct UiLayoutView {
+    const UiLayoutHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static UiLayoutView parse(Span<const u8> b) noexcept {
+        UiLayoutView v;
+        if (!detail::checkHeader(b, AssetType::UiLayout, sizeof(UiLayoutHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const UiLayoutHeader*>(b.data());
+        if (h->nodeCount == 0 || h->nodeCount >= kUiNoNode ||
+            static_cast<u64>(h->nodesOffset) + static_cast<u64>(h->nodeCount) * sizeof(UiNodeData) > b.size() ||
+            static_cast<u64>(h->bindingsOffset) + static_cast<u64>(h->bindingCount) * sizeof(UiBindingData) > b.size() ||
+            static_cast<u64>(h->stringsOffset) + h->stringsSize > b.size() || h->stringsSize == 0 ||
+            b[h->stringsOffset + h->stringsSize - 1] != 0 || h->nameOffset >= h->stringsSize) {
+            return v;
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    Span<const UiNodeData> nodes() const noexcept {
+        return Span<const UiNodeData>(reinterpret_cast<const UiNodeData*>(blob.data() + header->nodesOffset), header->nodeCount);
+    }
+    Span<const UiBindingData> bindings() const noexcept {
+        return Span<const UiBindingData>(reinterpret_cast<const UiBindingData*>(blob.data() + header->bindingsOffset),
+                                         header->bindingCount);
+    }
+    const char* string(u32 offset) const noexcept {
+        return reinterpret_cast<const char*>(blob.data() + header->stringsOffset + (offset < header->stringsSize ? offset : 0u));
+    }
+    const char* name() const noexcept { return string(header->nameOffset); }
+};
+
 } // namespace te::resource
