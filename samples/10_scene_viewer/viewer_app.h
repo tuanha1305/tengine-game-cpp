@@ -3,6 +3,8 @@
 // entity co CameraComponent dieu khien boi OrbitRig, phim/chuot/cham gop qua InputMap (cung binding desktop + Android).
 #include <te/audio/audio.h>
 #include <te/core/core.h>
+#include <te/framework/mmo_client.h>
+#include <te/net/net.h>
 #include <te/platform/input.h>
 #include <te/platform/touch.h>
 #include <te/renderer/debug_draw.h>
@@ -76,6 +78,13 @@ public:
     void setPaused(bool paused) { m_audio.setPaused(paused); }
     // Script Luau: file nguon (desktop, hot-reload theo mtime) ngoai module "scripts/viewer" trong pak (neu co).
     void setScript(const char* sourcePath) { m_scriptPath = sourcePath; }
+    // --server host:port: ket noi te_devserver (framework/mmo_client.h): nguoi choi gui MoveInput 20 Hz, entity khac noi suy
+    void setServer(const char* host, te::u16 port, const char* account, bool tcp = false) {
+        m_serverHost = host;
+        m_serverPort = port;
+        m_serverTcp = tcp;
+        if (account && account[0]) m_account = account;
+    }
     // UI (te::ui): man hinh "ui/viewer" + font "fonts/default" trong pak (cook --ui/--font); false = tat.
     void setUi(bool on) { m_uiOn = on; }
     // VFX (te::vfx): hieu ung "vfx/<ten>" trong pak (cook --vfx); half 0 tat / 1 bat / 2 tu dong; budget = so lan man hinh fill.
@@ -188,6 +197,27 @@ private:
     te::world::Entity m_camera = te::world::kNullEntity;
     te::world::Entity m_player = te::world::kNullEntity;
     const char* m_playerPrefab = "npc_duanyu1year";
+    // --- mang (--server) ---
+    struct NetBridge final : te::framework::IReplicationListener, te::framework::IMmoClientListener {
+        ViewerApp* app = nullptr;
+        void onSpawn(te::framework::ReplicatedEntity& e, const te::proto::EntitySpawn& spawn) override;
+        void onDespawn(te::framework::ReplicatedEntity& e) override;
+        void onState(te::framework::ReplicatedEntity& e) override;
+        void onOwnCorrection(te::framework::ReplicatedEntity& own, te::float3 delta, bool snap) override;
+        void onZoneReady(const te::proto::S2C_ZoneReady& z) override;
+        void onChat(const te::proto::S2C_Chat& c) override;
+    };
+    void initNet();
+    void updateNet(te::f32 dt);
+    const char* m_serverHost = nullptr;
+    te::u16 m_serverPort = 7777;
+    bool m_serverTcp = false; // --tcp: bo KCP, noi TCP thang (test duong fallback / tunnel adb reverse)
+    const char* m_account = "viewer";
+    te::net::NetSystem m_net;
+    te::framework::MmoClient m_mmo;
+    NetBridge m_bridge;
+    te::f32 m_netSendAccum = 0.0f;
+    te::u32 m_netSnapsY = 0;
     te::float3 m_goto;
     bool m_hasGoto = false;
     te::u32 m_frame = 0;

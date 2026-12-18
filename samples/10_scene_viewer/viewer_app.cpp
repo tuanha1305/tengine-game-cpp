@@ -271,6 +271,7 @@ bool ViewerApp::initScene(const char* sceneName) {
             TE_LOG_WARN("sample", "nguoi choi: khong co '%s' trong pak (--no-player de tat)", ppath);
         }
     }
+    if (m_serverHost && m_serverHost[0]) initNet();
     world::CameraComponent cc;
     cc.fovYRad = radians(55.0f);
     cc.nearZ = m_near;
@@ -370,6 +371,8 @@ void ViewerApp::shutdown() {
     soakReport();
     m_dev->waitIdle();
     m_script.shutdown(); // truoc world/audio/ui: script dang giu con tro
+    m_mmo.shutdown();    // despawn entity mang (can world con song)
+    m_net.shutdown();
     m_vfx.shutdown();
     m_ui.shutdown();
     m_world.shutdown(); // go NPC + scene entity khoi renderer (+ dung am thanh zone)
@@ -593,6 +596,7 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     if (m_ui.isInitialized()) m_ui.update(dt, width, height); // truoc script: su kien tap cua frame nay toi hook ui:*
     if (m_script.isInitialized()) m_script.update(dt); // hook "update" truoc world: lenh di chuyen ap dung frame nay
     m_world.update(dt);
+    if (m_net.isInitialized()) updateNet(dt); // sau world: gui vi tri du doan cua frame nay, dat entity tu xa
     if (hasPlayer && !m_rig.walk) { // camera theo nguoi choi (sau khi world di chuyen)
         m_rig.target = m_world.registry().get<world::LocalTransform>(m_player).position + float3(0.0f, 1.5f, 0.0f);
     }
@@ -850,6 +854,17 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
                       sc.modules, sc.hooks, sc.timers, static_cast<f64>(sc.updateMs), sc.memoryKb, sc.errors, sc.reloads,
                       sc.budgetWarnings, sc.budgetBreaks ? " (da ngat)" : "");
     }
+    if (m_net.isInitialized()) {
+        const net::NetStats& ns = m_net.stats();
+        const framework::ReplicationStats& rs = m_mmo.replication().stats();
+        std::snprintf(lines[n++], sizeof(lines[0]),
+                      "net %s %s:%u | rtt %u ms (kcp %u) | %u entity, snapshot %llu, input %llu, correction %u (%.2f m), ngoai suy %llu | in %.0f KB out %.0f KB, retrans %u%s",
+                      framework::mmoStageName(m_mmo.stage()), m_serverHost, m_serverPort, ns.rttMs, ns.kcpRttMs, rs.entities,
+                      static_cast<unsigned long long>(rs.snapshots), static_cast<unsigned long long>(m_mmo.stats().inputsSent),
+                      rs.corrections, static_cast<f64>(rs.lastCorrectionM), static_cast<unsigned long long>(rs.extrapolations),
+                      static_cast<f64>(ns.bytesRecv) / 1024.0, static_cast<f64>(ns.bytesSent) / 1024.0, ns.retransmits,
+                      m_mmo.stage() == framework::MmoStage::Failed ? m_mmo.lastError() : "");
+    }
     if (m_ui.isInitialized()) {
         const ui::UiStats& us = m_ui.stats();
         std::snprintf(lines[n++], sizeof(lines[0]), "ui %u man hinh, %u/%u widget ve, %u hang list, %u draw, %u dinh, %u glyph (atlas %u%%), layout %.2f + ve %.2f ms, dp %.2f",
@@ -891,7 +906,7 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
 void ViewerApp::logStats() const {
     const renderer::SceneRenderStats& s = m_renderer.stats();
     const DeviceStats& d = m_dev->stats();
-    char playerText[160] = "";
+    char playerText[400] = "";
     if (world::valid(m_player) && m_world.registry().valid(m_player)) {
         const float3 p = m_world.registry().get<world::LocalTransform>(m_player).position;
         const world::Locomotion& lo = m_world.registry().get<world::Locomotion>(m_player);
@@ -900,6 +915,17 @@ void ViewerApp::logStats() const {
         std::snprintf(playerText, sizeof(playerText), " | player (%.1f, %.1f, %.1f) %.1f m/s %s%s", static_cast<f64>(p.x),
                       static_cast<f64>(p.y), static_cast<f64>(p.z), static_cast<f64>(lo.speed), lo.state < 3 ? st[lo.state] : "-",
                       body.grounded ? "" : " (roi)");
+    }
+    if (m_net.isInitialized()) {
+        const net::NetStats& ns = m_net.stats();
+        const framework::ReplicationStats& rs = m_mmo.replication().stats();
+        const usize used = std::strlen(playerText);
+        std::snprintf(playerText + used, sizeof(playerText) - used,
+                      " | net %s rtt %u ms, %u entity, snap %llu, input %llu, corr %u (%.2f m), extrap %llu, in %.0f out %.0f KB",
+                      framework::mmoStageName(m_mmo.stage()), ns.rttMs, rs.entities, static_cast<unsigned long long>(rs.snapshots),
+                      static_cast<unsigned long long>(m_mmo.stats().inputsSent), rs.corrections, static_cast<f64>(rs.lastCorrectionM),
+                      static_cast<unsigned long long>(rs.extrapolations), static_cast<f64>(ns.bytesRecv) / 1024.0,
+                      static_cast<f64>(ns.bytesSent) / 1024.0);
     }
     TE_LOG_INFO("sample",
                 "visible %u/%u | draw %u | instance %u | tri %llu | lod %u/%u/%u/%u | cull %.2f ms record %.2f ms | "
@@ -996,4 +1022,140 @@ bool ViewerApp::saveScreenshotPpm(const char* path) {
     const bool ok = platform::writeFile(path, Span<const u8>(file.data(), file.size()));
     TE_LOG_INFO("sample", "screenshot %ux%u -> %s (%s)", w, h, path, ok ? "ok" : "LOI");
     return ok;
+}
+
+// --- mang: --server host:port (framework/mmo_client.h + te_devserver) ---
+
+void ViewerApp::initNet() {
+    net::NetConfig nc; // thread net 5 ms; KCP/UDP, fallback TCP cung cong
+    if (m_serverTcp) nc.transport = net::TransportKind::Tcp;
+    if (!m_net.init(nc)) {
+        TE_LOG_WARN("sample", "net: khong khoi tao duoc");
+        return;
+    }
+    framework::MmoClientConfig mc;
+    mc.host = m_serverHost;
+    mc.port = m_serverPort;
+    mc.account = m_account;
+    mc.replication.interpBufferMs = 150;
+    mc.reconnectAttempts = 3;
+    m_bridge.app = this;
+    if (!m_mmo.init(m_net, mc, &m_bridge, &m_bridge) || !m_mmo.connect()) {
+        TE_LOG_WARN("sample", "net: khong ket noi duoc %s:%u", m_serverHost, m_serverPort);
+        return;
+    }
+    TE_LOG_INFO("sample", "net: ket noi %s:%u, account '%s'", m_serverHost, m_serverPort, m_account);
+}
+
+void ViewerApp::updateNet(f32 dt) {
+    m_net.update(dt);
+    m_mmo.update(dt);
+    if (!m_mmo.inZone()) return;
+    const bool hasPlayer = world::valid(m_player) && m_world.registry().valid(m_player);
+    if (!hasPlayer) return;
+    // Gui input 20 Hz (tick server): vi tri du doan = vi tri nhan vat sau world.update (click-to-move chay cuc bo)
+    m_netSendAccum += dt;
+    const f32 period = 1.0f / static_cast<f32>(m_mmo.config().replication.tickHz);
+    while (m_netSendAccum >= period) {
+        m_netSendAccum -= period;
+        const world::LocalTransform& lt = m_world.registry().get<world::LocalTransform>(m_player);
+        const world::Locomotion& lo = m_world.registry().get<world::Locomotion>(m_player);
+        const u8 flags = lo.speed >= lo.runSpeed ? static_cast<u8>(proto::MoveFlags::Running) : 0;
+        m_mmo.sendMoveInput(lt.position, world::yawOf(lt.rotation), flags);
+    }
+}
+
+void ViewerApp::NetBridge::onZoneReady(const proto::S2C_ZoneReady& z) {
+    if (!world::valid(app->m_player) || !app->m_world.registry().valid(app->m_player)) return;
+    float3 p(z.spawnPos.x, z.spawnPos.y, z.spawnPos.z);
+    float3 hit;
+    // tia ngan tu 2 m tren vi tri server (tranh trung mai/tan cay khi ban tu cao); khong trung -> tia dai tu 100 m;
+    // van khong -> spawn server ngoai dia hinh: giu vi tri hien tai
+    if (app->m_world.pickGround(p + float3(0.0f, 2.0f, 0.0f), float3(0.0f, -1.0f, 0.0f), 8.0f, hit, p.y)) {
+        p = hit;
+    } else if (app->m_world.pickGround(p + float3(0.0f, 100.0f, 0.0f), float3(0.0f, -1.0f, 0.0f), 400.0f, hit, p.y)) {
+        p = hit;
+    } else if (app->m_world.collision().valid()) {
+        TE_LOG_WARN("sample", "net: spawn server (%.1f %.1f %.1f) khong co nen -> giu vi tri hien tai", static_cast<f64>(p.x),
+                    static_cast<f64>(p.y), static_cast<f64>(p.z));
+        p = app->m_world.registry().get<world::LocalTransform>(app->m_player).position;
+    }
+    world::setLocalPosition(app->m_world.registry(), app->m_player, p);
+    world::setLocalRotation(app->m_world.registry(), app->m_player, quat::fromAxisAngle(float3::unitY(), z.spawnYaw));
+    app->m_world.registry().get<world::NavAgent>(app->m_player).count = 0; // bo duong di cu
+    app->m_rig.target = p + float3(0.0f, 1.5f, 0.0f);
+    if (app->m_hasGoto) app->m_world.moveTo(app->m_player, app->m_goto); // --goto ap lai tu vi tri spawn server
+    TE_LOG_INFO("sample", "net: vao zone %u, net id %u, spawn (%.1f %.1f %.1f)", z.zoneId, z.ownNetId, static_cast<f64>(p.x),
+                static_cast<f64>(p.y), static_cast<f64>(p.z));
+}
+
+void ViewerApp::NetBridge::onSpawn(framework::ReplicatedEntity& e, const proto::EntitySpawn& spawn) {
+    if (e.own) {
+        e.entity = entt::to_integral(app->m_player);
+        return;
+    }
+    // template 0 = nguoi choi khac -> prefab nguoi choi; khac -> NPC mau (npc_10yingwei) neu co trong pak
+    const char* prefab = e.templateId == 0 ? app->m_playerPrefab : "npc_10yingwei";
+    char path[256];
+    std::snprintf(path, sizeof(path), "scenes/%s", prefab);
+    resource::AssetId sid = resource::makeAssetId(path);
+    if (!app->m_res.hasAsset(sid) && app->m_useManifest) app->m_res.mountScenePaks(sid);
+    if (!app->m_res.hasAsset(sid)) {
+        prefab = app->m_playerPrefab;
+        std::snprintf(path, sizeof(path), "scenes/%s", prefab);
+        sid = resource::makeAssetId(path);
+        if (!app->m_res.hasAsset(sid)) return;
+    }
+    world::LocalTransform t;
+    t.position = float3(spawn.pos.x, spawn.pos.y, spawn.pos.z);
+    t.rotation = quat::fromAxisAngle(float3::unitY(), spawn.yaw);
+    const world::Entity ent = app->m_world.addSceneEntity(e.name, sid, t);
+    if (!world::valid(ent)) return;
+    world::Locomotion lo; // khong NavAgent/CharacterBody: vi tri do replication dat, chi doi clip theo speed
+    const char* clipNames[3] = {"idle", "walk", "run"};
+    resource::AssetId* clips[3] = {&lo.idle, &lo.walk, &lo.run};
+    for (int i = 0; i < 3; ++i) {
+        std::snprintf(path, sizeof(path), "animations/%s/%s", prefab, clipNames[i]);
+        const resource::AssetId id = resource::makeAssetId(path);
+        if (app->m_res.hasAsset(id)) *clips[i] = id;
+    }
+    app->m_world.registry().emplace<world::Locomotion>(ent, lo);
+    e.entity = entt::to_integral(ent);
+}
+
+void ViewerApp::NetBridge::onDespawn(framework::ReplicatedEntity& e) {
+    if (e.own || e.entity == ~0u) return;
+    const world::Entity ent = static_cast<world::Entity>(e.entity);
+    if (app->m_world.registry().valid(ent)) app->m_world.destroyEntity(ent);
+    e.entity = ~0u;
+}
+
+void ViewerApp::NetBridge::onState(framework::ReplicatedEntity& e) {
+    if (e.own || e.entity == ~0u) return;
+    const world::Entity ent = static_cast<world::Entity>(e.entity);
+    world::Registry& reg = app->m_world.registry();
+    if (!reg.valid(ent)) return;
+    float3 p = e.pos;
+    float3 hit; // server dev khong co dia hinh -> bam nen cuc bo
+    if (app->m_world.pickGround(p + float3(0.0f, 2.0f, 0.0f), float3(0.0f, -1.0f, 0.0f), 8.0f, hit, p.y)) {
+        p.y = hit.y;
+        ++app->m_netSnapsY;
+    }
+    world::LocalTransform t = reg.get<world::LocalTransform>(ent);
+    t.position = p;
+    t.rotation = quat::fromAxisAngle(float3::unitY(), e.yaw);
+    world::setLocal(reg, ent, t);
+    if (world::Locomotion* lo = reg.try_get<world::Locomotion>(ent)) lo->speed = e.speed;
+}
+
+void ViewerApp::NetBridge::onOwnCorrection(framework::ReplicatedEntity&, float3 delta, bool snap) {
+    if (!world::valid(app->m_player) || !app->m_world.registry().valid(app->m_player)) return;
+    const float3 p = app->m_world.registry().get<world::LocalTransform>(app->m_player).position + delta;
+    world::setLocalPosition(app->m_world.registry(), app->m_player, p);
+    if (snap) app->m_world.registry().get<world::NavAgent>(app->m_player).count = 0;
+    TE_LOG_DEBUG("sample", "net: correction %.2f m%s", static_cast<f64>(length(delta)), snap ? " (snap)" : "");
+}
+
+void ViewerApp::NetBridge::onChat(const proto::S2C_Chat& c) {
+    TE_LOG_INFO("sample", "chat [%u] %s: %s", c.channel, c.from.c_str(), c.text.c_str());
 }

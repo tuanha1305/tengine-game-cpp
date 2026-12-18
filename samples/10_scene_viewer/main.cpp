@@ -24,6 +24,8 @@
 //      [--soak] (camera di vong quanh zone, --scene2 them/go moi 600 frame, log RSS/GPU moi 600 frame; dung voi --frames N --no-vsync)
 //      [--no-hud] (tat overlay stats) [--no-shapes] (tat capsule/duong di debug 3D) [--no-audio] (khong mo thiet bi am thanh)
 //      [--script <file.luau>] (chay file Luau ngoai, hot-reload khi file doi; module "scripts/viewer" trong pak luon tu nap)
+//      [--server host[:port]] [--account <ten>] [--tcp] (ket noi te_devserver: nguoi choi gui MoveInput 20 Hz, entity khac noi suy;
+//       --tcp bo KCP noi TCP thang)
 //      [--no-ui] (tat te::ui; mac dinh mo man hinh "ui/viewer" + font "fonts/default" neu pak co: cook --ui samples/10_scene_viewer/ui --font <ttf>)
 //      [--no-vfx] [--vfx-half 0|1|2] (hat ve 1/2 do phan giai: tat/bat/tu dong theo fill) [--vfx-budget F] (ngan sach fill, so lan man hinh; mac dinh 2)
 // Phim: chuot trai keo = xoay, click = di toi, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo,
@@ -93,6 +95,11 @@ int main(int argc, char** argv) {
     bool hud = true, shapes = true, audioOn = true;
     bool crashTest = false;
     const char* scriptPath = nullptr;
+    const char* serverHost = nullptr;
+    u16 serverPort = 7777;
+    const char* account = nullptr;
+    bool serverTcp = false;
+    char serverBuf[128] = {};
     bool uiOn = true;
     bool vfxOn = true;
     int vfxHalf = 0;
@@ -201,6 +208,17 @@ int main(int argc, char** argv) {
             audioOn = false;
         } else if (std::strcmp(argv[i], "--script") == 0 && i + 1 < argc) {
             scriptPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
+            std::snprintf(serverBuf, sizeof(serverBuf), "%s", argv[++i]);
+            if (char* colon = std::strrchr(serverBuf, ':')) {
+                *colon = '\0';
+                serverPort = static_cast<u16>(std::atoi(colon + 1));
+            }
+            serverHost = serverBuf;
+        } else if (std::strcmp(argv[i], "--account") == 0 && i + 1 < argc) {
+            account = argv[++i];
+        } else if (std::strcmp(argv[i], "--tcp") == 0) {
+            serverTcp = true;
         } else if (std::strcmp(argv[i], "--no-ui") == 0) {
             uiOn = false;
         } else if (std::strcmp(argv[i], "--no-vfx") == 0) {
@@ -269,6 +287,7 @@ int main(int argc, char** argv) {
     app.setHud(hud, shapes);
     app.setAudio(audioOn);
     app.setScript(scriptPath);
+    if (serverHost) app.setServer(serverHost, serverPort, account, serverTcp);
     app.setUi(uiOn);
     app.setVfx(vfxOn, static_cast<u8>(vfxHalf < 0 ? 0 : vfxHalf > 2 ? 2 : vfxHalf), vfxBudget);
     const bool ok = manifestPath ? app.initWithManifest(dev, manifestPath, sceneName)

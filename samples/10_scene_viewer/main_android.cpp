@@ -11,6 +11,7 @@
 #include <te/core/crash.h>
 #include <te/core/cvar.h>
 #include <te/renderer/quality.h>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <sys/sysinfo.h>
@@ -149,6 +150,20 @@ struct State {
             char soakProp[PROP_VALUE_MAX] = {};
             if (__system_property_get("debug.tengine.soak", soakProp) > 0 && soakProp[0] == '1') {
                 app.setSoak(true); // setprop debug.tengine.soak 1: camera di vong quanh zone + log soak moi 600 frame
+            }
+            // setprop debug.tengine.server 192.168.0.10:7788 (+ debug.tengine.account ten): ket noi te_devserver qua WiFi
+            static char serverProp[PROP_VALUE_MAX] = {};
+            static char accountProp[PROP_VALUE_MAX] = {};
+            if (__system_property_get("debug.tengine.server", serverProp) > 0 && serverProp[0] != '\0') {
+                u16 port = 7777;
+                if (char* colon = std::strrchr(serverProp, ':')) {
+                    *colon = '\0';
+                    port = static_cast<u16>(std::atoi(colon + 1));
+                }
+                __system_property_get("debug.tengine.account", accountProp);
+                char tcpProp[PROP_VALUE_MAX] = {};
+                const bool tcp = __system_property_get("debug.tengine.tcp", tcpProp) > 0 && tcpProp[0] == '1';
+                app.setServer(serverProp, port, accountProp[0] ? accountProp : "redmi", tcp); // debug.tengine.tcp 1: TCP thang (adb reverse)
             }
         }
         Stopwatch sw;

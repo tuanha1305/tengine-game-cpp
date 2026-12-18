@@ -147,11 +147,34 @@ int g_startupRefs = 0;
 bool NetAddress::resolve(const char* host, u16 port, NetAddress& out) {
     if (!host || !*host) return false;
     netStartup();
+    {
+        // IP dang so: khong can DNS (Android thieu quyen INTERNET van parse duoc, va nhanh hon)
+        in_addr a4{};
+        if (inet_pton(AF_INET, host, &a4) == 1) {
+            out = NetAddress{};
+            std::memcpy(out.bytes, &a4, 4);
+            out.v6 = false;
+            out.port = port;
+            netCleanup();
+            return true;
+        }
+        in6_addr a6{};
+        if (inet_pton(AF_INET6, host, &a6) == 1) {
+            out = NetAddress{};
+            std::memcpy(out.bytes, &a6, 16);
+            out.v6 = true;
+            out.port = port;
+            netCleanup();
+            return true;
+        }
+    }
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_DGRAM;
     addrinfo* res = nullptr;
-    if (getaddrinfo(host, nullptr, &hints, &res) != 0 || !res) {
+    const int gai = getaddrinfo(host, nullptr, &hints, &res);
+    if (gai != 0 || !res) {
+        TE_LOG_WARN("net", "getaddrinfo('%s') loi %d", host, gai);
         netCleanup();
         return false;
     }

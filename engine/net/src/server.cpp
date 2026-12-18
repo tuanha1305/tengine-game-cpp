@@ -247,6 +247,7 @@ void NetServer::updateTcp(u64 now) {
         for (;;) {
             const isize n = p->sock.recv(buf, sizeof(buf));
             if (n < 0) {
+                TE_LOG_INFO("net", "server: peer %u tcp dong (recv loi/het)", p->id);
                 p->alive = false;
                 break;
             }
@@ -254,6 +255,7 @@ void NetServer::updateTcp(u64 now) {
             m_stats.bytesIn += static_cast<u64>(n);
             if (!p->framer.push(Span<const u8>(buf, static_cast<usize>(n)), msgs)) {
                 ++m_stats.rejectedPackets;
+                TE_LOG_WARN("net", "server: peer %u tcp khung sai -> go", p->id);
                 p->alive = false;
                 break;
             }
@@ -277,6 +279,7 @@ void NetServer::update(u64 now) {
             while (!p->sendBuf.empty()) {
                 const isize n = p->sock.send(p->sendBuf.data(), p->sendBuf.size());
                 if (n < 0) {
+                    TE_LOG_INFO("net", "server: peer %u tcp dong (send loi)", p->id);
                     p->alive = false;
                     break;
                 }
@@ -289,10 +292,17 @@ void NetServer::update(u64 now) {
         }
         if (p->session.state() == SessionState::Closed) {
             // cho KCP/TCP day not DISCONNECT (300 ms) roi moi go
-            if (!p->closeAtMs) p->closeAtMs = now + 300;
-            else if (now >= p->closeAtMs) p->alive = false;
+            if (!p->closeAtMs) {
+                p->closeAtMs = now + 300;
+                TE_LOG_INFO("net", "server: peer %u session dong (timeout/DISCONNECT) -> go sau 300 ms", p->id);
+            } else if (now >= p->closeAtMs) {
+                p->alive = false;
+            }
         }
-        if (now - p->lastRecvMs >= m_cfg.idleTimeoutMs) p->alive = false;
+        if (now - p->lastRecvMs >= m_cfg.idleTimeoutMs) {
+            TE_LOG_INFO("net", "server: peer %u idle %u ms -> go", p->id, m_cfg.idleTimeoutMs);
+            p->alive = false;
+        }
     }
     for (usize i = m_peers.size(); i-- > 0;) {
         if (!m_peers[i]->alive) dropPeer(i, true);

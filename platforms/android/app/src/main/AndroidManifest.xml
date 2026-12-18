@@ -4,6 +4,9 @@
     <!-- Vulkan 1.1 bat buoc (Phase 0). GLES3 fallback se bo required khi co backend. -->
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+    <!-- net/: KCP/UDP + TCP toi server (viewer: setprop debug.tengine.server ip:port) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:label="${teAppName}"
