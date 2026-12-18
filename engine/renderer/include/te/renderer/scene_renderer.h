@@ -115,6 +115,7 @@ struct SceneRenderStats {
     // Cell: tong (level 0, khong tinh Global), dang chi tiet, dang nap chi tiet, thay (frustum + PVS, chua bi che);
     // renderable proxy HLOD da ve (moi muc); cell nhom (level >= 1); cell bi cell nhom che; cell level 0 bi PVS loai.
     u32 cells = 0, cellsDetail = 0, cellsLoading = 0, cellsVisible = 0, hlodVisible = 0;
+    u32 cellsBudgetCut = 0; // cell level 0 trong tam nhung bi ep ve proxy vi vuot r.cellBudget
     u32 cellGroups = 0, cellsCovered = 0, cellsPvsCulled = 0;
     // Hot-reload: so asset doi da xu ly, so scene nap lai, so muc cache cu bi bo.
     u32 hotAssets = 0, hotScenes = 0, hotEvictions = 0;
@@ -500,6 +501,9 @@ private:
     u32 m_shadowAtlasRes = 0, m_shadowAtlasCount = 0;
     u32 m_shadowUboStride = 0;
     rhi::PipelineHandle m_blobPipeline;
+    Vector<u32> m_cellOrder;      // scratch selectCells (ngan sach cell)
+    Vector<f32> m_cellOrderDist;
+    u32 m_cellsBudgetCut = 0;
     u32 m_blobSamples = 1;
     u32 m_sampleCount = 1; // MSAA cua pass chinh dang ve (khoa pipeline)
     Vector<CasterItem> m_casters[kMaxCascades];

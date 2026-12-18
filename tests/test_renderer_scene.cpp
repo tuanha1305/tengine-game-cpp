@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
+#include <te/renderer/quality.h>
 #include <te/renderer/scene_renderer.h>
+#include <te/core/cvar.h>
 #include <te/resource/asset_views.h>
 #include <te/resource/pak.h>
 #include <te/resource/resource.h>
@@ -162,6 +164,58 @@ Vector<u8> makeCellSceneBlob(AssetId meshA, AssetId meshB, AssetId matA) {
     return b;
 }
 
+// Luoi n x n cell 64 m quanh goc (khong cell global): moi cell 1 chi tiet (mesh rieng meshes[i], hop 2 m tai tam o) + 1 proxy
+// (mesh B), hlodDistance 100. Dung cho ngan sach cell (r.cellBudget) va soak test.
+constexpr u32 kGridN = 6;
+Vector<u8> makeGridSceneBlob(const AssetId* meshes, AssetId meshB, AssetId matA) {
+    const u32 n = kGridN;
+    const f32 half = 64.0f * static_cast<f32>(n) * 0.5f;
+    SceneHeader h;
+    h.header.type = static_cast<u16>(AssetType::Scene);
+    h.bounds = AABB(float3(-half, -1, -half), float3(half, 5, half));
+    h.nodeCount = 1;
+    h.renderableCount = n * n * 2;
+    h.cellCount = n * n;
+    h.cellSize = 64.0f;
+    h.nodesOffset = alignUp(static_cast<u32>(sizeof(SceneHeader)), 16u);
+    h.renderablesOffset = h.nodesOffset + h.nodeCount * static_cast<u32>(sizeof(SceneNode));
+    h.cellsOffset = h.renderablesOffset + h.renderableCount * static_cast<u32>(sizeof(SceneRenderable));
+    h.stringsOffset = h.cellsOffset + h.cellCount * static_cast<u32>(sizeof(SceneCell));
+    const char strings[] = "root";
+    h.stringsSize = sizeof(strings);
+    h.header.size = h.stringsOffset + h.stringsSize;
+    Vector<u8> b;
+    putHeader(b, &h, sizeof(h), h.header.size);
+    SceneNode node;
+    node.local = float3x4::identity();
+    std::memcpy(b.data() + h.nodesOffset, &node, sizeof(node));
+    auto* r = reinterpret_cast<SceneRenderable*>(b.data() + h.renderablesOffset);
+    auto* cells = reinterpret_cast<SceneCell*>(b.data() + h.cellsOffset);
+    for (u32 iz = 0; iz < n; ++iz) {
+        for (u32 ix = 0; ix < n; ++ix) {
+            const u32 ci = iz * n + ix;
+            const f32 x0 = -half + 64.0f * static_cast<f32>(ix), z0 = -half + 64.0f * static_cast<f32>(iz);
+            const float3 c(x0 + 32.0f, 0.0f, z0 + 32.0f);
+            SceneRenderable d;
+            d.node = 0; d.mesh = meshes[ci]; d.material = matA;
+            d.worldBounds = AABB(c - float3(1, 1, 1), c + float3(1, 1, 1));
+            SceneRenderable p = d;
+            p.mesh = meshB; p.flags = SceneRenderableFlag_Hlod;
+            r[ci * 2] = d;
+            r[ci * 2 + 1] = p;
+            SceneCell cell;
+            cell.bounds = AABB(float3(x0, -1, z0), float3(x0 + 64.0f, 5, z0 + 64.0f));
+            cell.firstRenderable = ci * 2; cell.renderableCount = 1;
+            cell.firstHlod = ci * 2 + 1; cell.hlodCount = 1;
+            cell.hlodDistance = 100.0f;
+            cell.cx = static_cast<i32>(ix) - static_cast<i32>(n / 2);
+            cell.cz = static_cast<i32>(iz) - static_cast<i32>(n / 2);
+            cells[ci] = cell;
+        }
+    }
+    std::memcpy(b.data() + h.stringsOffset, strings, sizeof(strings));
+    return b;
+}
 // HLOD 2 muc + PVS: global (mesh A tai goc) + cell c1 (cx 0: chi tiet A tai x=50, proxy B) + cell c2 (cx 1: chi tiet A
 // tai x=100, proxy B) + cell nhom g (level 1, cha cua c1, c2, proxy B hop ca hai, hlodDistance 150). PVS: tu c1 khong
 // thay c2 (va nguoc lai); nhom = OR con -> thay tu ca hai.
@@ -310,6 +364,16 @@ struct Fixture {
         REQUIRE(w.add("scenes/prio", AssetType::Scene,
                       makePrioSceneBlob(makeAssetId("meshes/a"), makeAssetId("meshes/b"), makeAssetId("materials/b"))
                           .span()));
+        {
+            AssetId gm[kGridN * kGridN];
+            for (u32 i = 0; i < kGridN * kGridN; ++i) {
+                char name[32];
+                std::snprintf(name, sizeof(name), "meshes/g%u", i);
+                gm[i] = makeAssetId(name);
+                REQUIRE(w.add(name, AssetType::Mesh, makeMeshBlob(8 + i % 5).span()));
+            }
+            REQUIRE(w.add("scenes/grid", AssetType::Scene, makeGridSceneBlob(gm, makeAssetId("meshes/b"), makeAssetId("materials/a")).span()));
+        }
         REQUIRE(w.add("skeletons/k", AssetType::Skeleton, skinfix::makeSkeletonBlob().span()));
         REQUIRE(w.add("animations/spin", AssetType::Animation, skinfix::makeClipBlob().span()));
         REQUIRE(w.add("meshes/skin", AssetType::Mesh, skinfix::makeSkinnedMeshBlob(2).span()));
@@ -913,6 +977,119 @@ TEST_CASE("renderer: skinning - skeleton + clip async, skin instance theo (scene
     CHECK(s.skinnedDraws == 0);
     r.trim(0);
     CHECK(s.skeletons == 0);
+    r.shutdown();
+    res.shutdown();
+}
+
+TEST_CASE("renderer: ngan sach cell theo tier (r.cellBudget) - giu N cell gan nhat, con lai ve proxy (null device)") {
+    Fixture f;
+    ResourceSystem res;
+    ResourceConfig rc;
+    REQUIRE(res.init(rc));
+    REQUIRE(res.mountPakFromMemory(f.pakBytes.span()) == 0);
+    CVar* cvBudget = CVarRegistry::find("r.cellBudget");
+    REQUIRE(cvBudget != nullptr);
+    const i32 budget0 = cvBudget->asInt();
+    renderer::SceneRenderer r;
+    renderer::SceneRendererConfig cfg;
+    cfg.framesInFlight = 2;
+    REQUIRE(r.init(f.dev, &res, cfg));
+    REQUIRE(r.loadScene(makeAssetId("scenes/grid")));
+    auto settle = [&]() {
+        for (int i = 0; i < 8; ++i) f.renderFrameAt(r, float3(0, 2, 0), float3(10, 0, 0));
+    };
+    // khong gioi han: moi cell co hop cach goc < 100 m -> 16 (4 o goc d=0, 8 o d=64, 4 o cheo d=90.5)
+    cvBudget->setInt(0);
+    settle();
+    CHECK(r.stats().cells == kGridN * kGridN);
+    CHECK(r.stats().cellsDetail == 16);
+    CHECK(r.stats().cellsBudgetCut == 0);
+    const u32 meshesAll = r.stats().meshes;
+    // Low 3x3: 9 cell gan nhat chi tiet, 7 cell bi cat ve proxy; chi tiet da nap van nam trong cache (0 ref)
+    cvBudget->setInt(9);
+    settle();
+    CHECK(r.stats().cellsDetail == 9);
+    // cat moi frame: 7 cell dau, sau do 4 o cheo (d 90.5 > 100/1.15) o lai proxy theo hysteresis -> con 3 o d=64 bi cat lai
+    CHECK(r.stats().cellsBudgetCut == 3);
+    CHECK(r.stats().hlodVisible >= 7);
+    CHECK(r.stats().meshes == meshesAll);
+    cvBudget->setInt(4);
+    settle();
+    CHECK(r.stats().cellsDetail == 4);
+    CHECK(r.stats().cellsBudgetCut == 8); // 12 cell ngoai ngan sach: 4 o cheo giu proxy, 8 o d=0/64 bi cat lai moi frame
+    // preset tier: Low -> 9, High -> 25 (va cac CVar tier khac); tra lai gia tri cu sau test
+    CVar* cvMsaa = CVarRegistry::find("r.msaa");
+    REQUIRE(cvMsaa != nullptr);
+    const i32 msaa0 = cvMsaa->asInt();
+    CHECK(renderer::applyQualityTier(renderer::QualityTier::Low) > 0);
+    CHECK(cvBudget->asInt() == 9);
+    CHECK(cvMsaa->asInt() == 1);
+    settle();
+    CHECK(r.stats().cellsDetail == 9);
+    renderer::applyQualityTier(renderer::QualityTier::High);
+    CHECK(cvBudget->asInt() == 25);
+    CHECK(cvMsaa->asInt() == 4);
+    renderer::QualityTier t;
+    CHECK(renderer::parseQualityTier("MID", t));
+    CHECK(t == renderer::QualityTier::Mid);
+    CHECK(!renderer::parseQualityTier("ultra", t));
+    rhi::DeviceCaps caps;
+    caps.backend = rhi::Backend::Vulkan;
+    CHECK(renderer::suggestQualityTier(3ull << 30, caps) == renderer::QualityTier::Low);
+    CHECK(renderer::suggestQualityTier(6ull << 30, caps) == renderer::QualityTier::Mid);
+    CHECK(renderer::suggestQualityTier(8ull << 30, caps) == renderer::QualityTier::High);
+    caps.backend = rhi::Backend::Gles3;
+    CHECK(renderer::suggestQualityTier(8ull << 30, caps) == renderer::QualityTier::Low);
+    cvMsaa->setInt(msaa0);
+    cvBudget->setInt(budget0);
+    r.shutdown();
+    res.shutdown();
+}
+
+TEST_CASE("renderer: soak - camera di vong quanh luoi cell 3 vong, bo nhap/GPU khong tang sau vong dau (null device)") {
+    Fixture f;
+    ResourceSystem res;
+    ResourceConfig rc;
+    REQUIRE(res.init(rc));
+    REQUIRE(res.mountPakFromMemory(f.pakBytes.span()) == 0);
+    CVar* cvBudget = CVarRegistry::find("r.cellBudget");
+    REQUIRE(cvBudget != nullptr);
+    const i32 budget0 = cvBudget->asInt();
+    cvBudget->setInt(9);
+    renderer::SceneRenderer r;
+    renderer::SceneRendererConfig cfg;
+    cfg.framesInFlight = 2;
+    cfg.gpuBudgetBytes = 24 * 1024; // ~ 12-16 mesh cell -> LRU phai xoa khi di vong
+    REQUIRE(r.init(f.dev, &res, cfg));
+    REQUIRE(r.loadScene(makeAssetId("scenes/grid")));
+    const u32 framesPerLap = 360;
+    i64 memEnd[3] = {};
+    u64 gpuEnd[3] = {};
+    u32 evictEnd[3] = {};
+    u32 maxMeshes = 0, maxDetail = 0;
+    for (u32 lap = 0; lap < 3; ++lap) {
+        for (u32 i = 0; i < framesPerLap; ++i) {
+            const f32 a = static_cast<f32>(i) * (2.0f * kPi / static_cast<f32>(framesPerLap));
+            const float3 eye(110.0f * std::cos(a), 2.0f, 110.0f * std::sin(a));
+            f.renderFrameAt(r, eye, float3(0, 0, 0), static_cast<f32>(lap * framesPerLap + i) / 60.0f);
+            const renderer::SceneRenderStats& s = r.stats();
+            CHECK(s.cellsDetail <= 9);
+            if (s.meshes > maxMeshes) maxMeshes = s.meshes;
+            if (s.cellsDetail > maxDetail) maxDetail = s.cellsDetail;
+        }
+        memEnd[lap] = memStats().totalBytes.load();
+        const renderer::SceneRenderStats& s = r.stats();
+        gpuEnd[lap] = s.gpuVertexBytes + s.gpuIndexBytes + s.gpuTextureBytes;
+        evictEnd[lap] = s.evictions;
+    }
+    MESSAGE("soak: heap ", memEnd[0], " / ", memEnd[1], " / ", memEnd[2], " B | GPU ", gpuEnd[0], " / ", gpuEnd[1], " / ", gpuEnd[2],
+            " B | evict ", evictEnd[0], " / ", evictEnd[1], " / ", evictEnd[2], " | mesh toi da ", maxMeshes, " | chi tiet toi da ", maxDetail);
+    CHECK(maxDetail == 9);
+    CHECK(evictEnd[2] > evictEnd[1]); // LRU hoat dong moi vong
+    CHECK(gpuEnd[2] <= cfg.gpuBudgetBytes + 4096); // trong ngan sach (+1 muc dang dung co the vuot)
+    CHECK(gpuEnd[2] <= gpuEnd[1] + 4096);
+    CHECK(memEnd[2] <= memEnd[1] + 16 * 1024); // khong ro ri theo vong (scratch da on dinh sau vong 1)
+    cvBudget->setInt(budget0);
     r.shutdown();
     res.shutdown();
 }

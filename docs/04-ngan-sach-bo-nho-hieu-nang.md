@@ -12,7 +12,7 @@
 | Mid | SD 695/7xx, Dimensity 700–8100, 6–8 GB (Samsung A5x, Redmi Note 1x, Oppo/Vivo tầm trung) | iPhone 11 / 12 / SE3 (4 GB) |
 | High | SD 8 Gen 1–3, Dimensity 9xxx, 8–12 GB | iPhone 13+ / 15 Pro |
 
-Chạy soak test 2 giờ (thành phố đông + boss raid) trên mỗi máy Low mỗi sprint.
+Chạy soak test 2 giờ (thành phố đông + boss raid) trên mỗi máy Low mỗi sprint. *Công cụ đã có:* `sample_10_scene_viewer --soak --frames N --no-vsync [--tier low] [--scene2 ...]` (camera đi vòng zone, thêm/gỡ zone 2 theo chu kỳ, log RSS/heap/GPU mỗi 600 frame + tổng kết), Android `setprop debug.tengine.soak 1`; test đơn vị `renderer: soak` (null device) chặn rò rỉ theo vòng trong CI.
 
 ---
 

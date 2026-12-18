@@ -8,6 +8,9 @@
 
 #include "sample_android.h"
 #include <te/core/cvar.h>
+#include <te/renderer/quality.h>
+#include <sys/sysinfo.h>
+#include <sys/system_properties.h>
 #include <te/platform/platform.h>
 
 #include <android/asset_manager.h>
@@ -69,13 +72,31 @@ struct State {
 
     void create() {
         destroy();
-        // Tier Mid mac dinh tren Android: CSM 1 cascade 1024 (chi caster dong) + bong tinh bake; may yeu -> r.shadow 0 (blob)
-        if (CVar* cv = CVarRegistry::find("r.shadow")) cv->setInt(1);
-        // MSAA 4x gan nhu mien phi tren TBDR (resolve trong tile); anisotropy 4 du cho texture 256-512
-        if (CVar* cv = CVarRegistry::find("r.msaa")) cv->setInt(4);
-        if (CVar* cv = CVarRegistry::find("r.anisotropy")) cv->setInt(4);
         DeviceDesc dd;
         dd.backend = sample::androidBackend(); // setprop debug.tengine.backend gles3
+        {
+            // Tier: setprop debug.tengine.tier low|mid|high; mac dinh goi y theo RAM (sysinfo) + backend (GLES3 -> Low).
+            // Preset ghi de r.shadow/r.msaa/r.anisotropy/r.terrainDetail/r.cellBudget truoc khi init renderer.
+            char tierProp[PROP_VALUE_MAX] = {};
+            renderer::QualityTier tier = renderer::QualityTier::Mid;
+            struct sysinfo si;
+            const u64 ram = sysinfo(&si) == 0 ? static_cast<u64>(si.totalram) * si.mem_unit : 0;
+            rhi::DeviceCaps capsGuess;
+            capsGuess.backend = dd.backend;
+            tier = renderer::suggestQualityTier(ram, capsGuess);
+            if (__system_property_get("debug.tengine.tier", tierProp) > 0 && tierProp[0] != '\0') {
+                if (!renderer::parseQualityTier(tierProp, tier)) {
+                    TE_LOG_WARN("sample", "debug.tengine.tier '%s' khong hop le (low|mid|high)", tierProp);
+                }
+            }
+            TE_LOG_INFO("sample", "quality tier %s (RAM %.1f GB, backend %s)", renderer::qualityTierName(tier),
+                        static_cast<double>(ram) / 1073741824.0, rhi::backendName(dd.backend));
+            renderer::applyQualityTier(tier);
+            char soakProp[PROP_VALUE_MAX] = {};
+            if (__system_property_get("debug.tengine.soak", soakProp) > 0 && soakProp[0] == '1') {
+                app.setSoak(true); // setprop debug.tengine.soak 1: camera di vong quanh zone + log soak moi 600 frame
+            }
+        }
         char sceneProp[PROP_VALUE_MAX] = {};
         const char* kScene = sample::androidScene(sceneProp, kDefaultScene);
         dd.nativeWindow = host->window();

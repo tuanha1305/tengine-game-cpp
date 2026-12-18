@@ -30,6 +30,9 @@ public:
     // Ngan sach cache GPU (MB, 0 = khong gioi han) va zone streaming: frame 60 them scene2, frame 120 go scene dau.
     void setGpuBudgetMb(te::u32 mb) { m_budgetMb = mb; }
     void setStreamScene(const char* scene2) { m_scene2 = scene2; }
+    // Soak test: camera tu di vong tron quanh tam zone (ban kinh 0.3 x canh zone, ~6 m/s) de cell nap/tha lien tuc;
+    // co --scene2 thi them/go zone 2 moi 600 frame; log RSS/GPU/bo nho moi 600 frame (xem soakReport()).
+    void setSoak(bool on) { m_soak = on; }
     // HLOD: scale khoang cach chuyen proxy (0 = tat HLOD, luon chi tiet).
     void setHlodScale(te::f32 scale) { m_hlodScale = scale; }
     // Cach mo pak: Auto (mmap, fallback stream) / Mapped / Stream / Memory (de so RSS).
@@ -113,6 +116,8 @@ private:
     bool clickToMove(te::f32 px, te::f32 py, te::u32 width, te::u32 height);
     void bindInput();
     void ensureTargets(te::u32 w, te::u32 h); // depth (+ color MSAA theo r.msaa) kich thuoc swapchain
+    void soakSample();
+    void soakReport() const;
     void playClip(te::u32 index);
     bool initResources();
     bool initScene(const char* sceneName);
@@ -152,6 +157,10 @@ private:
     te::resource::PakOpenMode m_pakMode = te::resource::PakOpenMode::Auto;
     te::u64 m_rssBefore = 0;
     const char* m_scene2 = nullptr;
+    bool m_soak = false;
+    te::f32 m_soakAngle = 0.0f;
+    te::u32 m_soakSamples = 0;
+    te::u64 m_soakRssFirst = 0, m_soakRssMax = 0, m_soakMemFirst = 0, m_soakGpuMax = 0;
     bool m_useManifest = false;
     const char* m_animName = nullptr;
     te::f32 m_animSpeed = 1.0f;

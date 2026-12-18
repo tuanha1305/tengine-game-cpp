@@ -52,6 +52,7 @@ static CVarInt g_cvMsaa("r.msaa", 4, "MSAA pass chinh: 1 tat, 2/4/8 mau (kep the
 static CVarBool g_cvFog("r.fog", true, "Suong theo khoang cach (SceneLighting::fogColor/fogDensity/fogStart)", 0);
 static CVarBool g_cvTonemap("r.tonemap", true, "Tonemap ACES fitted truoc khi ra sRGB (SceneLighting::exposure)", 0);
 static CVarInt g_cvTerrainDetail("r.terrainDetail", 1, "Terrain splat: 0 = 1 tap/lop, 1 = 2 tap chong lap + bien thien macro", CVar_Tier);
+static CVarInt g_cvCellBudget("r.cellBudget", 25, "So cell chi tiet (level 0) toi da moi zone: 9 = 3x3 (Low), 25 = 5x5; 0 = khong gioi han (chi theo hlodDistance)", CVar_Tier);
 static CVarInt g_cvAnisotropy("r.anisotropy", 8, "Loc di huong texture material: 1 tat, 2..16 (ap dung luc init renderer)", CVar_Tier);
 
 
@@ -1170,6 +1171,41 @@ void SceneRenderer::selectCells(Scene& sc, u32 slot, const float3& camPos) {
             cell.proxyMode = true;
         } else if (cell.proxyMode && d < thr / m_cfg.hlodHysteresis) {
             cell.proxyMode = false;
+        }
+    }
+    // 1b. ngan sach cell chi tiet theo tier (r.cellBudget): giu N cell level 0 gan camera nhat, phan con lai ve proxy
+    // (cell dang chi tiet duoc uu tien 15% de khong nhap nhay o ranh gioi).
+    const i32 budget = g_cvCellBudget.get();
+    if (budget > 0) {
+        m_cellOrder.clear();
+        m_cellOrderDist.clear();
+        for (usize ci = 0; ci < sc.cells.size(); ++ci) {
+            const Cell& cell = sc.cells[ci];
+            if (cell.alwaysDetail || cell.level != 0 || cell.proxyMode) {
+                continue;
+            }
+            const float3 p = min(max(camPos, cell.bounds.min), cell.bounds.max);
+            m_cellOrder.pushBack(static_cast<u32>(ci));
+            m_cellOrderDist.pushBack(distance(p, camPos) * (cell.detail ? 0.85f : 1.0f));
+        }
+        if (m_cellOrder.size() > static_cast<usize>(budget)) {
+            // chon N nho nhat (n <= vai chuc: insertion sort du)
+            for (usize i = 1; i < m_cellOrder.size(); ++i) {
+                const u32 c = m_cellOrder[i];
+                const f32 d = m_cellOrderDist[i];
+                usize j = i;
+                while (j > 0 && m_cellOrderDist[j - 1] > d) {
+                    m_cellOrder[j] = m_cellOrder[j - 1];
+                    m_cellOrderDist[j] = m_cellOrderDist[j - 1];
+                    --j;
+                }
+                m_cellOrder[j] = c;
+                m_cellOrderDist[j] = d;
+            }
+            for (usize i = static_cast<usize>(budget); i < m_cellOrder.size(); ++i) {
+                sc.cells[m_cellOrder[i]].proxyMode = true;
+                ++m_cellsBudgetCut;
+            }
         }
     }
     // 2. che: to tien (cell nhom) dang proxyMode va proxy da san sang
@@ -2897,6 +2933,8 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
     m_stats.cells = cellsTotal;
     m_stats.cellsDetail = cellsDetail;
     m_stats.cellsLoading = cellsLoading;
+    m_stats.cellsBudgetCut = m_cellsBudgetCut;
+    m_cellsBudgetCut = 0;
     m_stats.cellsVisible = cellsVisible;
     m_stats.cellGroups = cellGroups;
     m_stats.cellsCovered = cellsCovered;

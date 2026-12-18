@@ -17,6 +17,8 @@
 //      [--no-static-shadow] (bo ban do bong tinh bake) [--no-probes] (bo probe SH bake)
 //      [--msaa 1|2|4|8] (MSAA pass chinh, mac dinh 4; CVar r.msaa) [--anisotropy N] (loc di huong, mac dinh 8; CVar r.anisotropy)
 //      [--no-fog] [--no-tonemap] [--terrain-detail 0|1] (CVar r.fog, r.tonemap, r.terrainDetail)
+//      [--tier low|mid|high] (preset CVar tier: bong, MSAA, anisotropy, terrain, r.cellBudget; ap truoc cac co le) [--cell-budget N]
+//      [--soak] (camera di vong quanh zone, --scene2 them/go moi 600 frame, log RSS/GPU moi 600 frame; dung voi --frames N --no-vsync)
 //      [--no-hud] (tat overlay stats) [--no-shapes] (tat capsule/duong di debug 3D) [--no-audio] (khong mo thiet bi am thanh)
 //      [--script <file.luau>] (chay file Luau ngoai, hot-reload khi file doi; module "scripts/viewer" trong pak luon tu nap)
 //      [--no-ui] (tat te::ui; mac dinh mo man hinh "ui/viewer" + font "fonts/default" neu pak co: cook --ui samples/10_scene_viewer/ui --font <ttf>)
@@ -27,6 +29,7 @@
 #include "viewer_app.h"
 
 #include <te/core/cvar.h>
+#include <te/renderer/quality.h>
 #include <te/platform/platform.h>
 #include <te/platform/window.h>
 
@@ -70,6 +73,7 @@ int main(int argc, char** argv) {
     const char* sceneName = "008_SZ";
     bool vsync = true;
     bool startWalk = false;
+    bool soak = false;
     bool syncLoad = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
@@ -116,6 +120,18 @@ int main(int argc, char** argv) {
             if (CVar* cv = CVarRegistry::find("r.msaa")) cv->setInt(std::atoi(argv[++i]));
         } else if (std::strcmp(argv[i], "--anisotropy") == 0 && i + 1 < argc) {
             if (CVar* cv = CVarRegistry::find("r.anisotropy")) cv->setInt(std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--tier") == 0 && i + 1 < argc) {
+            renderer::QualityTier t;
+            if (renderer::parseQualityTier(argv[++i], t)) {
+                renderer::applyQualityTier(t);
+            } else {
+                std::fprintf(stderr, "--tier: low|mid|high\n");
+                return 2;
+            }
+        } else if (std::strcmp(argv[i], "--cell-budget") == 0 && i + 1 < argc) {
+            if (CVar* cv = CVarRegistry::find("r.cellBudget")) cv->setInt(std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--soak") == 0) {
+            soak = true;
         } else if (std::strcmp(argv[i], "--no-fog") == 0) {
             if (CVar* cv = CVarRegistry::find("r.fog")) cv->setBool(false);
         } else if (std::strcmp(argv[i], "--no-tonemap") == 0) {
@@ -180,6 +196,7 @@ int main(int argc, char** argv) {
     app.setSyncLoad(syncLoad);
     app.setGpuBudgetMb(budgetMb);
     app.setStreamScene(scene2);
+    app.setSoak(soak);
     app.setHlodScale(hlodScale);
     app.setPakMode(pakMode);
     app.setLoadPriority(loadPriority, nearDist);

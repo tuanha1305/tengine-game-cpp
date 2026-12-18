@@ -1,6 +1,9 @@
 #include "viewer_app.h"
 
 #include <te/core/cvar.h>
+#include <te/core/memory/allocator.h>
+#include <te/platform/platform.h>
+#include <cmath>
 
 #include <te/platform/platform.h>
 
@@ -348,6 +351,7 @@ void ViewerApp::shutdown() {
     if (!m_dev) {
         return;
     }
+    soakReport();
     m_dev->waitIdle();
     m_script.shutdown(); // truoc world/audio/ui: script dang giu con tro
     m_vfx.shutdown();
@@ -414,6 +418,39 @@ void ViewerApp::ensureTargets(u32 w, u32 h) {
     }
     m_depthW = w;
     m_depthH = h;
+}
+
+void ViewerApp::soakSample() {
+    const renderer::SceneRenderStats& s = m_renderer.stats();
+    const u64 rss = platform::queryProcessResidentBytes();
+    const u64 mem = static_cast<u64>(memStats().totalBytes.load() < 0 ? 0 : memStats().totalBytes.load());
+    const u64 gpu = s.gpuVertexBytes + s.gpuIndexBytes + s.gpuTextureBytes;
+    if (m_soakSamples == 0) {
+        m_soakRssFirst = rss;
+        m_soakMemFirst = mem;
+    }
+    ++m_soakSamples;
+    if (rss > m_soakRssMax) m_soakRssMax = rss;
+    if (gpu > m_soakGpuMax) m_soakGpuMax = gpu;
+    TE_LOG_INFO("sample",
+                "soak frame %u | RSS %.1f MB (dau %.1f, max %.1f) | heap te %.1f MB (dau %.1f) | GPU %.1f MB (0 ref %.1f, xoa %u, "
+                "max %.1f) | cell chi tiet %u/%u (cat %u) | scene %u, load %u/%u | skin %u | %.2f ms/frame",
+                m_frame, static_cast<double>(rss) / 1e6, static_cast<double>(m_soakRssFirst) / 1e6,
+                static_cast<double>(m_soakRssMax) / 1e6, static_cast<double>(mem) / 1e6, static_cast<double>(m_soakMemFirst) / 1e6,
+                static_cast<double>(gpu) / 1e6, static_cast<double>(s.gpuUnusedBytes) / 1e6, s.evictions,
+                static_cast<double>(m_soakGpuMax) / 1e6, s.cellsDetail, s.cells, s.cellsBudgetCut, s.scenes, s.loadDone, s.loadTotal,
+                s.skins, static_cast<double>(m_frameMsSmooth));
+}
+
+void ViewerApp::soakReport() const {
+    if (!m_soak || m_soakSamples == 0) return;
+    const u64 rss = platform::queryProcessResidentBytes();
+    const i64 mem = memStats().totalBytes.load();
+    TE_LOG_INFO("sample", "soak xong: %u frame, %u mau | RSS %.1f -> %.1f MB (max %.1f, tang %.1f) | heap te %.1f -> %.1f MB | GPU max %.1f MB",
+                m_frame, m_soakSamples, static_cast<double>(m_soakRssFirst) / 1e6, static_cast<double>(rss) / 1e6,
+                static_cast<double>(m_soakRssMax) / 1e6, static_cast<double>(rss) / 1e6 - static_cast<double>(m_soakRssFirst) / 1e6,
+                static_cast<double>(m_soakMemFirst) / 1e6, static_cast<double>(mem < 0 ? 0 : mem) / 1e6,
+                static_cast<double>(m_soakGpuMax) / 1e6);
 }
 
 void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerFrameInput& in) {
@@ -487,6 +524,17 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
             m_rig.pitch = 0.0f;
         }
     }
+    if (m_soak && !m_rig.walk && !hasPlayer) {
+        // Soak: target chay vong tron quanh tam zone de di qua nhieu cell (nap chi tiet / tha ve LRU / evict)
+        const AABB zb = m_renderer.sceneBounds();
+        const float3 ext = zb.max - zb.min;
+        const f32 radius = 0.3f * (ext.x < ext.z ? ext.x : ext.z);
+        if (radius > 1.0f) {
+            m_soakAngle += dt * 6.0f / radius; // ~6 m/s
+            const float3 c = zb.center();
+            m_rig.target = float3(c.x + radius * cosf(m_soakAngle), m_rig.target.y, c.z + radius * sinf(m_soakAngle));
+        }
+    }
     if (m_autoRotate && !m_rig.walk) {
         m_rig.yaw += dt * 0.15f;
     }
@@ -528,7 +576,29 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     }
     if (m_ui.isInitialized()) m_ui.render(rt);
     ++m_framesSinceRequest;
-    if (m_scene2) { // demo streaming zone: them zone ke, roi go zone dau -> cache LRU
+    if (m_soak && m_frame % 600 == 0) {
+        soakSample();
+    }
+    if (m_scene2 && m_soak) { // soak: them zone 2 o frame 600, go o 1200, lap lai (mount/unmount pak + cache)
+        const u32 ph = m_frame % 1200;
+        if (ph == 600 && !m_scene2Handle.isValid()) {
+            char path[256];
+            std::snprintf(path, sizeof(path), "scenes/%s", m_scene2);
+            const resource::AssetId id2 = resource::makeAssetId(path);
+            if (m_useManifest && !m_res.mountScenePaks(id2)) {
+                TE_LOG_ERROR("sample", "soak: khong mount duoc pak cua '%s'", m_scene2);
+            }
+            m_scene2Handle = m_renderer.addScene(id2);
+        } else if (ph == 0 && m_scene2Handle.isValid()) {
+            const resource::AssetId id2 = m_renderer.sceneId(m_scene2Handle);
+            m_renderer.removeScene(m_scene2Handle);
+            m_scene2Handle = renderer::SceneHandle{};
+            if (m_useManifest) {
+                m_res.unmountScenePaks(id2);
+                m_res.update(0.0f);
+            }
+        }
+    } else if (m_scene2) { // demo streaming zone: them zone ke, roi go zone dau -> cache LRU
         if (m_framesSinceRequest == 60) {
             char path[256];
             std::snprintf(path, sizeof(path), "scenes/%s", m_scene2);
