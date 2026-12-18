@@ -98,6 +98,16 @@ if(TARGET libzstd_static)
 endif()
 
 # ---------------------------------------------------------------------------
+# EnTT (header-only): registry ECS cua world/ (docs/02 §4.6). Khong RTTI/exception van chay.
+# ---------------------------------------------------------------------------
+CPMAddPackage(
+  NAME EnTT
+  GITHUB_REPOSITORY skypjack/entt
+  GIT_TAG v3.15.0
+  SYSTEM YES
+  OPTIONS "ENTT_INSTALL OFF" "ENTT_BUILD_TESTING OFF" "ENTT_BUILD_DOCS OFF")
+
+# ---------------------------------------------------------------------------
 # Tool offline (cooker): cgltf (header-only), stb_image (header-only), meshoptimizer.
 # ---------------------------------------------------------------------------
 if(TE_BUILD_TOOLS AND TE_HOST_DESKTOP)

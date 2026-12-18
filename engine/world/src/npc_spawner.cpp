@@ -110,6 +110,7 @@ bool NpcSpawner::spawn(ResourceSystem& res, renderer::SceneRenderer& renderer, A
         n.sceneId = e.scene;
         n.position = e.position;
         n.yaw = e.yaw;
+        n.scale = e.scale;
         n.uid = e.uid;
         n.name = tv.name(e);
         m_spawned.pushBack(n);

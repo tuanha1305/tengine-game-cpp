@@ -12,6 +12,7 @@ add_executable(te_tests
   test_texture_decode.cpp
   test_renderer_scene.cpp
   test_animation.cpp
+  test_world_core.cpp
   test_world_npc.cpp
   test_runtime_engine.cpp
 )

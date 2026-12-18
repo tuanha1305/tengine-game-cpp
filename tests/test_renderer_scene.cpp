@@ -787,6 +787,23 @@ TEST_CASE("renderer: addScene(id, root) - node, bounds va skin doi theo root; an
     CHECK(s.visible == 0);
     f.renderFrameAt(r, float3(100, 2, 12), float3(100, 0, 0), 0.0f);
     CHECK(s.visible == 3);
+    // setSceneRoot: doi scene ve x = -100 (xoay 90 do) -> bounds tinh lai tu local bounds (khong troi), PVS huy
+    const float3x4 rootS2 = float3x4::trs(float3(-100, 0, 0), quat::fromAxisAngle(float3::unitY(), radians(90.0f)),
+                                          float3(1, 1, 1));
+    REQUIRE(r.setSceneRoot(hs, rootS2));
+    CHECK(r.sceneRoot(hs).r[0].w == doctest::Approx(-100.0f));
+    CHECK(r.sceneBounds(hs).min.x == doctest::Approx(-110.0f));
+    CHECK(r.sceneBounds(hs).max.x == doctest::Approx(-90.0f));
+    f.renderFrameAt(r, float3(100, 2, 12), float3(100, 0, 0), 0.0f);
+    CHECK(s.visible == 0);
+    f.renderFrameAt(r, float3(-100, 2, 12), float3(-100, 0, 0), 0.0f);
+    CHECK(s.visible == 3);
+    // doi qua lai 50 lan roi ve lai rootS: bounds van dung (khong tich luy sai so)
+    for (u32 i = 0; i < 50; ++i) r.setSceneRoot(hs, (i & 1) ? rootS2 : rootS);
+    REQUIRE(r.setSceneRoot(hs, rootS));
+    CHECK(r.sceneBounds(hs).min.x == doctest::Approx(90.0f));
+    CHECK(r.sceneBounds(hs).max.x == doctest::Approx(110.0f));
+    CHECK_FALSE(r.setSceneRoot(renderer::SceneHandle{}, rootS));
     r.removeScene(hs);
     // scene skinned dat tai x = -50, xoay 90 do: skin world = root -> bounds joint quanh x = -50
     const float3x4 rootK = float3x4::trs(float3(-50, 0, 0), quat::fromAxisAngle(float3::unitY(), radians(90.0f)),
@@ -804,6 +821,13 @@ TEST_CASE("renderer: addScene(id, root) - node, bounds va skin doi theo root; an
     CHECK(s.skinsAnimated == 1);
     CHECK(s.visible == 1);
     f.renderFrameAt(r, float3(0, 1, 8), float3(0, 1, 0), t += 0.05f); // nhin goc: skin o x = -50 ngoai frustum
+    CHECK(s.visible == 0);
+    // setSceneRoot skin ve goc -> skin world = root, nhin goc thay
+    REQUIRE(r.setSceneRoot(hk, float3x4::identity()));
+    f.renderFrameAt(r, float3(0, 1, 8), float3(0, 1, 0), t += 0.05f);
+    CHECK(s.visible == 1);
+    REQUIRE(r.setSceneRoot(hk, rootK));
+    f.renderFrameAt(r, float3(0, 1, 8), float3(0, 1, 0), t += 0.05f);
     CHECK(s.visible == 0);
     // anim LOD: camera cach 30 m (> 20) -> cu 2 frame lay mau 1 lan; cach 100 m (> 60) -> dung han
     u32 sampled = 0, lod = 0;

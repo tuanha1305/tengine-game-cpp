@@ -1,5 +1,7 @@
 te_add_module(world
-  SOURCES src/world.cpp src/npc_spawner.cpp
-  HEADERS include/te/world/world.h include/te/world/npc_spawner.h
-  PUBLIC_DEPS te::core te::resource te::renderer
+  SOURCES src/world.cpp src/npc_spawner.cpp src/transform.cpp src/camera.cpp src/input_map.cpp
+  HEADERS include/te/world/world.h include/te/world/npc_spawner.h include/te/world/entity.h
+          include/te/world/components.h include/te/world/transform.h include/te/world/camera.h
+          include/te/world/input_map.h
+  PUBLIC_DEPS te::core te::platform te::resource te::renderer EnTT::EnTT
 )

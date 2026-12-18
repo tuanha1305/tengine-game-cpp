@@ -2,6 +2,7 @@
 // Cua so desktop (SDL3) cho tool/sample. Khong compile tren Android/iOS (ho co lifecycle rieng).
 #include <te/core/containers/span.h>
 #include <te/core/types.h>
+#include <te/platform/input.h>
 
 namespace te::platform {
 
@@ -13,18 +14,6 @@ struct WindowDesc {
     bool metal = false; // SDL_WINDOW_METAL (macOS): metalLayer() tra ve CAMetalLayer*
     bool gles = false;  // SDL_WINDOW_OPENGL + context OpenGL ES 3.0 (createGlContext())
     bool hidden = false; // SDL_WINDOW_HIDDEN (test headless can context GL)
-};
-
-enum class KeyCode : u16 { Unknown = 0, Escape, Space, Enter, Left, Right, Up, Down, W, A, S, D, Q, E, F1, F2, F3, Count };
-
-struct InputState {
-    bool keyDown[static_cast<usize>(KeyCode::Count)] = {};
-    bool keyPressed[static_cast<usize>(KeyCode::Count)] = {}; // trong frame nay
-    f32 mouseX = 0, mouseY = 0, mouseDx = 0, mouseDy = 0, wheel = 0;
-    bool mouseDown[3] = {};
-    bool quitRequested = false;
-    bool resized = false;
-    bool minimized = false;
 };
 
 class Window {

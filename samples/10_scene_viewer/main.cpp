@@ -148,22 +148,9 @@ int main(int argc, char** argv) {
             platform::sleepMs(10);
             continue;
         }
-        const platform::InputState& in = window.input();
-        ViewerInput vi;
-        if (in.mouseDown[0]) {
-            vi.orbitDx = -in.mouseDx * 0.005f;
-            vi.orbitDy = in.mouseDy * 0.005f;
-        }
-        vi.zoom = in.wheel;
-        auto key = [&](platform::KeyCode k) { return in.keyDown[static_cast<usize>(k)]; };
-        auto pressed = [&](platform::KeyCode k) { return in.keyPressed[static_cast<usize>(k)]; };
-        vi.panForward = (key(platform::KeyCode::W) ? 1.0f : 0.0f) - (key(platform::KeyCode::S) ? 1.0f : 0.0f);
-        vi.panRight = (key(platform::KeyCode::D) ? 1.0f : 0.0f) - (key(platform::KeyCode::A) ? 1.0f : 0.0f);
-        if (key(platform::KeyCode::Q)) vi.zoom -= 0.3f;
-        if (key(platform::KeyCode::E)) vi.zoom += 0.3f;
-        vi.toggleAutoRotate = pressed(platform::KeyCode::Space);
-        vi.toggleWalk = pressed(platform::KeyCode::F1) || startWalk;
-        vi.nextAnim = pressed(platform::KeyCode::F2);
+        ViewerFrameInput vi; // phim/chuot map trong ViewerApp (InputMap)
+        vi.keys = &window.input();
+        vi.startWalk = startWalk;
         startWalk = false;
         app.render(window.pixelWidth(), window.pixelHeight(), dt, static_cast<f32>(clock.elapsed), vi);
         if (screenshotPath && clock.frameIndex == 60) {

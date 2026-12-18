@@ -186,16 +186,8 @@ extern "C" void android_main(android_app* androidApp) {
         lastT = clock.elapsed;
         gesture.feed(host.touchEvents(), clock.elapsed);
         const platform::TouchGestureFrame g = gesture.take(clock.elapsed);
-        const f32 w = static_cast<f32>(host.width() ? host.width() : 1u);
-        const f32 h = static_cast<f32>(host.height() ? host.height() : 1u);
-        ViewerInput vi;
-        vi.orbitDx = -g.dragDx / w * 5.0f; // keo het chieu ngang ~ 290 do
-        vi.orbitDy = g.dragDy / h * 3.0f;
-        vi.zoom = g.pinch * 10.0f;                           // pinch 10% ~ 1 nac lan chuot
-        vi.panForward = -g.panDy / h * 25.0f;                // 2 ngon keo nua man hinh = 25% khoang cach
-        vi.panRight = g.panDx / w * 25.0f;
-        vi.toggleAutoRotate = g.taps == 1;
-        vi.toggleWalk = g.taps == 2;
+        ViewerFrameInput vi; // cu chi cham map trong ViewerApp (InputMap, chuan hoa theo kich thuoc man hinh)
+        vi.touch = &g;
         touchDrag += std::fabs(g.dragDx) + std::fabs(g.dragDy);
         touchPan += std::fabs(g.panDx) + std::fabs(g.panDy);
         touchPinch += g.pinch;

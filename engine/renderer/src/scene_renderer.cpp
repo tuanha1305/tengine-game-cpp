@@ -1108,6 +1108,7 @@ bool SceneRenderer::parseScene(Scene& sc) {
         p.mesh = r.mesh;
         p.material = r.material;
         p.skeleton = (r.flags & SceneRenderableFlag_Skinned) ? r.skeleton : kInvalidAssetId;
+        p.localBounds = r.worldBounds;
         p.bounds = r.worldBounds.isValid() ? transform(sc.root, r.worldBounds) : r.worldBounds;
         p.hlod = (r.flags & SceneRenderableFlag_Hlod) != 0;
     }
@@ -1126,6 +1127,7 @@ bool SceneRenderer::parseScene(Scene& sc) {
     for (usize ci = 0; ci < cells.size(); ++ci) {
         const SceneCell& scell = cells[ci];
         Cell cell;
+        cell.localBounds = scell.bounds;
         cell.bounds = scell.bounds.isValid() ? transform(sc.root, scell.bounds) : scell.bounds;
         cell.first = scell.firstRenderable;
         cell.count = scell.renderableCount;
@@ -1184,8 +1186,75 @@ bool SceneRenderer::parseScene(Scene& sc) {
     if (!sc.bounds.isValid()) {
         sc.bounds = AABB(float3(-1, -1, -1), float3(1, 1, 1));
     }
+    sc.localBounds = sc.bounds;
     sc.bounds = transform(sc.root, sc.bounds);
     return true;
+}
+
+bool SceneRenderer::setSceneRoot(SceneHandle h, const float3x4& root) {
+    Scene* scp = sceneOf(h);
+    if (!scp) {
+        return false;
+    }
+    Scene& sc = *scp;
+    const u32 slot = (h.value & 0xFFFFu) - 1u;
+    const float3x4 delta = root * inverse(sc.root);
+    sc.root = root;
+    for (usize i = 0; i < sc.nodeWorld.size(); ++i) {
+        sc.nodeWorld[i] = delta * sc.nodeWorld[i];
+    }
+    for (usize i = 0; i < sc.records.size(); ++i) {
+        PendingRenderable& p = sc.records[i];
+        p.bounds = p.localBounds.isValid() ? transform(root, p.localBounds) : p.localBounds;
+    }
+    for (usize i = 0; i < sc.cells.size(); ++i) {
+        Cell& c = sc.cells[i];
+        c.bounds = c.localBounds.isValid() ? transform(root, c.localBounds) : c.localBounds;
+    }
+    sc.bounds = transform(root, sc.localBounds);
+    if (std::memcmp(&root, &kIdentity3x4, sizeof(float3x4)) != 0 && !sc.pvs.empty()) {
+        sc.pvs.clear(); // PVS tinh trong luoi goc scene
+        sc.pvsStride = 0;
+    }
+    for (usize i = 0; i < m_renderables.size(); ++i) {
+        Renderable& r = m_renderables[i];
+        if (r.scene != slot) {
+            continue;
+        }
+        if (r.skin == ~0u) {
+            r.world = delta * r.world;
+            if (r.record < sc.records.size()) {
+                r.normal = normalMatrix(sc.nodeWorld[sc.records[r.record].node]);
+                r.bounds = sc.records[r.record].bounds;
+            } else {
+                r.bounds = transform(delta, r.bounds);
+            }
+        }
+    }
+    for (usize i = 0; i < m_skins.size(); ++i) {
+        SkinInstance& s = m_skins[i];
+        if (!s.alive || s.scene != slot) continue;
+        s.world = root;
+        // da co pose: palette + bounds theo root moi ngay (skin bi LOD/dong bang van ve dung cho, cull dung hop)
+        if (!s.model.empty() && s.skeleton < m_skeletons.size() && m_skeletons[s.skeleton].alive) {
+            const SkeletonView skel = SkeletonView::parse(m_skeletons[s.skeleton].blob.span());
+            if (skel.valid() && skel.jointCount() == s.model.size()) {
+                animation::computePalette(skel, s.world, s.model.span(), s.palette.span());
+                s.bounds = animation::jointBounds(s.world, s.model.span(), s.radius);
+            }
+        }
+    }
+    for (usize i = 0; i < m_renderables.size(); ++i) {
+        Renderable& r = m_renderables[i];
+        if (r.scene == slot && r.skin != ~0u && m_skins[r.skin].bounds.isValid()) r.bounds = m_skins[r.skin].bounds;
+    }
+    recomputeBounds();
+    return true;
+}
+
+float3x4 SceneRenderer::sceneRoot(SceneHandle h) const noexcept {
+    const Scene* sc = sceneOf(h);
+    return sc ? sc->root : float3x4::identity();
 }
 
 void SceneRenderer::onLoadFailed(AssetId id, AssetType type) {
@@ -1554,6 +1623,7 @@ void SceneRenderer::activateRenderables(Scene& sc, u32 slot, Vector<u32>& pendin
         out.mesh = *mesh;
         out.material = *mat;
         out.scene = slot;
+        out.record = pending[i];
         out.cell = p.cell;
         out.hlod = p.hlod;
         out.skin = skin;

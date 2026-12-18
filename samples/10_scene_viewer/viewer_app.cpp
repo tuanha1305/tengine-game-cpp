@@ -101,10 +101,17 @@ bool ViewerApp::initScene(const char* sceneName) {
     if (!m_renderer.init(dev, &m_res, cfg)) {
         return false;
     }
+    if (!m_world.init(world::WorldConfig{})) {
+        return false;
+    }
+    m_world.attachRenderer(&m_renderer, &m_res);
+    bindInput();
     char path[256];
     std::snprintf(path, sizeof(path), "scenes/%s", sceneName);
     m_loadSw.reset();
-    m_scene1 = m_renderer.addScene(resource::makeAssetId(path));
+    m_sceneEntity = m_world.addSceneEntity(sceneName, resource::makeAssetId(path), world::LocalTransform{});
+    m_scene1 = m_world.registry().valid(m_sceneEntity) ? m_world.registry().get<world::SceneInstance>(m_sceneEntity).handle
+                                                       : renderer::SceneHandle{};
     if (m_scene1.isValid() && m_syncLoad) {
         m_renderer.waitScene();
     }
@@ -143,27 +150,58 @@ bool ViewerApp::initScene(const char* sceneName) {
         }
     }
     const AABB& b = m_renderer.sceneBounds();
-    m_target = m_hasTargetOverride ? m_targetOverride : b.center();
+    m_rig.target = m_hasTargetOverride ? m_targetOverride : b.center();
     const f32 radius = length(b.extents());
     // NPC theo bang spawn cua zone (cook voi --spawns): them sau khi lay bounds de camera van khung theo zone
     if (m_npc) {
         char spath[256];
         std::snprintf(spath, sizeof(spath), "spawns/%s", sceneName);
         if (m_res.hasAsset(resource::makeAssetId(spath))) {
-            m_npcs.spawn(m_res, m_renderer, sceneName, m_animSpeed, &m_questSrc);
+            m_world.spawnNpcs(sceneName, m_animSpeed, &m_questSrc);
             if (m_syncLoad) {
                 m_renderer.waitScene();
             }
         }
     }
     // zone: trong canh (gan tuong thanh), khong nhin tu ngoai; nhan vat (pak co clip): nhin tu ngoai
-    m_distance = radius * (m_distScale > 0.0f ? m_distScale : (m_clips.empty() ? 0.55f : 2.2f));
+    m_rig.distance = radius * (m_distScale > 0.0f ? m_distScale : (m_clips.empty() ? 0.55f : 2.2f));
     m_near = max(0.1f, radius * 0.002f);
+    m_rig.minDistance = m_near * 4.0f;
+    world::CameraComponent cc;
+    cc.fovYRad = radians(55.0f);
+    cc.nearZ = m_near;
+    m_camera = m_world.createCamera("camera", cc);
+    m_world.registry().get<world::LocalTransform>(m_camera) = m_rig.transform();
+    m_world.update(0.0f);
     TE_LOG_INFO("sample", "scene bounds (%.1f %.1f %.1f)-(%.1f %.1f %.1f), radius %.1f",
                 static_cast<double>(b.min.x), static_cast<double>(b.min.y), static_cast<double>(b.min.z),
                 static_cast<double>(b.max.x), static_cast<double>(b.max.y), static_cast<double>(b.max.z),
                 static_cast<double>(radius));
     return true;
+}
+
+// Cung bang hanh dong cho desktop (phim/chuot) va Android (cu chi cham); nguon khong co trong frame thi bo qua.
+void ViewerApp::bindInput() {
+    using platform::KeyCode;
+    using world::InputSource;
+    m_input.clear();
+    m_input.bindMouseAxis(OrbitX, InputSource::MouseX, -0.005f, 0); // keo chuot trai
+    m_input.bindMouseAxis(OrbitY, InputSource::MouseY, 0.005f, 0);
+    m_input.bindMouseAxis(Zoom, InputSource::MouseWheel, 1.0f);
+    m_input.bindKey(Zoom, KeyCode::Q, -0.3f);
+    m_input.bindKey(Zoom, KeyCode::E, 0.3f);
+    m_input.bindKeyAxis(PanForward, KeyCode::S, KeyCode::W);
+    m_input.bindKeyAxis(PanRight, KeyCode::A, KeyCode::D);
+    m_input.bindKey(ToggleAutoRotate, KeyCode::Space);
+    m_input.bindKey(ToggleWalk, KeyCode::F1);
+    m_input.bindKey(NextAnim, KeyCode::F2);
+    m_input.bindTouch(OrbitX, InputSource::TouchDragX, -5.0f); // keo het chieu ngang ~ 290 do
+    m_input.bindTouch(OrbitY, InputSource::TouchDragY, 3.0f);
+    m_input.bindTouch(Zoom, InputSource::TouchPinch, 10.0f);      // pinch 10% ~ 1 nac lan chuot
+    m_input.bindTouch(PanForward, InputSource::TouchPanY, -25.0f); // 2 ngon keo nua man hinh = 25% khoang cach
+    m_input.bindTouch(PanRight, InputSource::TouchPanX, 25.0f);
+    m_input.bindTouch(ToggleAutoRotate, InputSource::TouchTap);
+    m_input.bindTouch(ToggleWalk, InputSource::TouchDoubleTap);
 }
 
 void ViewerApp::playClip(u32 index) {
@@ -186,7 +224,7 @@ void ViewerApp::shutdown() {
         return;
     }
     m_dev->waitIdle();
-    m_npcs.despawn(m_renderer);
+    m_world.shutdown(); // go NPC + scene entity khoi renderer
     m_renderer.shutdown();
     if (m_depth.isValid()) {
         m_dev->destroyTexture(m_depth);
@@ -214,7 +252,7 @@ void ViewerApp::ensureDepth(u32 w, u32 h) {
     m_depthH = h;
 }
 
-void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerInput& in) {
+void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerFrameInput& in) {
     u32 sw = 0, sh = 0;
     m_dev->swapchainSize(sw, sh);
     ensureDepth(sw ? sw : width, sh ? sh : height);
@@ -229,44 +267,32 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
         m_loadSw.reset();
     }
 
-    if (in.toggleAutoRotate) {
+    // input tho -> hanh dong -> OrbitRig -> LocalTransform camera entity -> world update -> SceneCamera
+    m_input.update(in.keys, in.touch, static_cast<f32>(width), static_cast<f32>(height));
+    if (m_input.pressed(ToggleAutoRotate)) {
         m_autoRotate = !m_autoRotate;
     }
-    if (in.nextAnim) {
+    if (m_input.pressed(NextAnim)) {
         playClip(m_clipCursor + 1);
     }
-    if (in.toggleWalk) {
-        m_walk = !m_walk;
-        if (m_walk) { // tam mat ~ giua chieu cao canh (chua co raycast dia hinh; Q/E chinh do cao qua zoom)
-            const AABB& sb = m_renderer.sceneBounds();
-            m_target.y = sb.center().y + 2.0f;
-            m_pitch = 0.0f;
+    if (m_input.pressed(ToggleWalk) || in.startWalk) {
+        m_rig.walk = !m_rig.walk;
+        if (m_rig.walk) { // tam mat ~ giua chieu cao canh (chua co raycast dia hinh; Q/E chinh do cao qua zoom)
+            m_rig.target.y = m_renderer.sceneBounds().center().y + 2.0f;
+            m_rig.pitch = 0.0f;
         }
     }
-    if (m_autoRotate && !m_walk) {
-        m_yaw += dt * 0.15f;
+    if (m_autoRotate && !m_rig.walk) {
+        m_rig.yaw += dt * 0.15f;
     }
-    m_yaw += in.orbitDx;
-    m_pitch = clamp(m_pitch + in.orbitDy, -1.4f, 1.4f);
-    if (m_walk) {
-        m_target.y += in.zoom * 0.5f; // di bo: Q/E/lan chuot = len/xuong
-    } else {
-        m_distance = clamp(m_distance * (1.0f - in.zoom * 0.1f), m_near * 4.0f, 100000.0f);
-    }
-    const float3 forward = normalize(float3(-te::cos(m_pitch) * te::sin(m_yaw), 0.0f, -te::cos(m_pitch) * te::cos(m_yaw)));
-    const float3 right = normalize(cross(forward, float3(0, 1, 0)));
-    m_target += forward * (in.panForward * m_distance * 0.02f) + right * (in.panRight * m_distance * 0.02f);
-
-    const float3 toEye{te::cos(m_pitch) * te::sin(m_yaw), te::sin(m_pitch), te::cos(m_pitch) * te::cos(m_yaw)};
-    const float3 eye = m_walk ? m_target : m_target + toEye * m_distance;
-    const float3 lookTarget = m_walk ? m_target - toEye : m_target;
+    m_rig.rotate(m_input.axis(OrbitX), m_input.axis(OrbitY));
+    m_rig.zoom(m_input.axis(Zoom));
+    m_rig.pan(m_input.axis(PanForward) * m_rig.distance * 0.02f, m_input.axis(PanRight) * m_rig.distance * 0.02f);
+    world::setLocal(m_world.registry(), m_camera, m_rig.transform());
+    m_world.update(dt);
     renderer::SceneCamera cam;
-    cam.view = float4x4::lookAt(eye, lookTarget, float3(0, 1, 0));
     const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height ? height : 1u);
-    const f32 fovY = radians(55.0f);
-    cam.proj = float4x4::perspectiveReverseZInfinite(fovY, aspect, m_near);
-    cam.position = eye;
-    cam.tanHalfFovY = te::tan(fovY * 0.5f);
+    m_world.buildSceneCamera(m_camera, aspect, cam);
 
     renderer::SceneRenderTarget rt;
     rt.color = m_dev->swapchainTexture();
@@ -290,7 +316,9 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
                         static_cast<double>(m_res.stats().pakMappedBytes) / 1e6, m_res.stats().assetsRegistered);
         } else if (m_framesSinceRequest == 120) {
             const resource::AssetId id1 = m_renderer.sceneId(m_scene1);
-            m_renderer.removeScene(m_scene1);
+            m_world.destroyEntity(m_sceneEntity); // SceneInstance so huu -> removeScene
+            m_sceneEntity = world::kNullEntity;
+            m_scene1 = renderer::SceneHandle{};
             if (m_useManifest) {
                 m_res.unmountScenePaks(id1);
                 m_res.update(0.0f);
@@ -333,7 +361,8 @@ void ViewerApp::logStats() const {
                 "visible %u/%u | draw %u | instance %u | tri %llu | lod %u/%u/%u/%u | cull %.2f ms record %.2f ms | "
                 "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f, xoa %u) | pipelines %u | dev buf %.1f tex %.1f MB | "
                 "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u, %u o nhom, %u bi che, PVS loai %u | "
-                "skin %u (%u anim, %u lod, %u dung, %.2f ms) draw skin %u | npc %u/%u (an %u) | RSS %.0f MB",
+                "skin %u (%u anim, %u lod, %u dung, %.2f ms) draw skin %u | npc %u/%u (an %u) | world %u entity, %u transform, "
+                "%u root dong bo, %.2f ms | RSS %.0f MB",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
@@ -341,9 +370,10 @@ void ViewerApp::logStats() const {
                 s.pipelines, static_cast<double>(d.bufferBytes) / 1e6, static_cast<double>(d.textureBytes) / 1e6,
                 s.scenes, s.loadDone, s.loadTotal, m_renderer.isSceneReady() ? "" : " (dang nap)", s.cellsVisible,
                 s.cells, s.cellsDetail, s.cellsLoading, s.hlodVisible, s.cellGroups, s.cellsCovered, s.cellsPvsCulled,
-                s.skins, s.skinsAnimated, s.skinsLod, s.skinsFrozen, s.animMs, s.skinnedDraws, m_npcs.stats().spawned,
-                m_npcs.stats().entries, m_npcs.stats().hiddenQuest,
-                static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
+                s.skins, s.skinsAnimated, s.skinsLod, s.skinsFrozen, s.animMs, s.skinnedDraws,
+                m_world.npcs().stats().spawned, m_world.npcs().stats().entries, m_world.npcs().stats().hiddenQuest,
+                m_world.stats().entities, m_world.stats().transformsUpdated, m_world.stats().sceneRootsSynced,
+                m_world.stats().updateMs, static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
 }
 
 void ViewerApp::setQuests(const char* spec) {

@@ -1,5 +1,5 @@
 set(TE_PLATFORM_SOURCES src/platform_common.cpp src/touch.cpp)
-set(TE_PLATFORM_HEADERS include/te/platform/platform.h include/te/platform/touch.h)
+set(TE_PLATFORM_HEADERS include/te/platform/platform.h include/te/platform/touch.h include/te/platform/input.h)
 set(TE_PLATFORM_DEPS "")
 if(TE_PLATFORM_WINDOWS)
   list(APPEND TE_PLATFORM_SOURCES src/desktop/platform_win32.cpp)

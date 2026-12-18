@@ -131,6 +131,10 @@ public:
     // Them scene dat theo transform goc (prefab/NPC: root = translate * rotY * scale): moi node (va skin) nhan root
     // truoc, bounds/cell doi theo. addScene(id) = root identity.
     TE_API SceneHandle addScene(resource::AssetId sceneId, const float3x4& root);
+    // Doi transform goc cua scene da them (entity di chuyen): node, renderable, bounds cell/scene, skin doi theo; PVS bo
+    // khi root != identity. Bounds tinh lai tu bounds goc (khong troi khi goi moi frame). false = handle sai.
+    TE_API bool setSceneRoot(SceneHandle h, const float3x4& root);
+    TE_API float3x4 sceneRoot(SceneHandle h) const noexcept; // identity neu handle sai
     // Go 1 scene: renderable bien mat ngay, tai nguyen no giu giam ref; ve 0 -> LRU (xoa khi vuot ngan sach/trim()).
     TE_API void removeScene(SceneHandle h);
     // Tuong thich 1 scene: requestScene = go het + addScene; loadScene = requestScene + waitScene (dong bo);
@@ -219,6 +223,7 @@ private:
         u32 scene = 0;    // slot scene
         u32 cell = ~0u;   // index cell trong scene (~0u = khong cell)
         u32 skin = ~0u;   // index m_skins (skinned): world = dequant, bounds theo joint moi frame
+        u32 record = ~0u; // index Scene::records (de tinh lai world/bounds khi setSceneRoot)
         bool hlod = false; // proxy HLOD: chi ve khi cell khong hien chi tiet
         float3x4 world;
         float3x4 normal;
@@ -270,12 +275,14 @@ private:
         u32 node = 0, flags = 0;
         resource::AssetId mesh, material;
         resource::AssetId skeleton = resource::kInvalidAssetId; // SceneRenderableFlag_Skinned
-        AABB bounds;
+        AABB bounds;      // world (da nhan root)
+        AABB localBounds; // khong gian glTF cua scene
         u32 cell = ~0u;
         bool hlod = false;
     };
     struct Cell {
-        AABB bounds;
+        AABB bounds;      // world
+        AABB localBounds; // khong gian glTF
         u32 first = 0, count = 0, hlodFirst = 0, hlodCount = 0;
         f32 hlodDistance = 0.0f;
         u32 level = 0, parent = ~0u;
@@ -312,6 +319,7 @@ private:
         u32 renderables = 0;
         AABB bounds;
         float3x4 root; // transform goc (addScene(id, root)); identity = khong gian glTF
+        AABB localBounds; // bounds scene khong gian glTF
         Stopwatch sw;
         Vector<float3x4> nodeWorld;
         Vector<PendingRenderable> records;

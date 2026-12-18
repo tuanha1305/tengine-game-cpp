@@ -1,18 +1,20 @@
 #pragma once
-// Sample 10: xem scene da cook (pak) bang SceneRenderer. Camera orbit quanh tam canh, tu xoay; phim/chuot dieu khien.
+// Sample 10: xem scene da cook (pak) bang SceneRenderer qua world/: scene + NPC la entity (WorldSystem), camera la
+// entity co CameraComponent dieu khien boi OrbitRig, phim/chuot/cham gop qua InputMap (cung binding desktop + Android).
 #include <te/core/core.h>
+#include <te/platform/input.h>
+#include <te/platform/touch.h>
 #include <te/renderer/scene_renderer.h>
 #include <te/resource/resource.h>
 #include <te/rhi/rhi.h>
-#include <te/world/npc_spawner.h>
+#include <te/world/input_map.h>
+#include <te/world/world.h>
 
-struct ViewerInput {
-    te::f32 orbitDx = 0, orbitDy = 0; // radian
-    te::f32 zoom = 0;                 // >0 lai gan
-    te::f32 panForward = 0, panRight = 0; // don vi the gioi
-    bool toggleAutoRotate = false;
-    bool toggleWalk = false; // doi orbit <-> di bo (eye = target, nhin theo yaw/pitch)
-    bool nextAnim = false;   // doi sang clip ke (F2) cho scene skinned
+// Input tho cua frame: host dua nguon co (desktop: keys; Android: touch), ViewerApp map sang hanh dong.
+struct ViewerFrameInput {
+    const te::platform::InputState* keys = nullptr;
+    const te::platform::TouchGestureFrame* touch = nullptr;
+    bool startWalk = false; // --walk: vao che do di bo ngay frame dau
 };
 
 class ViewerApp {
@@ -64,12 +66,14 @@ public:
                       const char* sceneName);
     void shutdown();
     // Host da goi beginFrame() truoc va endFrame() sau.
-    void render(te::u32 width, te::u32 height, te::f32 dt, te::f32 timeSec, const ViewerInput& in);
+    void render(te::u32 width, te::u32 height, te::f32 dt, te::f32 timeSec, const ViewerFrameInput& in);
     bool saveScreenshotPpm(const char* path);
     const te::renderer::SceneRenderStats& stats() const { return m_renderer.stats(); }
     void logStats() const;
 
 private:
+    enum Action : te::u16 { OrbitX, OrbitY, Zoom, PanForward, PanRight, ToggleAutoRotate, ToggleWalk, NextAnim };
+    void bindInput();
     void ensureDepth(te::u32 w, te::u32 h);
     void playClip(te::u32 index);
     bool initResources();
@@ -101,7 +105,11 @@ private:
     bool m_npc = true;
     bool m_hasTargetOverride = false;
     te::float3 m_targetOverride;
-    te::world::NpcSpawner m_npcs;
+    te::world::WorldSystem m_world; // registry: entity scene, nhom NPC, camera
+    te::world::InputMap m_input;
+    te::world::OrbitRig m_rig;
+    te::world::Entity m_sceneEntity = te::world::kNullEntity;
+    te::world::Entity m_camera = te::world::kNullEntity;
     struct QuestEntry {
         te::u32 id;
         te::world::QuestInfo info;
@@ -114,9 +122,6 @@ private:
     te::renderer::SceneHandle m_scene1, m_scene2Handle;
     te::rhi::TextureHandle m_depth;
     te::u32 m_depthW = 0, m_depthH = 0;
-    // camera orbit
-    te::float3 m_target;
-    te::f32 m_yaw = 0.6f, m_pitch = 0.45f, m_distance = 50.0f, m_near = 0.5f;
+    te::f32 m_near = 0.5f;
     bool m_autoRotate = true;
-    bool m_walk = false;
 };

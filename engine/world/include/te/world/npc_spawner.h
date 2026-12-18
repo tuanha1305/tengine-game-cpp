@@ -54,6 +54,7 @@ struct NpcSpawned {
     resource::AssetId sceneId = resource::kInvalidAssetId;
     float3 position;
     f32 yaw = 0.0f;
+    f32 scale = 1.0f;
     u32 uid = 0;
     const char* name = ""; // tro vao blob bang (song cung NpcSpawner)
 };
