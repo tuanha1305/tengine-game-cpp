@@ -26,6 +26,7 @@ add_executable(te_tests
   test_world_npc.cpp
   test_world_zone.cpp
   test_runtime_engine.cpp
+  test_net.cpp
 )
 te_add_spirv_shaders(te_tests SHADERS ${CMAKE_SOURCE_DIR}/shaders/test_solid.vert ${CMAKE_SOURCE_DIR}/shaders/test_solid.frag)
 
@@ -40,7 +41,8 @@ target_compile_options(te_test_flags INTERFACE
   "$<$<CXX_COMPILER_ID:Clang,AppleClang,GNU>:-Wno-double-promotion>"
 )
 target_compile_definitions(te_tests PRIVATE DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
-  TE_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}")
+  TE_TEST_BINARY_DIR="${CMAKE_BINARY_DIR}" TE_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_include_directories(te_tests PRIVATE ${CMAKE_SOURCE_DIR}) # game/protocol/gen/protocol.h
 target_link_libraries(te_tests PRIVATE te::compiler_flags te_test_flags te::runtime doctest::doctest)
 target_include_directories(te_tests SYSTEM PRIVATE ${doctest_SOURCE_DIR})
 set_target_properties(te_tests PROPERTIES FOLDER "tests")

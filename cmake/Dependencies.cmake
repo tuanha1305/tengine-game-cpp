@@ -309,3 +309,31 @@ if(TE_ENABLE_PROFILER)
     SYSTEM YES
     OPTIONS "TRACY_ENABLE ON" "TRACY_ON_DEMAND ON" "CMAKE_POLICY_VERSION_MINIMUM 3.10")
 endif()
+
+# ---------------------------------------------------------------------------
+# KCP (docs/02 §4.13): ARQ tren UDP cho transport chinh cua net/. 1 file C, bien dich rieng tat warning.
+# ---------------------------------------------------------------------------
+CPMAddPackage(
+  NAME kcp
+  GITHUB_REPOSITORY skywind3000/kcp
+  GIT_TAG 1.7
+  DOWNLOAD_ONLY YES)
+add_library(te_kcp STATIC "${kcp_SOURCE_DIR}/ikcp.c")
+target_include_directories(te_kcp SYSTEM PUBLIC "${kcp_SOURCE_DIR}")
+set_target_properties(te_kcp PROPERTIES FOLDER "third_party" POSITION_INDEPENDENT_CODE ON)
+target_compile_options(te_kcp PRIVATE "$<IF:$<C_COMPILER_ID:MSVC>,/w,-w>")
+
+# ---------------------------------------------------------------------------
+# Monocypher (docs/02 §4.13): X25519 + XChaCha20-Poly1305 + BLAKE2b cho session crypto. Cung thuat toan/wire voi
+# libsodium (crypto_aead_xchacha20poly1305_ietf, crypto_scalarmult) nhung chi 1 file C ~2k dong, khong can build system
+# rieng tren Android/iOS -> chon thay libsodium (server dung libsodium van tuong thich).
+# ---------------------------------------------------------------------------
+CPMAddPackage(
+  NAME monocypher
+  GITHUB_REPOSITORY LoupVaillant/Monocypher
+  GIT_TAG 4.0.3
+  DOWNLOAD_ONLY YES)
+add_library(te_monocypher STATIC "${monocypher_SOURCE_DIR}/src/monocypher.c")
+target_include_directories(te_monocypher SYSTEM PUBLIC "${monocypher_SOURCE_DIR}/src")
+set_target_properties(te_monocypher PROPERTIES FOLDER "third_party" POSITION_INDEPENDENT_CODE ON)
+target_compile_options(te_monocypher PRIVATE "$<IF:$<C_COMPILER_ID:MSVC>,/w,-w>")

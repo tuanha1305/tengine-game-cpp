@@ -33,6 +33,7 @@ ctest --preset windows-gcc-debug
 ./build/windows-gcc-debug/samples/01_triangle/sample_01_triangle          # Vulkan + SDL3, tam giác xoay
 ./build/windows-gcc-debug/samples/02_textured_mesh/sample_02_textured_mesh # cube texture + depth; thêm `90 --screenshot out.ppm` để chụp GPU readback
 ./build/windows-gcc-release/samples/03_rhi_stress/sample_03_rhi_stress     # benchmark 10k draw: --objects N --mode dynamic|instanced|indirect|all --vsync
+./build/windows-gcc-debug/samples/04_net_echo/sample_04_net_echo --latency 80 --loss 5  # server dev + client KCP/XChaCha20 cùng process, mô phỏng mạng; --mode server/client chạy 2 máy
 ```
 
 Lần configure đầu kéo SDL3, Vulkan-Headers, volk, VMA, glslang, SPIRV-Cross qua git (vài phút). Không cần

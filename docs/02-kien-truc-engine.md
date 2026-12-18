@@ -267,6 +267,8 @@ miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance at
 - Mô phỏng mạng (latency/loss/jitter) có sẵn cho dev build.
 - Gameplay là **server-authoritative**; client chỉ dự đoán di chuyển bản thân & phát hiệu ứng tức thì khi bấm skill (với rollback khi server từ chối).
 
+*Đã làm (roadmap 69, `te/net/`):* `platform/socket.h` (UDP/TCP non-blocking, IPv4/6, `randomBytes`); `transport.h`: `IDatagramLink` (`UdpLink`, `LoopbackPipe`, `SimulatedLink` latency/jitter/mất/trùng theo seed) và `ITransport` (`KcpTransport` trên KCP 1.7 — handshake HELLO/ACCEPT(conv)/BYE ngoài KCP, idle timeout; `TcpTransport` khung `[u16 len]`); `session.h`: X25519 ephemeral (+ ghim khoá tĩnh server tuỳ chọn) → BLAKE2b → 2 khoá XChaCha20-Poly1305 (Monocypher, wire-compatible libsodium), counter chống lặp, ping/pong (RTT, lệch đồng hồ server), DISCONNECT; `net.h` `NetSystem` (thread net 5 ms, hàng đợi mutex, KCP thất bại → TCP fallback, `NetSimConfig`); `server.h` `NetServer` dev (UDP + TCP cùng cổng, 1 Session/peer); `protocol.h` + `tools/protocol/protogen.py` (schema `.tep` → C++ + Luau `buffer`, thay FlatBuffers). Chưa: reconnect/resume token, lock-free queue, delta compression.
+
 ### 4.14 Tools (desktop)
 
 | Tool | Mục đích |
@@ -312,7 +314,7 @@ engine-3d/
 ├─ CMakePresets.json         # windows-vulkan, macos-metal, android-arm64, ios-arm64, ci-*
 ├─ cmake/                    # toolchains, CPM.cmake, warnings.cmake, codegen.cmake
 ├─ third_party/              # CPM/submodule: entt, ozz, meshoptimizer, mimalloc, zstd, lz4,
-│                            #   miniaudio, freetype, yoga, luau, kcp, libsodium, flatbuffers,
+│                            #   miniaudio, freetype, yoga, luau, kcp, monocypher (thay libsodium), protogen (thay flatbuffers),
 │                            #   recastnavigation, jolt(optional), tracy, doctest, yyjson, cgltf,
 │                            #   SPIRV-Cross, slang(tools only), astcenc(tools), imgui(tools)
 ├─ engine/

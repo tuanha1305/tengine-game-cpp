@@ -140,6 +140,8 @@ Lý do: trên GPU tile-based (toàn bộ mobile), việc khai báo đúng `DONT_
 
 **Quyết định:** Transport trừu tượng (`INetTransport`) với 2 impl: **KCP/UDP** (chính) và **TCP** (fallback khi UDP bị chặn). Mã hoá: **libsodium** (XChaCha20-Poly1305, handshake X25519). Serialization: **FlatBuffers** (zero-copy, không cấp phát khi đọc) cho gói realtime; HTTP (login, CDN manifest) dùng **libcurl + mbedTLS** hoặc API hệ điều hành (NSURLSession / Cronet) để giảm binary.
 
+*Cập nhật khi làm (roadmap 69):* mã hoá dùng **Monocypher** thay libsodium (cùng X25519 + XChaCha20-Poly1305 + BLAKE2b, tương thích wire với server libsodium; 1 file C, không cần build system riêng trên Android/iOS). Serialization dùng **codegen riêng** (`tools/protocol/protogen.py`, schema `.tep` → C++ + Luau `buffer`) thay FlatBuffers: gói MMO nhỏ (< 1 KB), không cần zero-copy; tránh phụ thuộc `flatc` và runtime Lua của FlatBuffers (chậm, không dùng `buffer`). Có thể đổi lại nếu server team yêu cầu FlatBuffers.
+
 ### 4.11 Asset format & nén
 
 | Hạng mục | Quyết định |

@@ -41,6 +41,8 @@ jobs:
           sudo apt-get install -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
             libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
             libvulkan1 mesa-vulkan-drivers
+      - name: Protocol codegen khop schema
+        run: python3 tools/protocol/protogen.py game/protocol/tengine.tep --out game/protocol/gen --check
       - name: Configure
         run: cmake --preset ${{ matrix.preset }}
       - name: Build

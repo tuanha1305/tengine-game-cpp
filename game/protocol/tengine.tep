@@ -1,0 +1,30 @@
+# Protocol TEngine v1 (docs/02 §4.13) - schema cho tools/protocol/protogen.py -> gen/protocol.h + gen/protocol.luau.
+# Quy uoc id: 0x01xx client->server, 0x02xx server->client, 0x00xx chung. < 0xFF00 (0xFF00+ danh cho session).
+# Server authoritative: client gui input, server gui snapshot (roadmap 70 replication).
+
+enum MoveFlags : u8 { None = 0, Running = 1, Jumping = 2, Mounted = 4 }
+enum EntityKind : u8 { Player = 0, Npc, Monster, Boss, Pet, Projectile }
+
+struct Vec3 { f32 x; f32 y; f32 z; }
+
+# --- chung ---
+message Ack id=0x0001 { u32 tick; u16 ofId; }
+
+# --- client -> server ---
+message C2S_Login id=0x0101 { string account; string token; u16 clientVersion; }
+message C2S_EnterZone id=0x0102 { u32 zoneId; u64 characterId; }
+message C2S_MoveInput id=0x0110 { u32 tick; Vec3 pos; f32 yaw; u8 flags; }
+message C2S_CastSkill id=0x0120 { u32 tick; u32 skillId; u32 targetNetId; Vec3 aim; }
+message C2S_Chat id=0x0130 { u8 channel; string text; }
+
+# --- server -> client ---
+message S2C_LoginResult id=0x0201 { u8 result; u64 characterId; u32 serverTimeMs; string message; }
+message S2C_ZoneReady id=0x0202 { u32 zoneId; u32 ownNetId; Vec3 spawnPos; f32 spawnYaw; }
+
+struct EntityState { u32 netId; Vec3 pos; f32 yaw; u16 anim; u8 flags; i32 hp; }
+struct EntitySpawn { u32 netId; u8 kind; u32 templateId; string name; Vec3 pos; f32 yaw; i32 hp; i32 hpMax; }
+
+message S2C_Snapshot id=0x0210 { u32 tick; u32 ackInputTick; EntityState[] entities; u32[] removed; }
+message S2C_EntitySpawn id=0x0211 { u32 tick; EntitySpawn[] entities; }
+message S2C_SkillResult id=0x0220 { u32 tick; u32 casterNetId; u32 skillId; u8 result; u32[] hitNetIds; i32[] damage; }
+message S2C_Chat id=0x0230 { u8 channel; string from; string text; }
