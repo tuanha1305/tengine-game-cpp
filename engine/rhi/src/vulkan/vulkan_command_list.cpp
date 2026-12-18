@@ -321,6 +321,17 @@ void VulkanCommandList::copyBufferToTexture(BufferHandle src, u64 srcOffset, Tex
                           VK_ACCESS_SHADER_READ_BIT);
 }
 
+void VulkanCommandList::writeTimestamp(u32 index) {
+    FrameCtx& f = m_dev.frame();
+    if (!f.tsPool || index >= kMaxGpuTimestamps) {
+        return;
+    }
+    vkCmdWriteTimestamp(m_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f.tsPool, index);
+    if (index + 1 > f.tsCount) {
+        f.tsCount = index + 1;
+    }
+}
+
 void VulkanCommandList::pushDebugGroup(const char* name) {
     if (m_dev.m_hasDebugUtils && vkCmdBeginDebugUtilsLabelEXT) {
         VkDebugUtilsLabelEXT l{};

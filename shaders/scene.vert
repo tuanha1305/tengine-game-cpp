@@ -28,6 +28,7 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 shadowMisc;      // x = do dam bong, y = so cascade, z = depth bias dong, w = dung probe (1)
     vec4 frameMisc;       // x = MSAA alpha-to-coverage (1), y = terrain 2 tap chong lap (1), z = mat do suong, w = suong bat dau (m)
     vec4 fogColor;        // rgb = mau suong (linear), w = exposure tonemap ACES (0 = khong tonemap)
+    vec4 quality;         // x = bong tinh 1 tap (1; 0 = PCF 2x2 4 tap), yzw = du phong
 } frame;
 
 layout(location = 0) out vec3 vNormal;
@@ -44,6 +45,11 @@ void shadowCoords(vec3 world, vec3 n, out vec3 st, out vec3 c0, out vec3 c1) {
     vec3 nn = normalize(n);
     vec4 s = frame.staticViewProj * vec4(world + nn * frame.staticParams.w, 1.0);
     st = vec3(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5, s.z);
+    if (frame.params.z < 0.5) { // khong CSM (tier Low): bo 2 phep nhan ma tran; z < 0 -> dynamicShadow tra 1
+        c0 = vec3(0.0, 0.0, -1.0);
+        c1 = c0;
+        return;
+    }
     c0 = (frame.shadowViewProj0 * vec4(world + nn * frame.shadowParams.z, 1.0)).xyz;
     c1 = (frame.shadowViewProj1 * vec4(world + nn * frame.shadowParams.w, 1.0)).xyz;
 }

@@ -7,6 +7,9 @@
 #include "compiled/scene_frag.glsl.h"
 #include "compiled/scene_frag.msl.h"
 #include "compiled/scene_frag.spv.h"
+#include "compiled/scene_opaque_frag.glsl.h"
+#include "compiled/scene_opaque_frag.msl.h"
+#include "compiled/scene_opaque_frag.spv.h"
 #include "compiled/scene_skinned_vert.glsl.h"
 #include "compiled/scene_skinned_vert.msl.h"
 #include "compiled/scene_skinned_vert.spv.h"
@@ -16,6 +19,9 @@
 #include "compiled/shadow_frag.glsl.h"
 #include "compiled/shadow_frag.msl.h"
 #include "compiled/shadow_frag.spv.h"
+#include "compiled/prepass_frag.glsl.h"
+#include "compiled/prepass_frag.msl.h"
+#include "compiled/prepass_frag.spv.h"
 #include "compiled/shadow_skinned_vert.glsl.h"
 #include "compiled/shadow_skinned_vert.msl.h"
 #include "compiled/shadow_skinned_vert.spv.h"
@@ -53,6 +59,17 @@ static CVarBool g_cvFog("r.fog", true, "Suong theo khoang cach (SceneLighting::f
 static CVarBool g_cvTonemap("r.tonemap", true, "Tonemap ACES fitted truoc khi ra sRGB (SceneLighting::exposure)", 0);
 static CVarInt g_cvTerrainDetail("r.terrainDetail", 1, "Terrain splat: 0 = 1 tap/lop, 1 = 2 tap chong lap + bien thien macro", CVar_Tier);
 static CVarInt g_cvCellBudget("r.cellBudget", 25, "So cell chi tiet (level 0) toi da moi zone: 9 = 3x3 (Low), 25 = 5x5; 0 = khong gioi han (chi theo hlodDistance)", CVar_Tier);
+// r.drawMask (debug hieu nang): bit 1 opaque, 2 alpha test, 4 unlit, 8 blend, 16 troi, 32 skinned, 64 terrain splat,
+// 128 bong blob, 256 proxy HLOD, 512 noi dung cell chi tiet. Tat bit = khong ve lop do (do xem lop nao ton GPU).
+static CVarInt g_cvDrawMask("r.drawMask", 0xFFFF, "Mat na lop ve (debug): 1 opaque 2 alphaTest 4 unlit 8 blend 16 troi 32 skinned 64 terrain 128 blob 256 hlod 512 cell", CVar_Cheat);
+// Alpha test (la cay) la lop ton GPU nhat tren mobile (overdraw x shader day du, discard tat LRZ): depth prepass 1 tap
+// roi ve mau voi depth EQUAL -> moi pixel shade 1 lan. Redmi Note 11 008_SZ: alpha test 38 ms -> xem docs/04.
+static CVarFloat g_cvLodBias("r.lodBias", 1.0f, "Nhan nguong screenSize khi chon LOD mesh (>1 = chuyen LOD xa som hon, it tam giac; tier Low 2)", CVar_Tier);
+static CVarBool g_cvTrilinear("r.trilinear", true, "Loc mip tuyen tinh (trilinear) cho texture material; tat = bilinear (tier Low). Ap luc init", CVar_Tier);
+static CVarBool g_cvShadowStaticPcf("r.shadowStaticPcf", true, "Bong tinh (bake) loc PCF 2x2 (4 tap); tat = 1 tap (tier Low)", CVar_Tier);
+static CVarBool g_cvAlphaPrepass("r.alphaPrepass", true, "Depth prepass cho material alpha test (chi khi khong MSAA)", CVar_Tier);
+static CVarFloat g_cvViewDistance("r.viewDistance", 0.0f, "Tam nhin (m): vat (khong phai troi) xa hon bi cat khoi frame; 0 = khong gioi han. Nen di cung suong", CVar_Tier);
+static CVarFloat g_cvHlodScale("r.hlodScale", 1.0f, "Nhan vao khoang cach chuyen cell sang proxy HLOD (x cfg.hlodDistanceScale); nho = nhieu proxy hon", CVar_Tier);
 static CVarInt g_cvAnisotropy("r.anisotropy", 8, "Loc di huong texture material: 1 tat, 2..16 (ap dung luc init renderer)", CVar_Tier);
 
 
@@ -77,8 +94,9 @@ struct FrameUbo {
     float4 shadowMisc;   // x do dam, y so cascade, z depth bias dong, w dung probe
     float4 frameMisc;    // x MSAA alpha-to-coverage (1), y terrain 2 tap (1), z mat do suong, w suong bat dau (m)
     float4 fogColor;     // rgb mau suong (linear), w exposure tonemap (0 = tat)
+    float4 quality;      // x bong tinh 1 tap (1) / PCF 4 tap (0), yzw du phong
 };
-static_assert(sizeof(FrameUbo) == 416);
+static_assert(sizeof(FrameUbo) == 432);
 struct ShadowUbo {
     float4x4 viewProj;
 };
@@ -172,11 +190,21 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
                              Span<const u8>(k_scene_frag_glsl, k_scene_frag_glsl_size));
     sd.debugName = "scene.frag";
     m_fs = dev->createShader(sd);
+    sd.bytecode = pickShader(caps.backend, Span<const u8>(k_scene_opaque_frag_spv, k_scene_opaque_frag_spv_size),
+                             Span<const u8>(k_scene_opaque_frag_msl, k_scene_opaque_frag_msl_size),
+                             Span<const u8>(k_scene_opaque_frag_glsl, k_scene_opaque_frag_glsl_size));
+    sd.debugName = "scene_opaque.frag";
+    m_fsOpaque = dev->createShader(sd);
     sd.bytecode = pickShader(caps.backend, Span<const u8>(k_shadow_frag_spv, k_shadow_frag_spv_size),
                              Span<const u8>(k_shadow_frag_msl, k_shadow_frag_msl_size),
                              Span<const u8>(k_shadow_frag_glsl, k_shadow_frag_glsl_size));
     sd.debugName = "shadow.frag";
     m_fsShadow = dev->createShader(sd);
+    sd.bytecode = pickShader(caps.backend, Span<const u8>(k_prepass_frag_spv, k_prepass_frag_spv_size),
+                             Span<const u8>(k_prepass_frag_msl, k_prepass_frag_msl_size),
+                             Span<const u8>(k_prepass_frag_glsl, k_prepass_frag_glsl_size));
+    sd.debugName = "prepass.frag";
+    m_fsPrepass = dev->createShader(sd);
     sd.bytecode = pickShader(caps.backend, Span<const u8>(k_blob_frag_spv, k_blob_frag_spv_size),
                              Span<const u8>(k_blob_frag_msl, k_blob_frag_msl_size),
                              Span<const u8>(k_blob_frag_glsl, k_blob_frag_glsl_size));
@@ -198,8 +226,9 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
                              Span<const u8>(k_blob_vert_glsl, k_blob_vert_glsl_size));
     sd.debugName = "blob.vert";
     m_vsBlob = dev->createShader(sd);
-    if (!m_vs.isValid() || !m_vsSkinned.isValid() || !m_fs.isValid() || !m_vsShadow.isValid() ||
-        !m_vsShadowSkinned.isValid() || !m_fsShadow.isValid() || !m_vsBlob.isValid() || !m_fsBlob.isValid()) {
+    if (!m_vs.isValid() || !m_vsSkinned.isValid() || !m_fs.isValid() || !m_fsOpaque.isValid() || !m_vsShadow.isValid() ||
+        !m_vsShadowSkinned.isValid() || !m_fsShadow.isValid() || !m_vsBlob.isValid() || !m_fsBlob.isValid() ||
+        !m_fsPrepass.isValid()) {
         TE_LOG_ERROR("renderer", "Khong tao duoc shader scene");
         return false;
     }
@@ -234,7 +263,8 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
     m_emptyLayout = dev->createBindGroupLayout(BindGroupLayoutDesc{});
 
     SamplerDesc smd;
-    smd.minFilter = smd.magFilter = smd.mipFilter = Filter::Linear;
+    smd.minFilter = smd.magFilter = Filter::Linear;
+    smd.mipFilter = g_cvTrilinear.get() ? Filter::Linear : Filter::Nearest; // Low: bilinear (1 mip) = nua so texel doc
     smd.addressU = smd.addressV = AddressMode::Repeat;
     {
         const i32 a = g_cvAnisotropy.get();
@@ -384,9 +414,11 @@ void SceneRenderer::shutdown() {
     m_dev->destroyShader(m_vs);
     m_dev->destroyShader(m_vsSkinned);
     m_dev->destroyShader(m_fs);
+    m_dev->destroyShader(m_fsOpaque);
     m_dev->destroyShader(m_vsShadow);
     m_dev->destroyShader(m_vsShadowSkinned);
     m_dev->destroyShader(m_fsShadow);
+    m_dev->destroyShader(m_fsPrepass);
     m_dev->destroyShader(m_vsBlob);
     m_dev->destroyShader(m_fsBlob);
     m_initialized = false;
@@ -802,6 +834,7 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
     gm.textures[0] = texIdx;
     const bool splatFlag = (mh.header.flags & MaterialFlag_Splat) != 0 && mh.baseColorTexture != kInvalidAssetId;
     const bool splat = splatFlag && texIdx != ~0u;
+    gm.splat = splat;
     u32 layerIdx[kMaterialMaxLayers] = {~0u, ~0u, ~0u, ~0u};
     if (splatFlag) {
         for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
@@ -810,6 +843,7 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
         }
     }
     const bool alphaTest = gm.tmpl == MaterialTemplate::AlphaTest || (mh.header.flags & MaterialFlag_AlphaTest) != 0;
+    gm.alphaTest = alphaTest;
     MaterialUbo ubo;
     ubo.baseColor = mh.baseColor;
     ubo.params = float4(alphaTest ? (mh.alphaCutoff > 0.0f ? mh.alphaCutoff : 0.5f) : 0.0f,
@@ -1166,7 +1200,7 @@ void SceneRenderer::selectCells(Scene& sc, u32 slot, const float3& camPos) {
         }
         const float3 p = min(max(camPos, cell.bounds.min), cell.bounds.max);
         const f32 d = distance(p, camPos);
-        const f32 thr = cell.hlodDistance * m_cfg.hlodDistanceScale;
+        const f32 thr = cell.hlodDistance * m_cfg.hlodDistanceScale * (g_cvHlodScale.get() > 0.05f ? g_cvHlodScale.get() : 0.05f);
         if (!cell.proxyMode && d > thr) {
             cell.proxyMode = true;
         } else if (cell.proxyMode && d < thr / m_cfg.hlodHysteresis) {
@@ -2359,13 +2393,16 @@ void SceneRenderer::waitScene() {
     }
 }
 
-PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky, bool skinned) {
+PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky, bool skinned, bool prepassEqual) {
     PipelineKey key;
     const bool depthWrite = mat.depthWrite && !sky;
     const bool doubleSided = mat.doubleSided || sky;
     const u32 sampleBits = m_sampleCount >= 8 ? 3u : m_sampleCount >= 4 ? 2u : m_sampleCount >= 2 ? 1u : 0u;
+    // Khong cutoff va khong blend -> scene_opaque.frag (khong discard: early-Z/LRZ tren GPU mobile)
+    const bool opaqueFs = !mat.alphaTest && mat.tmpl != MaterialTemplate::AlphaBlend && mat.tmpl != MaterialTemplate::Additive;
     key.value = static_cast<u32>(mat.tmpl) | (doubleSided ? 1u << 8 : 0u) | (depthWrite ? 1u << 9 : 0u) |
-                (sky ? 1u << 10 : 0u) | (skinned ? 1u << 11 : 0u) | (sampleBits << 14) | (vertexStride << 16);
+                (sky ? 1u << 10 : 0u) | (skinned ? 1u << 11 : 0u) | (opaqueFs ? 1u << 12 : 0u) | (prepassEqual ? 1u << 13 : 0u) |
+                (sampleBits << 14) | (vertexStride << 16);
     for (usize i = 0; i < m_pipelineKeys.size(); ++i) {
         if (m_pipelineKeys[i] == key) {
             return m_pipelines[i];
@@ -2404,20 +2441,70 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     }
     RenderPipelineDesc pd;
     pd.vertex = skinned ? m_vsSkinned : m_vs;
-    pd.fragment = m_fs;
+    pd.fragment = opaqueFs ? m_fsOpaque : m_fs;
     pd.vertexBindings = Span<const VertexBinding>(bindings, 2);
     pd.vertexAttributes = Span<const VertexAttribute>(attrs, skinned ? 13u : 11u);
     pd.bindGroupLayouts = Span<const BindGroupLayoutHandle>(layouts, skinned ? 3u : 2u);
     pd.colorTargets = Span<const ColorTargetState>(&ct, 1);
     pd.depthStencil.format = Format::D32_FLOAT;
     pd.depthStencil.depthTest = true;
-    pd.depthStencil.depthWrite = depthWrite;
-    pd.depthStencil.depthCompare = CompareOp::GreaterEqual;
+    pd.depthStencil.depthWrite = depthWrite && !prepassEqual;
+    pd.depthStencil.depthCompare = prepassEqual ? CompareOp::Equal : CompareOp::GreaterEqual; // sau prepass: chi pixel da ghi
     pd.cullMode = doubleSided ? CullMode::None : CullMode::Back;
     pd.frontFace = FrontFace::CCW;
     pd.sampleCount = m_sampleCount;
     pd.alphaToCoverage = m_sampleCount > 1 && mat.tmpl == MaterialTemplate::AlphaTest; // scene.frag xuat alpha lam sac quanh cutoff
-    pd.debugName = skinned ? "skinned" : materialTemplateName(mat.tmpl);
+    pd.debugName = prepassEqual ? "alpha_equal" : skinned ? "skinned" : materialTemplateName(mat.tmpl);
+    const PipelineHandle pso = m_dev->createRenderPipeline(pd);
+    if (!pso.isValid()) {
+        TE_LOG_ERROR("renderer", "Khong tao duoc pipeline %s", pd.debugName);
+    }
+    m_pipelines.pushBack(pso);
+    m_pipelineKeys.pushBack(key);
+    m_stats.pipelines = static_cast<u32>(m_pipelines.size());
+    return pso;
+}
+
+PipelineHandle SceneRenderer::getPrepassPipeline(const GpuMaterial& mat, u32 vertexStride, bool skinned) {
+    PipelineKey key;
+    const bool doubleSided = mat.doubleSided;
+    const u32 sampleBits = m_sampleCount >= 8 ? 3u : m_sampleCount >= 4 ? 2u : m_sampleCount >= 2 ? 1u : 0u;
+    key.value = (3u << 12) | (doubleSided ? 1u << 8 : 0u) | (skinned ? 1u << 11 : 0u) | (sampleBits << 14) | (vertexStride << 16);
+    for (usize i = 0; i < m_pipelineKeys.size(); ++i) {
+        if (m_pipelineKeys[i] == key) {
+            return m_pipelines[i];
+        }
+    }
+    const DeviceCaps& caps = m_dev->caps();
+    // Cung vertex shader + attribute + cull nhu pass mau -> depth trung khop (EQUAL)
+    const VertexBinding bindings[] = {{vertexStride, false}, {static_cast<u32>(sizeof(InstanceData)), true}};
+    const VertexAttribute attrs[] = {
+        {0, 0, Format::RGBA16_SNORM, 0},      {1, 0, Format::RG16_SNORM, 8},        {2, 0, Format::RG16_FLOAT_VERTEX, 12},
+        {3, 1, Format::RGBA32_FLOAT, 0},      {4, 1, Format::RGBA32_FLOAT, 16},     {5, 1, Format::RGBA32_FLOAT, 32},
+        {6, 1, Format::RGBA32_FLOAT, 48},     {7, 1, Format::RGBA32_FLOAT, 64},     {8, 1, Format::RGBA32_FLOAT, 80},
+        {9, 1, Format::RGBA32_FLOAT, 96},     {10, 1, Format::RGBA32_FLOAT, 112},
+        {11, 0, Format::RGBA8_UINT, vertexStride >= 24 ? vertexStride - 8 : 16},
+        {12, 0, Format::RGBA8_UNORM, vertexStride >= 24 ? vertexStride - 4 : 20},
+    };
+    const BindGroupLayoutHandle layouts[] = {m_frameLayout, m_materialLayout, m_skinLayout};
+    ColorTargetState ct;
+    ct.format = caps.swapchainFormat;
+    ct.writeMask = 0; // chi depth
+    RenderPipelineDesc pd;
+    pd.vertex = skinned ? m_vsSkinned : m_vs;
+    pd.fragment = m_fsPrepass;
+    pd.vertexBindings = Span<const VertexBinding>(bindings, 2);
+    pd.vertexAttributes = Span<const VertexAttribute>(attrs, skinned ? 13u : 11u);
+    pd.bindGroupLayouts = Span<const BindGroupLayoutHandle>(layouts, skinned ? 3u : 2u);
+    pd.colorTargets = Span<const ColorTargetState>(&ct, 1);
+    pd.depthStencil.format = Format::D32_FLOAT;
+    pd.depthStencil.depthTest = true;
+    pd.depthStencil.depthWrite = true;
+    pd.depthStencil.depthCompare = CompareOp::GreaterEqual;
+    pd.cullMode = doubleSided ? CullMode::None : CullMode::Back;
+    pd.frontFace = FrontFace::CCW;
+    pd.sampleCount = m_sampleCount;
+    pd.debugName = "alpha_prepass";
     const PipelineHandle pso = m_dev->createRenderPipeline(pd);
     if (!pso.isValid()) {
         TE_LOG_ERROR("renderer", "Khong tao duoc pipeline %s", pd.debugName);
@@ -2905,6 +2992,19 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
     // cell: frustum theo khoi + chon chi tiet/proxy
     u32 cellsTotal = 0, cellsDetail = 0, cellsLoading = 0, cellsVisible = 0, hlodVisible = 0;
     u32 cellGroups = 0, cellsCovered = 0, cellsPvs = 0;
+    const f32 viewDist = g_cvViewDistance.get();
+    u32 viewCulled = 0;
+    const u32 drawMask = static_cast<u32>(g_cvDrawMask.get());
+    u32 maskCulled = 0;
+    const f32 lodBias = g_cvLodBias.get() > 0.1f ? g_cvLodBias.get() : 0.1f;
+    auto masked = [&](const Renderable& r, const GpuMaterial& mat) {
+        if (drawMask == 0xFFFFu) return false;
+        u32 bits = r.sky ? 16u : (1u << mat.sortClass);
+        if (r.skin != ~0u) bits |= 32u;
+        if (mat.splat) bits |= 64u;
+        if (r.cell != ~0u) bits |= r.hlod ? 256u : 512u;
+        return (bits & drawMask) != bits;
+    };
     for (usize s = 0; s < m_scenes.size(); ++s) {
         Scene& sc = m_scenes[s];
         if (!sc.alive) continue;
@@ -2915,6 +3015,10 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
                 continue;
             }
             cell.visible = !cell.covered && cell.pvsVisible && aabbInFrustum(planes, cell.bounds);
+            if (cell.visible && viewDist > 0.0f) {
+                const float3 p = min(max(cam.position, cell.bounds.min), cell.bounds.max);
+                cell.visible = distance(p, cam.position) <= viewDist;
+            }
             if (cell.level > 0) {
                 cellGroups += cell.alwaysDetail ? 0u : 1u;
                 continue;
@@ -2935,6 +3039,7 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
     m_stats.cellsLoading = cellsLoading;
     m_stats.cellsBudgetCut = m_cellsBudgetCut;
     m_cellsBudgetCut = 0;
+    m_stats.viewCulled = viewCulled;
     m_stats.cellsVisible = cellsVisible;
     m_stats.cellGroups = cellGroups;
     m_stats.cellsCovered = cellsCovered;
@@ -2958,6 +3063,10 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
         }
         const GpuMesh& gm = m_meshes[r.mesh];
         const GpuMaterial& mat = m_materials[r.material];
+        if (masked(r, mat)) {
+            ++maskCulled;
+            continue;
+        }
         if (r.sky) {
             // Bau troi: luon thay (bao quanh camera), lop 2 sau opaque/alpha test, dome truoc sao/billboard.
             const u64 order = mat.tmpl == MaterialTemplate::Unlit || mat.tmpl == MaterialTemplate::Opaque ? 0u
@@ -2973,12 +3082,19 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
         if (!aabbInFrustum(planes, r.bounds)) {
             continue;
         }
+        if (viewDist > 0.0f) {
+            const float3 p = min(max(cam.position, r.bounds.min), r.bounds.max);
+            if (distance(p, cam.position) > viewDist) {
+                ++viewCulled;
+                continue;
+            }
+        }
         const f32 dist = length(r.bounds.center() - cam.position);
         u32 lod = 0;
         if (gm.lodCount > 1) {
             const f32 radius = length(r.bounds.extents());
             const f32 screen = dist > 1e-3f ? radius / (dist * tanHalf) : 10.0f;
-            while (lod + 1 < gm.lodCount && screen < gm.lods[lod].screenSize) {
+            while (lod + 1 < gm.lodCount && screen < gm.lods[lod].screenSize * lodBias) {
                 ++lod;
             }
         }
@@ -2991,8 +3107,12 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
             key |= (static_cast<u64>(r.material & 0xFFFFu) << 22) | (static_cast<u64>(r.mesh & 0xFFFFu) << 6) |
                    (static_cast<u64>(lod) << 4);
         } else {
-            key |= (static_cast<u64>(r.material & 0xFFFFu) << 40) | (static_cast<u64>(r.mesh & 0xFFFFu) << 24) |
-                   (static_cast<u64>(lod) << 22);
+            // opaque/alpha test/unlit: gan -> xa theo o 8 m (early-Z/LRZ loai pixel bi che), trong o gom material/mesh.
+            // Vat lon (terrain cell, tuong dai) cong nua ban kinh -> ve sau vat nho gan hon, pixel bi nha/cay che khong shade.
+            const f32 order = dist + 0.5f * length(r.bounds.extents());
+            const u64 bucket = static_cast<u64>(min(order * (1.0f / 8.0f), 255.0f));
+            key |= (bucket << 54) | (static_cast<u64>(r.material & 0xFFFFu) << 38) | (static_cast<u64>(r.mesh & 0xFFFFu) << 22) |
+                   (static_cast<u64>(lod) << 20);
         }
         m_items.pushBack(DrawItem{key, static_cast<u32>(i), lod});
     }
@@ -3000,6 +3120,7 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
               [](const DrawItem& a, const DrawItem& b) { return a.key < b.key; });
     m_stats.visible = static_cast<u32>(m_items.size());
     m_stats.hlodVisible = hlodVisible;
+    m_stats.maskCulled = maskCulled;
 }
 
 u32 SceneRenderer::msaaSampleCount(const DeviceCaps& caps) noexcept {
@@ -3101,6 +3222,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         fu.frameMisc = float4(m_sampleCount > 1 ? 1.0f : 0.0f, g_cvTerrainDetail.get() > 0 ? 1.0f : 0.0f,
                               g_cvFog.get() ? light.fogDensity : 0.0f, light.fogStart);
         fu.fogColor = float4(light.fogColor, g_cvTonemap.get() ? light.exposure : 0.0f);
+        fu.quality = float4(g_cvShadowStaticPcf.get() ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f);
         void* p = dev->mapBuffer(slot.frameUbo);
         std::memcpy(p, &fu, sizeof(fu));
         dev->unmapBuffer(slot.frameUbo);
@@ -3241,6 +3363,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     }
 
     CommandList* cmd = dev->beginCommandList();
+    cmd->writeTimestamp(0); // moc GPU 0: dau frame renderer (upload + bong)
     if (!m_uploads.empty()) {
         cmd->pushDebugGroup("scene_upload");
         for (usize i = 0; i < m_uploads.size(); ++i) {
@@ -3312,6 +3435,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         cmd->popDebugGroup();
     }
     m_stats.shadowMs = sw.elapsedMs();
+    cmd->writeTimestamp(1); // moc GPU 1: xong upload + pass bong, truoc pass chinh
 
     ColorAttachment ca;
     ca.texture = rt.color;
@@ -3338,16 +3462,24 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     cmd->beginRenderPass(rp);
     PipelineHandle curPso;
     u32 curMat = ~0u, curMesh = ~0u;
-    u32 draws = 0, skyDraws = 0, skinnedDraws = 0;
+    u32 draws = 0, skyDraws = 0, skinnedDraws = 0, prepassDraws = 0;
     u64 tris = 0;
-    for (usize i = 0; i < batches.size(); ++i) {
-        const Batch& b = batches[i];
+    // Thu tu trong pass: [opaque] -> [alpha test: depth prepass] -> [alpha test: mau, depth EQUAL] -> [unlit/troi/blend].
+    // Prepass chi khi khong MSAA (A2C can coverage tu pass mau). r.alphaPrepass tat -> alpha test ve thang nhu cu.
+    const bool prepass = g_cvAlphaPrepass.get() && m_sampleCount == 1;
+    auto isAlphaTest = [&](const Batch& b) {
+        const GpuMaterial& mat = m_materials[b.material];
+        return prepass && !b.sky && mat.alphaTest && mat.tmpl != MaterialTemplate::AlphaBlend && mat.tmpl != MaterialTemplate::Additive;
+    };
+    enum class Phase : u8 { Opaque, Prepass, AlphaEqual, Rest };
+    auto drawBatch = [&](const Batch& b, Phase phase) {
         const GpuMesh& gm = m_meshes[b.mesh];
         const GpuMaterial& mat = m_materials[b.material];
         const bool skinned = b.skinOffset != ~0u;
-        const PipelineHandle pso = getPipeline(mat, gm.vertexStride, b.sky, skinned);
+        const PipelineHandle pso = phase == Phase::Prepass ? getPrepassPipeline(mat, gm.vertexStride, skinned)
+                                                           : getPipeline(mat, gm.vertexStride, b.sky, skinned, phase == Phase::AlphaEqual);
         if (!pso.isValid()) {
-            continue;
+            return;
         }
         if (!(pso == curPso)) {
             cmd->setPipeline(pso);
@@ -3368,13 +3500,38 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         if (skinned) {
             const u32 off = b.skinOffset;
             cmd->setBindGroup(2, slot.skinGroup, Span<const u32>(&off, 1));
-            ++skinnedDraws;
+            if (phase != Phase::Prepass) ++skinnedDraws;
         }
         const MeshLod& lod = gm.lods[b.lod];
         cmd->drawIndexed(lod.indexCount, b.instanceCount, lod.indexOffset, 0, 0);
+        if (phase == Phase::Prepass) {
+            ++prepassDraws;
+            return;
+        }
         ++draws;
         skyDraws += b.sky ? 1u : 0u;
         tris += static_cast<u64>(lod.indexCount / 3) * b.instanceCount;
+    };
+    // sortClass 0/1 (opaque, alpha test) truoc; 2/3 (unlit/troi, blend) sau
+    auto classOf = [&](const Batch& b) { return b.sky ? 2u : static_cast<u32>(m_materials[b.material].sortClass); };
+    for (usize i = 0; i < batches.size(); ++i) {
+        if (classOf(batches[i]) < 2 && !isAlphaTest(batches[i])) drawBatch(batches[i], Phase::Opaque);
+    }
+    if (prepass) {
+        cmd->pushDebugGroup("alpha_prepass");
+        for (usize i = 0; i < batches.size(); ++i) {
+            if (classOf(batches[i]) < 2 && isAlphaTest(batches[i])) drawBatch(batches[i], Phase::Prepass);
+        }
+        cmd->popDebugGroup();
+        for (usize i = 0; i < batches.size(); ++i) {
+            if (classOf(batches[i]) < 2 && isAlphaTest(batches[i])) drawBatch(batches[i], Phase::AlphaEqual);
+        }
+    }
+    for (usize i = 0; i < batches.size(); ++i) {
+        if (classOf(batches[i]) >= 2) drawBatch(batches[i], Phase::Rest);
+    }
+    if (blobCount && (static_cast<u32>(g_cvDrawMask.get()) & 128u) == 0) {
+        blobCount = 0; // r.drawMask: tat bong blob
     }
     if (blobCount) {
         if (m_blobPipeline.isValid() && m_blobSamples != m_sampleCount) {
@@ -3425,9 +3582,11 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     }
     cmd->endRenderPass();
     cmd->popDebugGroup();
+    cmd->writeTimestamp(2); // moc GPU 2: xong pass chinh
     CommandList* lists[] = {cmd};
     dev->submit(Span<CommandList* const>(lists, 1));
     m_stats.drawCalls = draws;
+    m_stats.prepassDraws = prepassDraws;
     m_stats.skyDraws = skyDraws;
     m_stats.skinnedDraws = skinnedDraws;
     m_stats.instances = mainInstances;

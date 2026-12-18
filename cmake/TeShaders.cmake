@@ -9,6 +9,7 @@ function(te_add_spirv_shaders target)
   cmake_parse_arguments(ARG "" "" "SHADERS" ${ARGN})
   set(out_dir "${CMAKE_SOURCE_DIR}/shaders/compiled")
   set(headers "")
+  file(GLOB shader_includes "${CMAKE_SOURCE_DIR}/shaders/*.glsl") # than dung chung (#include) -> rebuild khi doi
   foreach(src ${ARG_SHADERS})
     get_filename_component(abs "${src}" ABSOLUTE)
     get_filename_component(name "${src}" NAME)
@@ -23,7 +24,7 @@ function(te_add_spirv_shaders target)
       set(glsl "${CMAKE_CURRENT_BINARY_DIR}/${cname}.essl")
       add_custom_command(
         OUTPUT "${header}" "${msl_header}" "${glsl_header}"
-        COMMAND glslang-standalone -V --target-env vulkan1.1 -o "${spv}" "${abs}"
+        COMMAND glslang-standalone -V --target-env vulkan1.1 -I${CMAKE_SOURCE_DIR}/shaders -o "${spv}" "${abs}"
         COMMAND ${CMAKE_COMMAND} -DIN=${spv} -DOUT=${header} -DNAME=k_${cname}_spv
                 -P ${CMAKE_SOURCE_DIR}/cmake/Bin2Header.cmake
         COMMAND te_spv2msl "${spv}" "${msl}"
@@ -32,7 +33,7 @@ function(te_add_spirv_shaders target)
         COMMAND te_spv2glsl "${spv}" "${glsl}"
         COMMAND ${CMAKE_COMMAND} -DIN=${glsl} -DOUT=${glsl_header} -DNAME=k_${cname}_glsl
                 -P ${CMAKE_SOURCE_DIR}/cmake/Bin2Header.cmake
-        DEPENDS "${abs}" glslang-standalone te_spv2msl te_spv2glsl "${CMAKE_SOURCE_DIR}/cmake/Bin2Header.cmake"
+        DEPENDS "${abs}" ${shader_includes} glslang-standalone te_spv2msl te_spv2glsl "${CMAKE_SOURCE_DIR}/cmake/Bin2Header.cmake"
         COMMENT "Shader: ${name} (SPIR-V + MSL + ESSL)"
         VERBATIM)
     elseif(NOT EXISTS "${header}" OR NOT EXISTS "${msl_header}" OR NOT EXISTS "${glsl_header}")

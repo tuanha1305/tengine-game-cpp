@@ -66,6 +66,22 @@ Cơ chế thực thi:
 
 Frame pacing dùng Swappy (Android) / `CADisplayLink preferredFrameRateRange` (iOS). Khi miss 3 frame liên tiếp → dynamic resolution; miss liên tục 5 s → hạ 1 tuỳ chọn chất lượng theo thứ tự: bóng → số nhân vật → particles → render scale → đèn động.
 
+### 3.1 Đo thực tế máy Low: Redmi Note 11 (2026-12-18)
+
+Máy: Redmi Note 11 (2201117TG, Snapdragon 680, Adreno 610, 4 GB → tier Low tự chọn), 2400×1080, Android 13, Vulkan 1.1 + GLES 3.2. Zone `008_SZ` (24 cell, 946 renderable, ~310k tri trong khung), bản debug viewer (CPU -O0 nhưng frame bị GPU giới hạn: `gpubusy` 99 %). Công cụ: GPU timestamp theo pass (HUD `GPU ... ms`), `r.drawMask` bisect qua `setprop debug.tengine.cvars`.
+
+| Bước | Vulkan ms/frame | Ghi chú |
+|---|---|---|
+| Ban đầu (full 2400×1080, MSAA off, blob) | 175–190 | scene pass ≈ toàn bộ; alpha test 46 + opaque 34 + terrain 22 ms = cộng dồn, không có early-Z |
+| Render scale 0,7 (1680×756, `ScreenBlit`) + `r.viewDistance` 220 + `r.hlodScale` 0,5 | 101–104 | tuyến tính theo pixel (0,5 → 60 ms) |
+| Shader opaque không `discard` + sort gần→xa | 76 | opaque+terrain 56 → 35 ms (LRZ hoạt động) |
+| Depth prepass alpha test (1 tap, write mask 0) + màu depth EQUAL | 53 | alpha test 38 → 15 ms |
+| Bóng tĩnh 1 tap, bilinear, bỏ tap lớp terrain ≈ 0, bỏ ma trận CSM ở vertex | 50,6 | mỗi thứ 1–2,5 ms |
+| `r.renderMaxPixels` 921 600 (scene 1431×644) | 42 | GLES3 38,5 ms; overlay (vfx+blit 1,2 / HUD 0,7 / UI 0,4); `r.lodBias` 2 không đổi (279/292 vật không có LOD: cooker chỉ sinh LOD cho mesh ≥ 2000 tri) |
+| `r.renderMaxPixels` 640 000 (scene 1200×540, preset Low) | **33–35** | GLES3 **29** ms; GPU scene 29 ms + overlay 2,3 ms; bỏ alpha test còn 29 ms → tán lá ≈ 11 ms |
+
+Bài học: trên GPU tile-based, (1) shader có `discard` (dù nhánh không chạy) làm mất LRZ/early-Z cho toàn bộ draw dùng nó → tách biến thể opaque; (2) lá cây alpha test là lớp đắt nhất: prepass depth 1 tap rồi vẽ màu EQUAL; (3) sau khi hết lãng phí, scene pass ≈ 76 ms / 2,6 Mpix + 11 ms hình học → chỉ còn cách giảm pixel (ngân sách pixel theo tier thay vì tỉ lệ cố định: 0,7 trên màn 1080p vẫn là 1,27 Mpix) hoặc giảm chi phí/pixel (fp16, ít tap). Chưa đạt 33 ms: cần thêm mediump, LOD/billboard tán lá, basemap terrain xa.
+
 ---
 
 ## 4. Ngân sách nội dung (cho artist / TA)

@@ -78,6 +78,9 @@ VulkanDevice::~VulkanDevice() {
         if (f.imageAvailable) {
             vkDestroySemaphore(m_device, f.imageAvailable, nullptr);
         }
+        if (f.tsPool) {
+            vkDestroyQueryPool(m_device, f.tsPool, nullptr);
+        }
     }
     if (m_descPool) {
         vkDestroyDescriptorPool(m_device, m_descPool, nullptr);
@@ -353,6 +356,7 @@ bool VulkanDevice::pickPhysicalDevice() {
             m_physical = pd;
             m_props = props;
             m_queueFamily = family;
+            m_hasTimestamps = qs[family].timestampValidBits > 0 && props.limits.timestampPeriod > 0.0f;
         }
     }
     if (!m_physical) {
@@ -506,6 +510,15 @@ bool VulkanDevice::createFrames() {
         VkSemaphoreCreateInfo sci{};
         sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
         TE_VK_CHECK(vkCreateSemaphore(m_device, &sci, nullptr, &f.imageAvailable));
+        if (m_hasTimestamps) {
+            VkQueryPoolCreateInfo qci{};
+            qci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+            qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qci.queryCount = kMaxGpuTimestamps;
+            if (vkCreateQueryPool(m_device, &qci, nullptr, &f.tsPool) != VK_SUCCESS) {
+                f.tsPool = VK_NULL_HANDLE;
+            }
+        }
     }
     return true;
 }
@@ -800,6 +813,20 @@ bool VulkanDevice::beginFrame() {
     }
     FrameCtx& f = frame();
     TE_VK_CHECK(vkWaitForFences(m_device, 1, &f.fence, VK_TRUE, ~0ull));
+    if (f.tsPool && f.tsCount > 0) {
+        // Frame truoc dung slot nay da xong -> doc timestamp (64-bit + availability: o khong ghi = 0)
+        u64 raw[kMaxGpuTimestamps * 2] = {};
+        const VkResult qr = vkGetQueryPoolResults(m_device, f.tsPool, 0, f.tsCount, sizeof(raw), raw, sizeof(u64) * 2,
+                                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        if (qr == VK_SUCCESS || qr == VK_NOT_READY) {
+            const f64 period = static_cast<f64>(m_props.limits.timestampPeriod);
+            for (u32 i = 0; i < kMaxGpuTimestamps; ++i) {
+                m_tsNs[i] = (i < f.tsCount && raw[i * 2 + 1] != 0) ? static_cast<u64>(static_cast<f64>(raw[i * 2]) * period) : 0;
+            }
+            m_tsValid = f.tsCount;
+        }
+        f.tsCount = 0;
+    }
     // Frame slot nay da xong -> moi frame <= m_frameIndex - framesInFlight da hoan tat
     if (m_frameIndex >= m_framesInFlight) {
         flushGarbage(m_frameIndex - m_framesInFlight);
@@ -853,6 +880,9 @@ CommandList* VulkanDevice::beginCommandList(QueueType) {
     }
     VulkanCommandList* l = f.lists[f.used++];
     l->begin();
+    if (f.used == 1 && f.tsPool) {
+        vkCmdResetQueryPool(l->handle(), f.tsPool, 0, kMaxGpuTimestamps); // command list dau frame: reset pool
+    }
     return l;
 }
 
@@ -1392,6 +1422,14 @@ void VulkanDevice::transitionImage(VkCommandBuffer cb, TextureRes& tex, VkImageL
     b.subresourceRange = {tex.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
     vkCmdPipelineBarrier(cb, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
     tex.layout = newLayout;
+}
+
+u32 VulkanDevice::gpuTimestamps(Span<u64> outNs) {
+    const u32 n = outNs.size() < m_tsValid ? static_cast<u32>(outNs.size()) : m_tsValid;
+    for (u32 i = 0; i < n; ++i) {
+        outNs[i] = m_tsNs[i];
+    }
+    return n;
 }
 
 } // namespace te::rhi::vk

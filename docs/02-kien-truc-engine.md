@@ -105,7 +105,7 @@
 | `log/`, `assert/` | Log theo channel & level, ring buffer trong RAM để gửi kèm crash report. `TE_ASSERT` chỉ debug/dev. |
 | `reflection/` | Metadata sinh bằng **codegen** (script Python/Clang-based `tools/reflect`) từ `TE_REFLECT()` macro → dùng cho serialization, Luau binding, editor inspector. Không RTTI. |
 | `serialization/` | Binary POD blob (versioned, memcpy) cho runtime; JSON (yyjson) cho config/tool. |
-| `config/` | CVar hệ thống: mọi tham số tier/quality là CVar, override được từ file, server, console debug. *Đã làm:* `te/core/cvar.h` (cờ `CVar_Tier`), preset tier `te/renderer/quality.h` (`applyQualityTier(Low/Mid/High)` ghi r.shadow, r.msaa, r.anisotropy, r.terrainDetail, r.cellBudget…; `suggestQualityTier` theo RAM + backend). |
+| `config/` | CVar hệ thống: mọi tham số tier/quality là CVar, override được từ file, server, console debug. *Đã làm:* `te/core/cvar.h` (cờ `CVar_Tier`), preset tier `te/renderer/quality.h` (`applyQualityTier(Low/Mid/High)` ghi r.shadow, r.msaa, r.anisotropy, r.terrainDetail, r.cellBudget, r.renderScale, r.renderMaxPixels, r.viewDistance, r.hlodScale, r.shadowStaticPcf, r.trilinear, r.lodBias; `suggestQualityTier` theo RAM + backend). |
 | `event/` | Event queue theo type id, không `std::function`. |
 | `string/` | `StringView`, `FixedString<N>`, `StringId` (hash 64-bit FNV/xxHash, có bảng reverse ở dev build). |
 
@@ -155,6 +155,7 @@ struct CommandList {
   void endRenderPass();
   void copyBufferToTexture / copyBuffer(...);
   void pushDebugGroup / popDebugGroup(...);
+  void writeTimestamp(u32 index);        // moc GPU (Vulkan); Device::gpuTimestamps() tra ns cua frame da xong
 };
 ```
 
@@ -284,7 +285,11 @@ miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance at
 |---|---|---|---|
 | Thiết bị mẫu | Helio G85 / SD 680 / Mali-G52 / Adreno 610, 3–4 GB; iPhone 8–X | SD 7xx / Dimensity 8xx / 6 GB; iPhone 11–12 | SD 8 Gen+ / Dimensity 9xxx / 8 GB+; iPhone 13+ |
 | Backend | GLES3 hoặc Vulkan 1.1 (whitelist) | Vulkan 1.1 / Metal | Vulkan 1.1–1.3 / Metal |
-| Render scale / FPS | 0.7 (≈720p) / 30 | 0.85 / 30–60 | 1.0 / 60 |
+| Render scale / FPS (CVar `r.renderScale`: scene vẽ vào texture nhỏ, `ScreenBlit` phóng lên swapchain, UI/HUD độ phân giải thật) | 0.7 (≈720p) / 30 | 0.85 / 30–60 | 1.0 / 60 |
+| Tầm nhìn / HLOD (CVar `r.viewDistance` cắt vật ngoài tầm, sương che; `r.hlodScale` nhân khoảng cách chuyển cell sang proxy) | 220 m / 0.5 | 400 m / 0.75 | không giới hạn / 1 |
+| Ngân sách pixel scene (`r.renderMaxPixels`, kẹp thêm vào render scale, không dưới 0,5) | 640 000 (2400×1080 → 1200×540; 1280×720 giữ 0,7) | 1 600 000 | không giới hạn |
+| Lọc texture / bóng tĩnh / LOD (`r.trilinear`, `r.shadowStaticPcf`, `r.lodBias`) | bilinear / 1 tap / ×2 | trilinear / PCF 2×2 / ×1.3 | trilinear / PCF 2×2 / ×1 |
+| Alpha test (lá cây): depth prepass 1 tap + màu depth EQUAL (`r.alphaPrepass`, tắt khi MSAA) | bật | bật (MSAA 2× → A2C) | A2C |
 | Bóng | Blob/projected cho nhân vật chính, không CSM | 1 cascade 1024 | 2 cascade 2048 |
 | Đèn động | 0–2 (vertex) | Clustered ≤ 16 | Clustered ≤ 64 |
 | MSAA (CVar `r.msaa`, alpha test → alpha-to-coverage) | Off | 2× (resolve trong tile) | 4× |

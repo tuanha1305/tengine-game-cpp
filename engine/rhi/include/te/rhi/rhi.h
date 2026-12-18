@@ -351,6 +351,11 @@ struct DeviceDesc {
     void* glHostUser = nullptr;
 };
 
+// Moc thoi gian GPU: CommandList::writeTimestamp(i) ghi dong ho GPU (sau khi moi lenh truoc do xong) vao o i;
+// Device::gpuTimestamps() tra ket qua (ns) cua frame GAN NHAT DA HOAN TAT (tre framesInFlight frame), o chua ghi = 0.
+// Chi dang tin o ranh gioi pass tren GPU tile-based (trong pass, tile chay xen ke).
+inline constexpr u32 kMaxGpuTimestamps = 16;
+
 struct DeviceStats {
     u32 buffers = 0, textures = 0, samplers = 0, shaders = 0, pipelines = 0, bindGroups = 0;
     u64 bufferBytes = 0, textureBytes = 0;
@@ -381,6 +386,7 @@ public:
     virtual void copyBufferToTexture(BufferHandle src, u64 srcOffset, TextureHandle dst, u32 mip, u32 layer) = 0;
     virtual void pushDebugGroup(const char* name) = 0;
     virtual void popDebugGroup() = 0;
+    virtual void writeTimestamp(u32 index) { (void)index; } // index < kMaxGpuTimestamps; backend khong ho tro: bo qua
 };
 
 class Device {
@@ -423,6 +429,9 @@ public:
     virtual void submit(Span<CommandList* const> lists) = 0;
     virtual void endFrame() = 0; // present
     virtual void waitIdle() = 0;
+    // Ket qua writeTimestamp cua frame gan nhat da xong: outNs[i] = thoi diem (ns, dong ho GPU), 0 = khong ghi/khong san.
+    // Tra ve so o hop le (0 = backend khong ho tro hoac chua co frame nao xong).
+    virtual u32 gpuTimestamps(Span<u64> outNs) { (void)outNs; return 0; }
     virtual void resize(u32 width, u32 height) = 0;
     // Frame pacing: doi khoang cach frame muc tieu (ns, boi so chu ky man hinh; 0 = chu ky man hinh).
     // Khong co pacing (caps.framePacing = false) -> bo qua.

@@ -23,6 +23,13 @@ constexpr TierValue kTable[] = {
     {"r.anisotropy", {"1", "4", "8"}},
     {"r.terrainDetail", {"0", "1", "1"}},
     {"r.cellBudget", {"9", "25", "25"}},      // 3x3 / 5x5 cell chi tiet
+    {"r.renderScale", {"0.7", "0.85", "1"}},  // scene nho hon man hinh, UI do phan giai that (ScreenBlit)
+    {"r.viewDistance", {"220", "400", "0"}},  // cat vat xa (m); suong che
+    {"r.hlodScale", {"0.5", "0.75", "1"}},    // Low: cell chuyen proxy o nua khoang cach
+    {"r.shadowStaticPcf", {"0", "1", "1"}},   // Low: bong tinh 1 tap thay vi 4
+    {"r.trilinear", {"0", "1", "1"}},         // Low: bilinear
+    {"r.lodBias", {"2", "1.3", "1"}},         // Low: LOD mesh xa som gap doi
+    {"r.renderMaxPixels", {"640000", "1600000", "0"}}, // Low <= 0.64 Mpix (2400x1080 -> 1200x540; Adreno 610 ~30 fps), Mid <= ~1.6 Mpix
 };
 } // namespace
 
@@ -85,10 +92,11 @@ QualityTier suggestQualityTier(u64 totalRamBytes, const rhi::DeviceCaps& caps) n
         return QualityTier::Mid;
     }
     const u64 gb = 1024ull * 1024ull * 1024ull;
-    if (totalRamBytes <= gb * 7 / 2) {
+    // May 4 GB bao cao ~3,6 GiB (Redmi Note 11: 3,56 GiB), may 6 GB ~5,5 GiB -> nguong 4,5 / 6,5 GiB
+    if (totalRamBytes <= gb * 9 / 2) {
         return QualityTier::Low;
     }
-    if (totalRamBytes <= gb * 6) {
+    if (totalRamBytes <= gb * 13 / 2) {
         return QualityTier::Mid;
     }
     return QualityTier::High;

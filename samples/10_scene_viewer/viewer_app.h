@@ -7,6 +7,7 @@
 #include <te/platform/touch.h>
 #include <te/renderer/debug_draw.h>
 #include <te/renderer/scene_renderer.h>
+#include <te/renderer/upscale.h>
 #include <te/resource/resource.h>
 #include <te/rhi/rhi.h>
 #include <te/script/script.h>
@@ -115,7 +116,8 @@ private:
     void drawHud(te::u32 width, te::u32 height, te::f32 dt);
     bool clickToMove(te::f32 px, te::f32 py, te::u32 width, te::u32 height);
     void bindInput();
-    void ensureTargets(te::u32 w, te::u32 h); // depth (+ color MSAA theo r.msaa) kich thuoc swapchain
+    // depth (+ color MSAA theo r.msaa) kich thuoc swapchain, hoac scene_color + depth theo r.renderScale (kich thuoc logic x scale)
+    void ensureTargets(te::u32 swW, te::u32 swH, te::u32 logicalW, te::u32 logicalH);
     void soakSample();
     void soakReport() const;
     void playClip(te::u32 index);
@@ -143,6 +145,12 @@ private:
     bool m_audioOn = true;
     bool m_hud = true, m_debugShapes = true;
     te::f32 m_frameMsSmooth = 0.0f;
+    // GPU ms theo pass (timestamp RHI, tre framesInFlight frame, lam muot): 0 upload+bong, 1 scene, 2 vfx+blit, 3 HUD, 4 UI
+    te::f32 m_gpuMs[5] = {};
+    te::f32 m_gpuTotalMs = 0.0f;
+    bool m_gpuTimed = false;
+    void markGpu(te::u32 index); // command list rong chi ghi timestamp (ranh gioi pass cua subsystem khac)
+    void sampleGpuTimes();
     bool m_syncLoad = false;
     bool m_readyLogged = false;
     bool m_nearLogged = false;
@@ -190,6 +198,10 @@ private:
     te::renderer::SceneHandle m_scene1, m_scene2Handle;
     te::rhi::TextureHandle m_depth;
     te::rhi::TextureHandle m_msaaColor; // r.msaa > 1
+    te::rhi::TextureHandle m_sceneColor; // r.renderScale < 1: scene ve vao day roi ScreenBlit len swapchain
+    te::renderer::ScreenBlit m_blit;
+    te::f32 m_scale = 1.0f;
+    te::u32 m_sceneW = 0, m_sceneH = 0; // kich thuoc scene (logic x scale)
     te::u32 m_samples = 1;
     te::u32 m_depthW = 0, m_depthH = 0;
     te::f32 m_near = 0.5f;

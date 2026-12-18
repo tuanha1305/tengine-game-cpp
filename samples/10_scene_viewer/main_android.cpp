@@ -9,6 +9,7 @@
 #include "sample_android.h"
 #include <te/core/cvar.h>
 #include <te/renderer/quality.h>
+#include <cstring>
 #include <sys/sysinfo.h>
 #include <sys/system_properties.h>
 #include <te/platform/platform.h>
@@ -92,6 +93,33 @@ struct State {
             TE_LOG_INFO("sample", "quality tier %s (RAM %.1f GB, backend %s)", renderer::qualityTierName(tier),
                         static_cast<double>(ram) / 1073741824.0, rhi::backendName(dd.backend));
             renderer::applyQualityTier(tier);
+            // setprop debug.tengine.cvars "r.renderScale=0.6,r.viewDistance=200": ghi de CVar sau preset tier (do thu nghiem).
+            char cvarsProp[PROP_VALUE_MAX] = {};
+            if (__system_property_get("debug.tengine.cvars", cvarsProp) > 0 && cvarsProp[0] != '\0') {
+                char* save = nullptr;
+                for (char* tok = strtok_r(cvarsProp, ",; ", &save); tok; tok = strtok_r(nullptr, ",; ", &save)) {
+                    char* eq = std::strchr(tok, '=');
+                    if (!eq) {
+                        TE_LOG_WARN("sample", "debug.tengine.cvars: bo qua '%s' (can ten=gia_tri)", tok);
+                        continue;
+                    }
+                    *eq = '\0';
+                    if (CVarRegistry::set(tok, eq + 1)) {
+                        TE_LOG_INFO("sample", "cvar %s = %s (debug.tengine.cvars)", tok, eq + 1);
+                    } else {
+                        TE_LOG_WARN("sample", "debug.tengine.cvars: khong dat duoc %s=%s", tok, eq + 1);
+                    }
+                }
+            }
+            // setprop debug.tengine.hud 0 / debug.tengine.ui 0: tat HUD+hinh debug / UI (do GPU tung pass)
+            char hudProp[PROP_VALUE_MAX] = {};
+            if (__system_property_get("debug.tengine.hud", hudProp) > 0 && hudProp[0] == '0') {
+                app.setHud(false, false);
+            }
+            char uiProp[PROP_VALUE_MAX] = {};
+            if (__system_property_get("debug.tengine.ui", uiProp) > 0 && uiProp[0] == '0') {
+                app.setUi(false);
+            }
             char soakProp[PROP_VALUE_MAX] = {};
             if (__system_property_get("debug.tengine.soak", soakProp) > 0 && soakProp[0] == '1') {
                 app.setSoak(true); // setprop debug.tengine.soak 1: camera di vong quanh zone + log soak moi 600 frame

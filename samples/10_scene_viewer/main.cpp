@@ -17,7 +17,8 @@
 //      [--no-static-shadow] (bo ban do bong tinh bake) [--no-probes] (bo probe SH bake)
 //      [--msaa 1|2|4|8] (MSAA pass chinh, mac dinh 4; CVar r.msaa) [--anisotropy N] (loc di huong, mac dinh 8; CVar r.anisotropy)
 //      [--no-fog] [--no-tonemap] [--terrain-detail 0|1] (CVar r.fog, r.tonemap, r.terrainDetail)
-//      [--tier low|mid|high] (preset CVar tier: bong, MSAA, anisotropy, terrain, r.cellBudget; ap truoc cac co le) [--cell-budget N]
+//      [--tier low|mid|high] (preset CVar tier: bong, MSAA, anisotropy, terrain, r.cellBudget, r.renderScale, r.viewDistance,
+//       r.hlodScale; ap truoc cac co le) [--cell-budget N] [--render-scale 0.5..1] [--view-distance m] [--cvar ten=gia_tri]
 //      [--soak] (camera di vong quanh zone, --scene2 them/go moi 600 frame, log RSS/GPU moi 600 frame; dung voi --frames N --no-vsync)
 //      [--no-hud] (tat overlay stats) [--no-shapes] (tat capsule/duong di debug 3D) [--no-audio] (khong mo thiet bi am thanh)
 //      [--script <file.luau>] (chay file Luau ngoai, hot-reload khi file doi; module "scripts/viewer" trong pak luon tu nap)
@@ -130,6 +131,25 @@ int main(int argc, char** argv) {
             }
         } else if (std::strcmp(argv[i], "--cell-budget") == 0 && i + 1 < argc) {
             if (CVar* cv = CVarRegistry::find("r.cellBudget")) cv->setInt(std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--render-scale") == 0 && i + 1 < argc) {
+            if (CVar* cv = CVarRegistry::find("r.renderScale")) cv->setFromString(argv[++i]);
+        } else if (std::strcmp(argv[i], "--view-distance") == 0 && i + 1 < argc) {
+            if (CVar* cv = CVarRegistry::find("r.viewDistance")) cv->setFromString(argv[++i]);
+        } else if (std::strcmp(argv[i], "--cvar") == 0 && i + 1 < argc) {
+            // --cvar r.hlodScale=0.5 : dat CVar bat ky (sau --tier de ghi de preset)
+            const char* kv = argv[++i];
+            const char* eq = std::strchr(kv, '=');
+            if (!eq) {
+                std::fprintf(stderr, "--cvar: can dang ten=gia_tri\n");
+                return 2;
+            }
+            char name[96] = {};
+            const usize len = static_cast<usize>(eq - kv) < sizeof(name) - 1 ? static_cast<usize>(eq - kv) : sizeof(name) - 1;
+            std::memcpy(name, kv, len);
+            if (!CVarRegistry::set(name, eq + 1)) {
+                std::fprintf(stderr, "--cvar: khong dat duoc '%s'\n", kv);
+                return 2;
+            }
         } else if (std::strcmp(argv[i], "--soak") == 0) {
             soak = true;
         } else if (std::strcmp(argv[i], "--no-fog") == 0) {

@@ -76,7 +76,10 @@ android {
 
     buildTypes {
         release {
+            // Chi de do hieu nang tren may that (CMake Release, -O2): ky bang key debug, KHONG phai ban phat hanh.
+            // ./gradlew :app:installViewerRelease
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

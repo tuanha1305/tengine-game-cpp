@@ -11,6 +11,7 @@ add_executable(te_tests
   test_resource_pak.cpp
   test_texture_decode.cpp
   test_renderer_scene.cpp
+  test_upscale.cpp
   test_debug_draw.cpp
   test_animation.cpp
   test_physics.cpp

@@ -17,7 +17,7 @@ TE_API const char* qualityTierName(QualityTier t) noexcept;
 TE_API bool parseQualityTier(const char* s, QualityTier& out) noexcept;
 // Ghi preset vao CVar; tra ve so CVar da doi.
 TE_API u32 applyQualityTier(QualityTier t);
-// Goi y: RAM <= 3.5 GB hoac backend GLES3 -> Low; <= 6 GB -> Mid; con lai High. totalRamBytes = 0: khong biet -> Mid.
+// Goi y: RAM <= 4.5 GiB (may 4 GB) hoac backend GLES3 -> Low; <= 6.5 GiB (may 6 GB) -> Mid; con lai High. 0 = khong biet -> Mid.
 TE_API QualityTier suggestQualityTier(u64 totalRamBytes, const rhi::DeviceCaps& caps) noexcept;
 
 } // namespace te::renderer

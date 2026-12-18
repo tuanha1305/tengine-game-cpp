@@ -116,6 +116,9 @@ struct SceneRenderStats {
     // renderable proxy HLOD da ve (moi muc); cell nhom (level >= 1); cell bi cell nhom che; cell level 0 bi PVS loai.
     u32 cells = 0, cellsDetail = 0, cellsLoading = 0, cellsVisible = 0, hlodVisible = 0;
     u32 cellsBudgetCut = 0; // cell level 0 trong tam nhung bi ep ve proxy vi vuot r.cellBudget
+    u32 viewCulled = 0;     // renderable trong frustum nhung xa hon r.viewDistance
+    u32 maskCulled = 0;     // bi r.drawMask bo (debug hieu nang)
+    u32 prepassDraws = 0;   // draw depth prepass alpha test (r.alphaPrepass)
     u32 cellGroups = 0, cellsCovered = 0, cellsPvsCulled = 0;
     // Hot-reload: so asset doi da xu ly, so scene nap lai, so muc cache cu bi bo.
     u32 hotAssets = 0, hotScenes = 0, hotEvictions = 0;
@@ -240,6 +243,8 @@ private:
         bool doubleSided = false;
         bool depthWrite = true;
         u8 sortClass = 0; // 0 opaque, 1 alpha test, 2 unlit, 3 blend
+        bool splat = false; // terrain splat (r.drawMask bit 64)
+        bool alphaTest = false; // cutoff > 0 -> scene.frag (discard); nguoc lai scene_opaque.frag
     };
     struct Unused { // LRU: thu tu thoi diem ve 0 ref
         Kind kind;
@@ -468,7 +473,8 @@ private:
     CacheEntry& entry(Kind k, u32 index) noexcept;
     void evictEntry(Kind k, u32 index);
     void evictToBudget(u64 budget);
-    rhi::PipelineHandle getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky, bool skinned);
+    rhi::PipelineHandle getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky, bool skinned, bool prepassEqual = false);
+    rhi::PipelineHandle getPrepassPipeline(const GpuMaterial& mat, u32 vertexStride, bool skinned); // depth-only alpha test
     rhi::PipelineHandle getShadowPipeline(const GpuMaterial& mat, u32 vertexStride, bool skinned);
     void cullAndSort(const SceneCamera& cam, const float4x4& viewProj);
     void destroyGpuResources();
@@ -492,8 +498,8 @@ private:
     SceneLighting m_defaultLight;
     SceneRenderStats m_stats;
 
-    rhi::ShaderHandle m_vs, m_vsSkinned, m_fs;
-    rhi::ShaderHandle m_vsShadow, m_vsShadowSkinned, m_fsShadow, m_vsBlob, m_fsBlob;
+    rhi::ShaderHandle m_vs, m_vsSkinned, m_fs, m_fsOpaque; // m_fsOpaque: scene_opaque.frag (khong discard) cho material khong cutoff
+    rhi::ShaderHandle m_vsShadow, m_vsShadowSkinned, m_fsShadow, m_vsBlob, m_fsBlob, m_fsPrepass;
     rhi::BindGroupLayoutHandle m_frameLayout, m_materialLayout, m_skinLayout, m_emptyLayout, m_shadowLayout;
     rhi::SamplerHandle m_staticSampler, m_shadowSampler; // nearest clamp (bong tinh RG8) / compare linear (atlas D32)
     rhi::TextureHandle m_noShadowTexture;                // RG8 1x1 (255,255) = troi

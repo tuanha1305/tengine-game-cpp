@@ -149,6 +149,7 @@ public:
     void copyBuffer(BufferHandle src, u64 srcOffset, BufferHandle dst, u64 dstOffset, u64 size) override;
     void copyBufferToTexture(BufferHandle src, u64 srcOffset, TextureHandle dst, u32 mip, u32 layer) override;
     void pushDebugGroup(const char* name) override;
+    void writeTimestamp(u32 index) override;
     void popDebugGroup() override;
 
 private:
@@ -171,6 +172,8 @@ struct FrameCtx {
     VkSemaphore imageAvailable = VK_NULL_HANDLE;
     Vector<VulkanCommandList*> lists; // tai su dung giua cac frame
     u32 used = 0;
+    VkQueryPool tsPool = VK_NULL_HANDLE; // kMaxGpuTimestamps timestamp; reset o command list dau frame
+    u32 tsCount = 0;                     // so o da ghi trong frame nay (index lon nhat + 1)
     FrameCtx() : lists(systemAllocator(), MemTag::Rhi) {}
 };
 
@@ -220,6 +223,7 @@ public:
     void submit(Span<CommandList* const> lists) override;
     void endFrame() override;
     void waitIdle() override;
+    u32 gpuTimestamps(Span<u64> outNs) override;
     void resize(u32 width, u32 height) override;
     void setTargetFrameNs(u64 ns) override;
     u64 refreshPeriodNs() const override { return m_refreshNs; }
@@ -276,6 +280,9 @@ private:
     VkSurfaceKHR m_surface = VK_NULL_HANDLE;
     VkPhysicalDevice m_physical = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties m_props{};
+    bool m_hasTimestamps = false; // queue family timestampValidBits > 0
+    u64 m_tsNs[kMaxGpuTimestamps] = {};
+    u32 m_tsValid = 0;
     VkPhysicalDeviceMemoryProperties m_memProps{};
     VkDevice m_device = VK_NULL_HANDLE;
     VkQueue m_queue = VK_NULL_HANDLE;

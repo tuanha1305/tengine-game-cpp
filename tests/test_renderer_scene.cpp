@@ -1021,21 +1021,32 @@ TEST_CASE("renderer: ngan sach cell theo tier (r.cellBudget) - giu N cell gan nh
     CVar* cvMsaa = CVarRegistry::find("r.msaa");
     REQUIRE(cvMsaa != nullptr);
     const i32 msaa0 = cvMsaa->asInt();
+    CVar* cvHlod = CVarRegistry::find("r.hlodScale");
+    CVar* cvView = CVarRegistry::find("r.viewDistance");
+    REQUIRE(cvHlod != nullptr);
+    REQUIRE(cvView != nullptr);
     CHECK(renderer::applyQualityTier(renderer::QualityTier::Low) > 0);
     CHECK(cvBudget->asInt() == 9);
     CHECK(cvMsaa->asInt() == 1);
+    CHECK(cvHlod->asFloat() == doctest::Approx(0.5f));   // Low: HLOD o nua khoang cach (100 m -> 50 m)
+    CHECK(cvView->asFloat() == doctest::Approx(220.0f)); // Low: cat vat xa 220 m
     settle();
-    CHECK(r.stats().cellsDetail == 9);
+    CHECK(r.stats().cellsDetail == 4); // hlodScale 0.5: chi 4 cell quanh goc (0,0) trong 50 m con chi tiet
+    cvHlod->setFloat(1.0f);
+    settle();
+    CHECK(r.stats().cellsDetail == 9); // het HLOD som -> dung ngan sach 9
     renderer::applyQualityTier(renderer::QualityTier::High);
     CHECK(cvBudget->asInt() == 25);
     CHECK(cvMsaa->asInt() == 4);
+    CHECK(cvHlod->asFloat() == doctest::Approx(1.0f));
+    CHECK(cvView->asFloat() == doctest::Approx(0.0f));
     renderer::QualityTier t;
     CHECK(renderer::parseQualityTier("MID", t));
     CHECK(t == renderer::QualityTier::Mid);
     CHECK(!renderer::parseQualityTier("ultra", t));
     rhi::DeviceCaps caps;
     caps.backend = rhi::Backend::Vulkan;
-    CHECK(renderer::suggestQualityTier(3ull << 30, caps) == renderer::QualityTier::Low);
+    CHECK(renderer::suggestQualityTier(3732212ull * 1024ull, caps) == renderer::QualityTier::Low); // Redmi Note 11 (4 GB)
     CHECK(renderer::suggestQualityTier(6ull << 30, caps) == renderer::QualityTier::Mid);
     CHECK(renderer::suggestQualityTier(8ull << 30, caps) == renderer::QualityTier::High);
     caps.backend = rhi::Backend::Gles3;
