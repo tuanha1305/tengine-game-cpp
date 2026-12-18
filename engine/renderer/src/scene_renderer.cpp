@@ -49,6 +49,9 @@ static CVarFloat g_cvShadowStrength("r.shadowStrength", 0.85f, "Do dam bong mat 
 static CVarBool g_cvShadowStatic("r.shadowStatic", true, "Dung ban do bong tinh (bake) cua zone", 0);
 static CVarBool g_cvProbes("r.probes", true, "Dung probe SH (bake) cho ambient theo instance", 0);
 static CVarInt g_cvMsaa("r.msaa", 4, "MSAA pass chinh: 1 tat, 2/4/8 mau (kep theo GPU); alpha test dung alpha-to-coverage", CVar_Tier);
+static CVarBool g_cvFog("r.fog", true, "Suong theo khoang cach (SceneLighting::fogColor/fogDensity/fogStart)", 0);
+static CVarBool g_cvTonemap("r.tonemap", true, "Tonemap ACES fitted truoc khi ra sRGB (SceneLighting::exposure)", 0);
+static CVarInt g_cvTerrainDetail("r.terrainDetail", 1, "Terrain splat: 0 = 1 tap/lop, 1 = 2 tap chong lap + bien thien macro", CVar_Tier);
 static CVarInt g_cvAnisotropy("r.anisotropy", 8, "Loc di huong texture material: 1 tat, 2..16 (ap dung luc init renderer)", CVar_Tier);
 
 
@@ -71,9 +74,10 @@ struct FrameUbo {
     float4 shadowParams; // x 1/atlasW, y 1/atlasH, z normal offset c0, w normal offset c1 (m)
     float4 staticParams; // x 1/W, y 1/H, z depth bias, w normal offset (m)
     float4 shadowMisc;   // x do dam, y so cascade, z depth bias dong, w dung probe
-    float4 frameMisc;    // x MSAA alpha-to-coverage (1), yzw du phong
+    float4 frameMisc;    // x MSAA alpha-to-coverage (1), y terrain 2 tap (1), z mat do suong, w suong bat dau (m)
+    float4 fogColor;     // rgb mau suong (linear), w exposure tonemap (0 = tat)
 };
-static_assert(sizeof(FrameUbo) == 400);
+static_assert(sizeof(FrameUbo) == 416);
 struct ShadowUbo {
     float4x4 viewProj;
 };
@@ -3056,7 +3060,9 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         fu.shadowParams = float4(1.0f / static_cast<f32>(m_shadowAtlasRes * m_shadowAtlasCount),
                                  1.0f / static_cast<f32>(m_shadowAtlasRes), cascadeTexel[0] * 1.5f, cascadeTexel[1] * 1.5f);
         fu.shadowMisc = float4(g_cvShadowStrength.get(), static_cast<f32>(cascadeCount), g_cvShadowBias.get(), probesOn ? 1.0f : 0.0f);
-        fu.frameMisc = float4(m_sampleCount > 1 ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+        fu.frameMisc = float4(m_sampleCount > 1 ? 1.0f : 0.0f, g_cvTerrainDetail.get() > 0 ? 1.0f : 0.0f,
+                              g_cvFog.get() ? light.fogDensity : 0.0f, light.fogStart);
+        fu.fogColor = float4(light.fogColor, g_cvTonemap.get() ? light.exposure : 0.0f);
         void* p = dev->mapBuffer(slot.frameUbo);
         std::memcpy(p, &fu, sizeof(fu));
         dev->unmapBuffer(slot.frameUbo);

@@ -13,7 +13,8 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 shadowParams;    // x = 1/atlasW, y = 1/atlasH, z = normal offset c0 (m), w = normal offset c1 (m)
     vec4 staticParams;    // x = 1/W, y = 1/H, z = depth bias, w = normal offset (m)
     vec4 shadowMisc;      // x = do dam bong, y = so cascade, z = depth bias dong, w = dung probe (1)
-    vec4 frameMisc;       // x = MSAA alpha-to-coverage (1: alpha test xuat alpha lam coverage), yzw du phong
+    vec4 frameMisc;       // x = MSAA alpha-to-coverage (1), y = terrain 2 tap chong lap (1), z = mat do suong, w = suong bat dau (m)
+    vec4 fogColor;        // rgb = mau suong (linear), w = exposure tonemap ACES (0 = khong tonemap)
 } frame;
 layout(set = 0, binding = 1) uniform texture2D uStaticShadow;     // RG8 hi/lo depth16 (bake); 1x1 (255,255) khi khong co
 layout(set = 0, binding = 2) uniform sampler uStaticSampler;      // nearest, clamp
@@ -112,15 +113,43 @@ vec3 linearToSrgb(vec3 c) {
     return mix(12.92 * c, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
 }
 
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+// Value noise 1 octave, smoothstep (chong lap terrain + bien thien macro theo world XZ)
+float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x), mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+// Lop terrain: 1 tap, hoac 2 tap (uv goc + uv xoay 37 do, scale 0.71, lech) tron theo noise -> pha chu ky lap.
+#define TE_LAYER(tex, uv, n) \
+    (frame.frameMisc.y > 0.5 \
+         ? mix(texture(sampler2D(tex, uSampler), (uv)).rgb, \
+               texture(sampler2D(tex, uSampler), mat2(0.8, -0.6, 0.6, 0.8) * (uv) * 0.71 + vec2(0.37, 0.19)).rgb, (n)) \
+         : texture(sampler2D(tex, uSampler), (uv)).rgb)
+
+// ACES fitted (Narkowicz 2015)
+vec3 tonemapAces(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
 void main() {
     vec4 tex = material.params.z > 0.5 ? vec4(1.0) : texture(sampler2D(uBaseColor, uSampler), vUv);
     if (material.params.w > 0.5) { // terrain splat: tex = control map (trong so 4 lop)
         vec4 w = tex;
         float sum = max(w.r + w.g + w.b + w.a, 1e-4);
-        vec3 c = texture(sampler2D(uLayer0, uSampler), vUv * material.tiling.x).rgb * w.r +
-                 texture(sampler2D(uLayer1, uSampler), vUv * material.tiling.y).rgb * w.g +
-                 texture(sampler2D(uLayer2, uSampler), vUv * material.tiling.z).rgb * w.b +
-                 texture(sampler2D(uLayer3, uSampler), vUv * material.tiling.w).rgb * w.a;
+        float n = valueNoise(vWorldPos.xz * (1.0 / 6.0));
+        vec3 c = TE_LAYER(uLayer0, vUv * material.tiling.x, n) * w.r + TE_LAYER(uLayer1, vUv * material.tiling.y, n) * w.g +
+                 TE_LAYER(uLayer2, vUv * material.tiling.z, n) * w.b + TE_LAYER(uLayer3, vUv * material.tiling.w, n) * w.a;
+        if (frame.frameMisc.y > 0.5) {
+            c *= 0.88 + 0.24 * valueNoise(vWorldPos.xz * (1.0 / 23.0)); // bien thien macro +-12%: pha mang mau deu
+        }
         tex = vec4(c / sum, 1.0);
     }
     vec4 albedo = tex * material.baseColor;
@@ -148,6 +177,10 @@ void main() {
         float wrap = clamp(ndl * 0.5 + 0.5, 0.0, 1.0); // half-lambert (NPR-ish)
         wrap *= wrap;
         color = albedo.rgb * (ambientOf(n) + frame.lightDir.w * wrap * sunVisibility());
+        // Suong theo khoang cach (exp), chi vat co anh sang (unlit = troi/emissive giu nguyen)
+        float d = max(length(vWorldPos - frame.cameraPos.xyz) - frame.frameMisc.w, 0.0);
+        float fog = 1.0 - exp(-d * frame.frameMisc.z);
+        color = mix(color, frame.fogColor.rgb, fog);
     }
     if (frame.params.y > 0.5) {
         int view = int(frame.params.y + 0.5);
@@ -177,6 +210,9 @@ void main() {
         }
         outColor = vec4(color, albedo.a);
         return;
+    }
+    if (frame.fogColor.w > 0.0) {
+        color = tonemapAces(color * frame.fogColor.w);
     }
     outColor = vec4(linearToSrgb(color), albedo.a);
 }

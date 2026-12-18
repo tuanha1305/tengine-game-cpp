@@ -116,6 +116,14 @@ TEST_CASE("light: SceneRenderer ve offscreen Vulkan: bong tinh (bake) va CSM lam
     REQUIRE(cvProbes != nullptr);
     const i32 shadow0 = cvShadow->asInt();
     const bool static0 = cvStatic->asBool(), probes0 = cvProbes->asBool();
+    // Do do sang tuyen tinh: tat tonemap/suong (ACES nen chenh lech nho cua probe ve 0 sau luong tu 8 bit)
+    CVar* cvTonemap = CVarRegistry::find("r.tonemap");
+    CVar* cvFog = CVarRegistry::find("r.fog");
+    REQUIRE(cvTonemap != nullptr);
+    REQUIRE(cvFog != nullptr);
+    const bool tonemap0 = cvTonemap->asBool(), fog0 = cvFog->asBool();
+    cvTonemap->setBool(false);
+    cvFog->setBool(false);
     {
         ResourceSystem res;
         REQUIRE(res.init(ResourceConfig{}));
@@ -204,5 +212,7 @@ TEST_CASE("light: SceneRenderer ve offscreen Vulkan: bong tinh (bake) va CSM lam
     cvShadow->setInt(shadow0);
     cvStatic->setBool(static0);
     cvProbes->setBool(probes0);
+    cvTonemap->setBool(tonemap0);
+    cvFog->setBool(fog0);
     destroyDevice(dev);
 }

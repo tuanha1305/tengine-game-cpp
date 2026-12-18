@@ -67,6 +67,12 @@ struct SceneLighting {
     float3 groundColor{0.25f, 0.22f, 0.18f};
     f32 ambientScale = 0.55f;
     f32 clearColor[4] = {0.45f, 0.62f, 0.85f, 1.0f};
+    // Suong theo khoang cach: fog = 1 - exp(-(d - fogStart) * fogDensity), chi vat co anh sang (CVar r.fog tat/bat)
+    float3 fogColor{0.56f, 0.66f, 0.82f}; // linear
+    f32 fogDensity = 0.004f;
+    f32 fogStart = 30.0f;
+    // Tonemap ACES fitted truoc khi ra sRGB (CVar r.tonemap tat/bat); exposure nhan truoc tonemap
+    f32 exposure = 1.0f;
 };
 
 struct SceneRenderTarget {

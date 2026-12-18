@@ -15,7 +15,8 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 shadowParams;
     vec4 staticParams;
     vec4 shadowMisc;
-    vec4 frameMisc;       // x = MSAA alpha-to-coverage (1: alpha test xuat alpha lam coverage), yzw du phong
+    vec4 frameMisc;       // x = MSAA alpha-to-coverage (1), y = terrain 2 tap chong lap (1), z = mat do suong, w = suong bat dau (m)
+    vec4 fogColor;        // rgb = mau suong (linear), w = exposure tonemap ACES (0 = khong tonemap)
 } frame;
 
 layout(location = 0) out vec2 vUv; // [-1,1]^2
