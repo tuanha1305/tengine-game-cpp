@@ -36,7 +36,7 @@ public:
                     m_bounds.expand(w);
                 }
                 for (usize i = 0; i + 2 < p.indices.size(); i += 3) {
-                    m_tris.push_back({base + p.indices[i], base + p.indices[i + 1], base + p.indices[i + 2], m.splat});
+                    m_tris.push_back({{base + p.indices[i], base + p.indices[i + 1], base + p.indices[i + 2]}, m.splat});
                 }
             }
         }
