@@ -22,6 +22,7 @@ add_executable(te_tests
   test_light.cpp
   test_world_core.cpp
   test_world_npc.cpp
+  test_world_zone.cpp
   test_runtime_engine.cpp
 )
 te_add_spirv_shaders(te_tests SHADERS ${CMAKE_SOURCE_DIR}/shaders/test_solid.vert ${CMAKE_SOURCE_DIR}/shaders/test_solid.frag)

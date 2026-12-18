@@ -72,12 +72,12 @@ bool ViewerApp::initWithManifestMemory(Device* dev, Span<const u8> manifestBytes
 bool ViewerApp::mountZoneAndInit(const char* sceneName) {
     char path[256];
     std::snprintf(path, sizeof(path), "scenes/%s", sceneName);
-    if (!m_res.mountScenePaks(resource::makeAssetId(path))) {
+    resource::ManifestAsset ma;
+    if (!m_res.findManifestAsset(resource::makeAssetId(path), ma)) {
+        TE_LOG_ERROR("sample", "manifest: khong co zone '%s'", sceneName);
         return false;
     }
-    m_useManifest = true;
-    TE_LOG_INFO("sample", "manifest: %u pak mount cho zone '%s' (%u asset)", m_res.paksMounted(), sceneName,
-                m_res.stats().assetsRegistered);
+    m_useManifest = true; // WorldSystem::loadZone mount/tra pak theo manifest
     return initScene(sceneName);
 }
 
@@ -159,18 +159,27 @@ bool ViewerApp::initScene(const char* sceneName) {
         if (m_vfx.isInitialized()) m_script.attachVfx(&m_vfx);
     }
     bindInput();
-    char path[256];
-    std::snprintf(path, sizeof(path), "scenes/%s", sceneName);
     m_loadSw.reset();
-    m_sceneEntity = m_world.addSceneEntity(sceneName, resource::makeAssetId(path), world::LocalTransform{});
-    m_scene1 = m_world.registry().valid(m_sceneEntity) ? m_world.registry().get<world::SceneInstance>(m_sceneEntity).handle
-                                                       : renderer::SceneHandle{};
-    if (m_scene1.isValid() && m_syncLoad) {
-        m_renderer.waitScene();
-    }
-    if (!m_scene1.isValid()) {
-        TE_LOG_ERROR("sample", "Khong nap duoc scene '%s'", path);
+    // Zone = scene + NPC (bang spawn) + collision/navmesh + bank am thanh + pak theo manifest (world::ZoneDesc)
+    world::ZoneDesc zd;
+    zd.name = sceneName;
+    zd.npcs = m_npc;
+    zd.npcClipSpeed = m_animSpeed;
+    zd.quests = &m_questSrc;
+    zd.audio = m_audio.isInitialized();
+    m_zone1 = m_world.loadZone(zd);
+    const world::ZoneInfo* zi = m_world.zone(m_zone1);
+    if (!zi) {
+        TE_LOG_ERROR("sample", "Khong nap duoc zone '%s'", sceneName);
         return false;
+    }
+    m_scene1 = zi->scene;
+    if (m_useManifest) {
+        TE_LOG_INFO("sample", "manifest: %u pak mount cho zone '%s' (%u asset)", m_res.paksMounted(), sceneName,
+                    m_res.stats().assetsRegistered);
+    }
+    if (m_syncLoad) {
+        m_renderer.waitScene();
     }
     if (m_syncLoad) {
         TE_LOG_INFO("sample", "nap dong bo: %.0f ms", m_loadSw.elapsedMs());
@@ -202,27 +211,16 @@ bool ViewerApp::initScene(const char* sceneName) {
             playClip(0);
         }
     }
-    const AABB& b = m_renderer.sceneBounds();
+    const AABB b = m_renderer.sceneBounds(m_scene1); // hop cua zone (khong tinh NPC) -> camera khung theo zone
     m_rig.target = m_hasTargetOverride ? m_targetOverride : b.center();
     const f32 radius = length(b.extents());
-    // NPC theo bang spawn cua zone (cook voi --spawns): them sau khi lay bounds de camera van khung theo zone
-    if (m_npc) {
-        char spath[256];
-        std::snprintf(spath, sizeof(spath), "spawns/%s", sceneName);
-        if (m_res.hasAsset(resource::makeAssetId(spath))) {
-            m_world.spawnNpcs(sceneName, m_animSpeed, &m_questSrc);
-            if (m_syncLoad) {
-                m_renderer.waitScene();
-            }
-        }
-    }
     // zone: trong canh (gan tuong thanh), khong nhin tu ngoai; nhan vat (pak co clip): nhin tu ngoai
     m_rig.distance = radius * (m_distScale > 0.0f ? m_distScale : (m_clips.empty() ? 0.55f : 2.2f));
     m_near = max(0.1f, radius * 0.002f);
     m_rig.minDistance = m_near * 4.0f;
     // collision + navmesh cua zone; nguoi choi tai tam orbit, camera theo sau
-    const bool zonePhysics = m_world.loadZonePhysics(sceneName);
-    if (m_audio.isInitialized() && !m_world.loadZoneAudio(sceneName)) {
+    const bool zonePhysics = zi->physics;
+    if (m_audio.isInitialized() && !zi->audio) {
         TE_LOG_INFO("sample", "audio: zone '%s' khong co bank 'audio/%s' (cook voi --audio)", sceneName, sceneName);
     }
     if (m_script.isInitialized()) {
@@ -634,54 +632,43 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     if (m_soak && m_frame % 600 == 0) {
         soakSample();
     }
-    if (m_scene2 && m_soak) { // soak: them zone 2 o frame 600, go o 1200, lap lai (mount/unmount pak + cache)
+    if (m_scene2 && m_soak) { // soak: them zone phu o frame 600, go o 1200, lap lai (mount/unmount pak + cache)
         const u32 ph = m_frame % 1200;
-        if (ph == 600 && !m_scene2Handle.isValid()) {
-            char path[256];
-            std::snprintf(path, sizeof(path), "scenes/%s", m_scene2);
-            const resource::AssetId id2 = resource::makeAssetId(path);
-            if (m_useManifest && !m_res.mountScenePaks(id2)) {
-                TE_LOG_ERROR("sample", "soak: khong mount duoc pak cua '%s'", m_scene2);
-            }
-            m_scene2Handle = m_renderer.addScene(id2);
-        } else if (ph == 0 && m_scene2Handle.isValid()) {
-            const resource::AssetId id2 = m_renderer.sceneId(m_scene2Handle);
-            m_renderer.removeScene(m_scene2Handle);
-            m_scene2Handle = renderer::SceneHandle{};
-            if (m_useManifest) {
-                m_res.unmountScenePaks(id2);
-                m_res.update(0.0f);
-            }
+        if (ph == 600 && !m_zone2.isValid()) {
+            world::ZoneDesc zd;
+            zd.name = m_scene2;
+            zd.primary = false; // chi hinh hoc (NPC/vat ly/am thanh van cua zone chinh)
+            m_zone2 = m_world.loadZone(zd);
+            if (!m_zone2.isValid()) TE_LOG_ERROR("sample", "soak: khong nap duoc zone '%s'", m_scene2);
+        } else if (ph == 0 && m_zone2.isValid()) {
+            m_world.unloadZone(m_zone2);
+            m_zone2 = world::ZoneHandle{};
         }
-    } else if (m_scene2) { // demo streaming zone: them zone ke, roi go zone dau -> cache LRU
+    } else if (m_scene2) { // demo chuyen canh: switchZone -> zone cu giu den khi zone moi san sang, roi go -> cache LRU
         if (m_framesSinceRequest == 60) {
-            char path[256];
-            std::snprintf(path, sizeof(path), "scenes/%s", m_scene2);
-            const resource::AssetId id2 = resource::makeAssetId(path);
-            if (m_useManifest && !m_res.mountScenePaks(id2)) {
-                TE_LOG_ERROR("sample", "stream: khong mount duoc pak cua '%s'", m_scene2);
-            }
-            m_scene2Handle = m_renderer.addScene(id2);
-            TE_LOG_INFO("sample", "stream: them scene '%s' (%s); pak mount %u, map %.1f MB, %u asset", m_scene2,
-                        m_scene2Handle.isValid() ? "ok" : "loi", m_res.paksMounted(),
+            world::ZoneDesc zd;
+            zd.name = m_scene2;
+            zd.npcs = m_npc;
+            zd.npcClipSpeed = m_animSpeed;
+            zd.quests = &m_questSrc;
+            zd.audio = m_audio.isInitialized();
+            m_zone2 = m_world.switchZone(zd);
+            TE_LOG_INFO("sample", "chuyen canh: nap zone '%s' (%s); pak mount %u, map %.1f MB, %u asset", m_scene2,
+                        m_zone2.isValid() ? "ok" : "loi", m_res.paksMounted(),
                         static_cast<double>(m_res.stats().pakMappedBytes) / 1e6, m_res.stats().assetsRegistered);
-        } else if (m_framesSinceRequest == 120) {
-            const resource::AssetId id1 = m_renderer.sceneId(m_scene1);
-            m_world.destroyEntity(m_sceneEntity); // SceneInstance so huu -> removeScene
-            m_sceneEntity = world::kNullEntity;
-            m_scene1 = renderer::SceneHandle{};
-            if (m_useManifest) {
-                m_res.unmountScenePaks(id1);
-                m_res.update(0.0f);
-            }
+            m_switchLogged = !m_zone2.isValid();
+        } else if (!m_switchLogged && m_framesSinceRequest > 60 && !m_world.stats().zoneSwitching) {
+            m_switchLogged = true;
+            m_scene1 = m_zone2.isValid() ? m_world.zone(m_zone2)->scene : renderer::SceneHandle{};
             const renderer::SceneRenderStats& s = m_renderer.stats();
             TE_LOG_INFO("sample",
-                        "stream: go scene dau -> cache %.1f MB (%.1f MB 0 ref), xoa %u muc, %u mesh %u tex; pak mount "
-                        "%u, map %.1f MB, %u asset",
+                        "chuyen canh xong sau %u frame: go zone dau -> cache %.1f MB (%.1f MB 0 ref), xoa %u muc, %u mesh "
+                        "%u tex; pak mount %u, map %.1f MB, %u asset; zone %u",
+                        m_framesSinceRequest - 60,
                         static_cast<double>(s.gpuVertexBytes + s.gpuIndexBytes + s.gpuTextureBytes) / 1e6,
                         static_cast<double>(s.gpuUnusedBytes) / 1e6, s.evictions, s.meshes, s.textures,
                         m_res.paksMounted(), static_cast<double>(m_res.stats().pakMappedBytes) / 1e6,
-                        m_res.stats().assetsRegistered);
+                        m_res.stats().assetsRegistered, m_world.zoneCount());
         }
     }
     if (!m_nearLogged && m_renderer.stats().loadNearReady) {

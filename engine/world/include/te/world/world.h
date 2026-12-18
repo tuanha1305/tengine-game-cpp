@@ -1,13 +1,15 @@
 #pragma once
 // Module world (docs/02 §4.6): EnTT registry la nguon su that gameplay; transform hierarchy (transform.h), camera
 // (camera.h), input mapping (input_map.h), NPC tu bang spawn (npc_spawner.h). WorldSystem bo registry + dong bo
-// SceneInstance -> SceneRenderer::setSceneRoot moi khi WorldTransform doi. Chua: spatial index, prefab blob, streaming.
+// SceneInstance -> SceneRenderer::setSceneRoot moi khi WorldTransform doi. Zone (zone.h): loadZone/unloadZone/switchZone
+// bo mount pak + scene + NPC + vat ly + am thanh. Chua: spatial index, prefab blob.
 #include <te/core/types.h>
 #include <te/world/camera.h>
 #include <te/world/character.h>
 #include <te/world/components.h>
 #include <te/world/npc_spawner.h>
 #include <te/world/transform.h>
+#include <te/world/zone.h>
 
 namespace te::world {
 
@@ -25,6 +27,9 @@ struct WorldStats {
     f64 updateMs = 0.0;
     CharacterStats characters;  // update() cuoi
     u32 audioSources = 0, audioVoices = 0; // nguon am cua zone / dang phat (updateAudio() cuoi)
+    u32 zones = 0;             // zone dang nap (ke ca dang cho go khi chuyen canh)
+    u32 zoneLoads = 0, zoneUnloads = 0, zoneSwitches = 0; // tong
+    bool zoneSwitching = false; // switchZone dang cho zone moi san sang
 };
 
 // Tao nhan vat (nguoi choi/NPC di chuyen) tu scene prefab "scenes/<prefab>" + clip "animations/<prefab>/idle|walk|run".
@@ -75,6 +80,8 @@ public:
     TE_API u32 spawnNpcs(resource::AssetId table, f32 clipSpeed = 1.0f, const NpcQuestSource* quests = nullptr);
     TE_API u32 spawnNpcs(const char* zone, f32 clipSpeed = 1.0f, const NpcQuestSource* quests = nullptr);
     TE_API void despawnNpcs();
+    // parent: nhom "npcs" dat duoi entity nay (zone co root khac identity -> NPC theo zone). kNullEntity = goc the gioi.
+    TE_API u32 spawnNpcs(resource::AssetId table, f32 clipSpeed, const NpcQuestSource* quests, Entity parent);
     const NpcSpawner& npcs() const noexcept { return m_npcs; }
     Entity npcRoot() const noexcept { return m_npcRoot; }
 
@@ -106,7 +113,37 @@ public:
     // Diem nen duoi tia (collision; khong co thi cat mat phang y = planeY roi bam navmesh). false = khong trung.
     TE_API bool pickGround(float3 origin, float3 dir, f32 maxT, float3& out, f32 planeY = 0.0f) const;
 
+    // --- Zone (zone.h) ---
+    // Mount pak theo manifest (neu co) + entity scene (+ NPC/vat ly/am thanh neu primary). Handle khong hop le = loi
+    // (scene khong co trong pak/manifest). Can attachRenderer.
+    TE_API ZoneHandle loadZone(const ZoneDesc& desc);
+    // Go NPC/vat ly/am thanh (neu la zone chinh), huy entity (removeScene), tra pak (unmountScenePaks). false = handle sai.
+    TE_API bool unloadZone(ZoneHandle h);
+    // Chuyen canh: nap zone moi (primary), moi zone dang co danh dau go; update() go chung khi zone moi san sang
+    // (isSceneReady) -> khong co frame trong. NPC/vat ly/am thanh chuyen sang zone moi ngay (don le).
+    TE_API ZoneHandle switchZone(const ZoneDesc& desc);
+    // Renderer da nap xong scene cua zone (mesh/texture gan san sang theo loadNearDistance tinh rieng o renderer).
+    TE_API bool isZoneReady(ZoneHandle h) const noexcept;
+    TE_API const ZoneInfo* zone(ZoneHandle h) const noexcept;
+    TE_API ZoneHandle findZone(const char* name) const noexcept;
+    ZoneHandle primaryZone() const noexcept { return m_primaryZone; }
+    u32 zoneCount() const noexcept { return m_stats.zones; }
+    template <typename F>
+    void forEachZone(F&& fn) const {
+        for (usize i = 0; i < m_zones.size(); ++i) {
+            if (m_zones[i].active) fn(ZoneHandle{static_cast<u32>(i), m_zones[i].generation}, m_zones[i].info);
+        }
+    }
+
 private:
+    struct ZoneSlot {
+        ZoneInfo info;
+        u32 generation = 1;
+        bool active = false;
+    };
+    ZoneSlot* zoneSlot(ZoneHandle h) noexcept;
+    const ZoneSlot* zoneSlot(ZoneHandle h) const noexcept;
+    void finishZoneSwitch();
     void removeScenesOf(Entity e);
 
     WorldConfig m_config;
@@ -122,6 +159,9 @@ private:
     Entity m_audioRoot = kNullEntity;
     Vector<audio::ClipHandle> m_zoneClips{systemAllocator(), MemTag::Audio}; // clip cua bank (giai phong khi doi zone)
     audio::VoiceHandle m_ambientVoice;
+    Vector<ZoneSlot> m_zones{systemAllocator(), MemTag::World};
+    ZoneHandle m_primaryZone;
+    bool m_zoneSwitching = false;
     bool m_initialized = false;
 };
 

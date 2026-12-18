@@ -1,6 +1,6 @@
 // Sample 10 (host desktop): xem scene da cook. te_cooker --input <glb> --output cooked --source-class reference
 // roi: sample_10_scene_viewer --pak cooked/008_SZ.pak --scene 008_SZ [--sync] [--walk] [--frames N] [--screenshot x.ppm]
-//      [--pak them.pak ...] [--scene2 <ten>] (frame 60 them zone, frame 120 go zone dau) [--budget-mb N] (cache GPU) [--hlod-scale S | --no-hlod]
+//      [--pak them.pak ...] [--scene2 <ten>] (frame 60 chuyen canh: WorldSystem::switchZone, zone dau go khi zone moi san sang) [--budget-mb N] (cache GPU) [--hlod-scale S | --no-hlod]
 //      [--pak-mode mapped|stream|memory] (cach mo pak; mac dinh mmap) [--no-priority] [--near-dist N] (uu tien nap theo khoang cach)
 //      [--manifest cooked/<ten>.manifest] (bo pak theo zone: chi mount pak zone can; --scene2 mount/go pak theo zone)
 //      [--hot-reload] (theo doi file pak/manifest; cook lai trong luc chay -> asset doi tu nap lai)

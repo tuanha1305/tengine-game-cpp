@@ -28,6 +28,12 @@ void WorldSystem::shutdown() {
     if (!m_initialized) {
         return;
     }
+    for (usize i = 0; i < m_zones.size(); ++i) {
+        if (m_zones[i].active) unloadZone(ZoneHandle{static_cast<u32>(i), m_zones[i].generation});
+    }
+    m_zones.clear();
+    m_primaryZone = ZoneHandle{};
+    m_zoneSwitching = false;
     despawnNpcs();
     unloadZoneAudio(0.0f);
     unloadZonePhysics();
@@ -67,6 +73,7 @@ void WorldSystem::update(f32 dt) {
             si.synced = w;
         }
     }
+    if (m_zoneSwitching) finishZoneSwitch();
     ++m_stats.updates;
     m_stats.transformsUpdated = ts.updated;
     m_stats.dirtyRoots = ts.dirtyRoots;
@@ -130,6 +137,10 @@ u32 WorldSystem::spawnNpcs(const char* zone, f32 clipSpeed, const NpcQuestSource
 }
 
 u32 WorldSystem::spawnNpcs(resource::AssetId table, f32 clipSpeed, const NpcQuestSource* quests) {
+    return spawnNpcs(table, clipSpeed, quests, kNullEntity);
+}
+
+u32 WorldSystem::spawnNpcs(resource::AssetId table, f32 clipSpeed, const NpcQuestSource* quests, Entity parent) {
     despawnNpcs();
     if (!m_renderer || !m_res) {
         TE_LOG_WARN("world", "spawnNpcs: chua gan renderer/resource");
@@ -138,7 +149,9 @@ u32 WorldSystem::spawnNpcs(resource::AssetId table, f32 clipSpeed, const NpcQues
     if (!m_npcs.spawn(*m_res, *m_renderer, table, clipSpeed, quests)) {
         return 0;
     }
-    m_npcRoot = createTransformEntity(m_reg, "npcs");
+    m_npcRoot = createTransformEntity(m_reg, "npcs", valid(parent) && m_reg.valid(parent) ? parent : kNullEntity);
+    const float3x4 parentWorld = valid(parent) && m_reg.valid(parent) ? m_reg.get<WorldTransform>(parent).matrix
+                                                                      : float3x4::identity();
     const Span<const NpcSpawned> list = m_npcs.spawned();
     for (usize i = 0; i < list.size(); ++i) {
         const NpcSpawned& n = list[i];
@@ -147,11 +160,11 @@ u32 WorldSystem::spawnNpcs(resource::AssetId table, f32 clipSpeed, const NpcQues
         t.rotation = quat::fromAxisAngle(float3::unitY(), n.yaw);
         t.scale = float3(n.scale, n.scale, n.scale);
         const Entity e = createTransformEntity(m_reg, n.name, t, m_npcRoot);
-        m_reg.get<WorldTransform>(e).matrix = t.matrix();
+        m_reg.get<WorldTransform>(e).matrix = parentWorld * t.matrix();
         SceneInstance si;
         si.handle = n.scene;
         si.scene = n.sceneId;
-        si.synced = t.matrix();
+        si.synced = t.matrix(); // NpcSpawner dat theo khong gian zone; zone lech -> update() gui root moi
         si.ownsScene = false; // NpcSpawner go khi despawn
         m_reg.emplace<SceneInstance>(e, si);
         NpcInfo info;
@@ -407,6 +420,164 @@ void WorldSystem::despawnNpcs() {
     m_npcRoot = kNullEntity;
     if (m_renderer) m_npcs.despawn(*m_renderer);
     m_stats.npcs = 0;
+}
+
+// --- Zone ---
+
+WorldSystem::ZoneSlot* WorldSystem::zoneSlot(ZoneHandle h) noexcept {
+    if (!h.isValid() || h.index >= m_zones.size()) return nullptr;
+    ZoneSlot& s = m_zones[h.index];
+    return s.active && s.generation == h.generation ? &s : nullptr;
+}
+
+const WorldSystem::ZoneSlot* WorldSystem::zoneSlot(ZoneHandle h) const noexcept {
+    if (!h.isValid() || h.index >= m_zones.size()) return nullptr;
+    const ZoneSlot& s = m_zones[h.index];
+    return s.active && s.generation == h.generation ? &s : nullptr;
+}
+
+const ZoneInfo* WorldSystem::zone(ZoneHandle h) const noexcept {
+    const ZoneSlot* s = zoneSlot(h);
+    return s ? &s->info : nullptr;
+}
+
+ZoneHandle WorldSystem::findZone(const char* name) const noexcept {
+    for (usize i = 0; i < m_zones.size(); ++i) {
+        if (m_zones[i].active && std::strcmp(m_zones[i].info.name, name) == 0) {
+            return ZoneHandle{static_cast<u32>(i), m_zones[i].generation};
+        }
+    }
+    return ZoneHandle{};
+}
+
+bool WorldSystem::isZoneReady(ZoneHandle h) const noexcept {
+    const ZoneSlot* s = zoneSlot(h);
+    return s && m_renderer && m_renderer->isSceneReady(s->info.scene);
+}
+
+ZoneHandle WorldSystem::loadZone(const ZoneDesc& desc) {
+    if (!m_renderer || !m_res) {
+        TE_LOG_WARN("world", "loadZone '%s': chua gan renderer/resource", desc.name);
+        return ZoneHandle{};
+    }
+    Stopwatch sw;
+    char path[256];
+    std::snprintf(path, sizeof(path), "scenes/%s", desc.name);
+    const resource::AssetId sceneId = resource::makeAssetId(path);
+    bool mounted = false;
+    if (desc.mountPaks && m_res->hasManifest()) {
+        mounted = m_res->mountScenePaks(sceneId);
+        if (!mounted && !m_res->hasAsset(sceneId)) {
+            TE_LOG_ERROR("world", "loadZone '%s': khong mount duoc pak theo manifest", desc.name);
+            return ZoneHandle{};
+        }
+    }
+    if (!m_res->hasAsset(sceneId)) {
+        TE_LOG_ERROR("world", "loadZone '%s': khong co '%s' trong pak", desc.name, path);
+        if (mounted) m_res->unmountScenePaks(sceneId);
+        return ZoneHandle{};
+    }
+    const Entity e = addSceneEntity(desc.name, sceneId, desc.root);
+    if (!valid(e)) {
+        if (mounted) m_res->unmountScenePaks(sceneId);
+        return ZoneHandle{};
+    }
+    usize slot = m_zones.size();
+    for (usize i = 0; i < m_zones.size(); ++i) {
+        if (!m_zones[i].active) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == m_zones.size()) m_zones.pushBack(ZoneSlot{});
+    ZoneSlot& z = m_zones[slot];
+    z.active = true;
+    z.info = ZoneInfo{};
+    std::snprintf(z.info.name, sizeof(z.info.name), "%s", desc.name);
+    z.info.sceneId = sceneId;
+    z.info.entity = e;
+    z.info.scene = m_reg.get<SceneInstance>(e).handle;
+    z.info.mounted = mounted;
+    const ZoneHandle h{static_cast<u32>(slot), z.generation};
+    if (desc.primary) {
+        if (ZoneSlot* old = zoneSlot(m_primaryZone)) {
+            old->info.primary = false; // NPC/vat ly/am thanh cua zone cu bi thay boi cac load* duoi
+            old->info.npcs = 0;
+            old->info.physics = old->info.audio = false;
+        }
+        m_primaryZone = h;
+        z.info.primary = true;
+        if (desc.npcs) {
+            std::snprintf(path, sizeof(path), "spawns/%s", desc.name);
+            const resource::AssetId tid = resource::makeAssetId(path);
+            if (m_res->hasAsset(tid)) z.info.npcs = spawnNpcs(tid, desc.npcClipSpeed, desc.quests, e);
+        }
+        if (desc.physics) z.info.physics = loadZonePhysics(desc.name);
+        if (desc.audio) z.info.audio = loadZoneAudio(desc.name, desc.audioFadeSec);
+    }
+    z.info.loadMs = sw.elapsedMs();
+    ++m_stats.zoneLoads;
+    ++m_stats.zones;
+    TE_LOG_INFO("world", "zone '%s' nap (%s%s; pak %s, %u NPC, vat ly %s, am thanh %s) %.1f ms", desc.name,
+                desc.primary ? "chinh" : "phu", m_zoneSwitching ? ", chuyen canh" : "",
+                mounted ? "manifest" : "co san", z.info.npcs, z.info.physics ? "co" : "khong",
+                z.info.audio ? "co" : "khong", z.info.loadMs);
+    return h;
+}
+
+bool WorldSystem::unloadZone(ZoneHandle h) {
+    ZoneSlot* z = zoneSlot(h);
+    if (!z) return false;
+    ZoneInfo info = z->info;
+    if (info.primary) {
+        despawnNpcs();
+        unloadZonePhysics();
+        unloadZoneAudio(0.5f);
+        m_primaryZone = ZoneHandle{};
+    }
+    destroyEntity(info.entity); // SceneInstance so huu -> removeScene; NPC con (khong so huu) da despawn
+    if (info.mounted && m_res) {
+        m_res->unmountScenePaks(info.sceneId);
+        m_res->update(0.0f);
+    }
+    z->active = false;
+    ++z->generation;
+    z->info = ZoneInfo{};
+    ++m_stats.zoneUnloads;
+    --m_stats.zones;
+    TE_LOG_INFO("world", "zone '%s' go", info.name);
+    return true;
+}
+
+ZoneHandle WorldSystem::switchZone(const ZoneDesc& desc) {
+    ZoneDesc d = desc;
+    d.primary = true;
+    for (usize i = 0; i < m_zones.size(); ++i) {
+        if (m_zones[i].active) m_zones[i].info.pendingUnload = true;
+    }
+    const ZoneHandle h = loadZone(d);
+    if (!h.isValid()) {
+        for (usize i = 0; i < m_zones.size(); ++i) m_zones[i].info.pendingUnload = false;
+        return h;
+    }
+    m_zoneSwitching = true;
+    m_stats.zoneSwitching = true;
+    if (m_zones[h.index].info.pendingUnload) m_zones[h.index].info.pendingUnload = false;
+    finishZoneSwitch(); // zone moi da san sang (nap dong bo) -> go ngay
+    return h;
+}
+
+void WorldSystem::finishZoneSwitch() {
+    const ZoneSlot* nz = zoneSlot(m_primaryZone);
+    if (nz && m_renderer && !m_renderer->isSceneReady(nz->info.scene)) return;
+    for (usize i = 0; i < m_zones.size(); ++i) {
+        if (m_zones[i].active && m_zones[i].info.pendingUnload) {
+            unloadZone(ZoneHandle{static_cast<u32>(i), m_zones[i].generation});
+        }
+    }
+    m_zoneSwitching = false;
+    m_stats.zoneSwitching = false;
+    ++m_stats.zoneSwitches;
 }
 
 } // namespace te::world

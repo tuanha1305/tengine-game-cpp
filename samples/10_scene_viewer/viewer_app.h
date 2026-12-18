@@ -179,7 +179,8 @@ private:
     te::world::WorldSystem m_world; // registry: entity scene, nhom NPC, camera
     te::world::InputMap m_input;
     te::world::OrbitRig m_rig;
-    te::world::Entity m_sceneEntity = te::world::kNullEntity;
+    te::world::ZoneHandle m_zone1, m_zone2; // zone chinh / zone phu (soak) hoac zone moi (chuyen canh --scene2)
+    bool m_switchLogged = false;
     te::world::Entity m_camera = te::world::kNullEntity;
     te::world::Entity m_player = te::world::kNullEntity;
     const char* m_playerPrefab = "npc_duanyu1year";
@@ -195,7 +196,7 @@ private:
     static te::world::QuestInfo queryQuest(void* user, te::u32 id);
     te::Vector<te::resource::AssetId> m_clips; // clip cua scene 1 (de F2 doi)
     te::u32 m_clipCursor = 0;
-    te::renderer::SceneHandle m_scene1, m_scene2Handle;
+    te::renderer::SceneHandle m_scene1; // scene cua zone chinh (anim/HUD)
     te::rhi::TextureHandle m_depth;
     te::rhi::TextureHandle m_msaaColor; // r.msaa > 1
     te::rhi::TextureHandle m_sceneColor; // r.renderScale < 1: scene ve vao day roi ScreenBlit len swapchain
