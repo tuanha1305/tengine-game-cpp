@@ -98,6 +98,7 @@ add_subdirectory(engine/runtime)
 add_subdirectory(framework)
 
 if(TE_BUILD_TOOLS AND TE_HOST_DESKTOP)
+  add_subdirectory(editor) # te::editor: Dear ImGui tren RHI + panel (roadmap 64), chi desktop
   add_subdirectory(tools)
 endif()
 if(TE_BUILD_SAMPLES)

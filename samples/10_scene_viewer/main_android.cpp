@@ -165,6 +165,16 @@ struct State {
                 const bool tcp = __system_property_get("debug.tengine.tcp", tcpProp) > 0 && tcpProp[0] == '1';
                 app.setServer(serverProp, port, accountProp[0] ? accountProp : "redmi", tcp); // debug.tengine.tcp 1: TCP thang (adb reverse)
             }
+            // setprop debug.tengine.remote 127.0.0.1:7790 (adb reverse tcp:7790 tcp:7790): device remote toi te_editor
+            static char remoteProp[PROP_VALUE_MAX] = {};
+            if (__system_property_get("debug.tengine.remote", remoteProp) > 0 && remoteProp[0] != '\0') {
+                u16 rport = 7790;
+                if (char* colon = std::strrchr(remoteProp, ':')) {
+                    *colon = '\0';
+                    rport = static_cast<u16>(std::atoi(colon + 1));
+                }
+                app.setRemote(remoteProp, rport, accountProp[0] ? accountProp : "android");
+            }
         }
         Stopwatch sw;
         AAssetManager* am = host->app()->activity->assetManager;

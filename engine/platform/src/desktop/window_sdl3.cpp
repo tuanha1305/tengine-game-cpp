@@ -124,6 +124,29 @@ bool Window::pollEvents() {
     m_input.resized = false;
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
+        const bool eaten = m_hook && m_hook(&e, m_hookUser);
+        if (eaten) {
+            // ImGui giu chuot/phim: khong cap nhat trang thai input cua app, nhung nut dang giu phai nha ra
+            switch (e.type) {
+            case SDL_EVENT_KEY_UP: {
+                const KeyCode k = mapKey(e.key.key);
+                if (k != KeyCode::Unknown) m_input.keyDown[static_cast<usize>(k)] = false;
+                continue;
+            }
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+                if (e.button.button >= 1 && e.button.button <= 3) m_input.mouseDown[e.button.button - 1] = false;
+                continue;
+            case SDL_EVENT_MOUSE_MOTION:
+                m_input.mouseX = e.motion.x;
+                m_input.mouseY = e.motion.y;
+                continue;
+            case SDL_EVENT_KEY_DOWN:
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            case SDL_EVENT_MOUSE_WHEEL:
+            case SDL_EVENT_TEXT_INPUT: continue;
+            default: break; // su kien cua so van xu ly
+            }
+        }
         switch (e.type) {
         case SDL_EVENT_QUIT: m_input.quitRequested = true; break;
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED: m_input.quitRequested = true; break;

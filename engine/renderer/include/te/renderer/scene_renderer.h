@@ -199,6 +199,19 @@ public:
 
     TE_API void render(const SceneRenderTarget& rt, const SceneCamera& cam, const SceneLighting& light, f32 timeSec);
 
+    // Editor (roadmap 64): doc/sua tham so material dang tren GPU (moi instance dung material do doi theo). Khong luu vao
+    // asset; cooker/XML van la nguon su that. alphaCutoff chi co tac dung voi material alpha test.
+    struct MaterialParams {
+        float4 baseColor{1, 1, 1, 1};
+        f32 alphaCutoff = 0.5f;
+        float4 layerTiling{1, 1, 1, 1};
+        bool alphaTest = false, unlit = false, splat = false, water = false; // chi doc
+    };
+    TE_API bool materialParams(resource::AssetId id, MaterialParams& out) const noexcept; // false = chua len GPU
+    TE_API bool setMaterialParams(resource::AssetId id, const MaterialParams& p);         // ghi lai UBO (buffer moi)
+    using MaterialVisitFn = void (*)(resource::AssetId id, const MaterialParams& p, void* user);
+    TE_API u32 forEachMaterial(MaterialVisitFn fn, void* user) const; // material dang song, tra ve so luong
+
     // --- Animation ---
     // Phat clip cho moi skin instance cua scene (asset Animation; kInvalidAssetId = ve bind pose). Clip nap async
     // (scene giu ref); doi clip -> blend tu pose hien tai trong blendSec. speed nhan dt; loop = lap.
@@ -239,6 +252,7 @@ private:
     struct GpuMaterial : CacheEntry {
         rhi::BindGroupHandle group;
         rhi::BufferHandle ubo;
+        float4 uboBaseColor{1, 1, 1, 1}, uboParams{0, 0, 0, 0}, uboTiling{1, 1, 1, 1}; // ban sao MaterialUbo (editor sua)
         u32 textures[1 + resource::kMaterialMaxLayers] = {~0u, ~0u, ~0u, ~0u, ~0u}; // index texture giu ref
         resource::MaterialTemplate tmpl = resource::MaterialTemplate::Opaque;
         bool doubleSided = false;

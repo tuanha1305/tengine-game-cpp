@@ -35,6 +35,7 @@ ctest --preset windows-gcc-debug
 ./build/windows-gcc-release/samples/03_rhi_stress/sample_03_rhi_stress     # benchmark 10k draw: --objects N --mode dynamic|instanced|indirect|all --vsync
 ./build/windows-gcc-debug/samples/04_net_echo/sample_04_net_echo --latency 80 --loss 5  # server dev + client KCP/XChaCha20 cùng process, mô phỏng mạng; --mode server/client chạy 2 máy
 ./build/windows-gcc-debug/tools/devserver/te_devserver --port 7788 --bots 12 --spawn -66,50,52 --manifest cooked/zones.manifest --zone 008_SZ  # server dev MMO (AOI, snapshot 20 Hz, skill); viewer nối bằng --server 127.0.0.1:7788 (Tab đổi mục tiêu, 1/2/3 kỹ năng, scripts/combat.luau)
+./build/windows-gcc-debug/tools/editor/te_editor --manifest cooked/zones.manifest --scene 008_SZ --placements cooked/008_SZ.teplace  # editor ImGui = viewer + panel (F10): đặt object, material, CVar, play-in-editor, thiết bị remote cổng 7790 (viewer khác/điện thoại nối --remote host:7790)
 ```
 
 Lần configure đầu kéo SDL3, Vulkan-Headers, volk, VMA, glslang, SPIRV-Cross qua git (vài phút). Không cần
@@ -57,7 +58,7 @@ build/windows-gcc-debug/tools/cooker/te_cooker --input <file.glb|thu muc> --outp
 build/windows-gcc-debug/samples/10_scene_viewer/sample_10_scene_viewer --pak cooked/<ten>.pak --scene <ten>   # --walk, --sync, --frames N, --screenshot x.ppm, --pak b.pak --scene2 <zone2> --budget-mb N (streaming + cache LRU), --hlod-scale S / --no-hlod (cell/HLOD 2 mức + PVS), --pak-mode mapped|stream|memory (mặc định mmap), --no-priority / --near-dist N (ưu tiên nạp theo khoảng cách), --manifest cooked/zones.manifest (bộ pak theo zone), --hot-reload (cook lại trong lúc chạy → asset đổi tự nạp lại), --anim <clip>|none / --anim-speed S / F2 đổi clip (scene skinned; mặc định phát clip đầu trong pak), --dist-scale S, --no-npc (bỏ bảng spawn `spawns/<zone>`), --target x,y,z (tâm nhìn ban đầu, soi NPC)
 ```
 
-Định dạng asset runtime: `engine/resource/include/te/resource/asset_format.h`; pipeline cooker: [tools/cooker](tools/cooker/README.md).
+Định dạng asset runtime: `engine/resource/include/te/resource/asset_format.h`; pipeline cooker: [tools/cooker](tools/cooker/README.md); editor: [tools/editor](tools/editor/README.md).
 Pak ASTC chạy được trên PC không có ASTC nhờ giải nén phần mềm (`-DTE_ASTC_DECODE=ON`, mặc định trên desktop).
 `cooked/` và `*.pak` nằm trong `.gitignore`; pak có `sourceClass = Reference` bị runtime từ chối khi build với
 `-DTE_ALLOW_REFERENCE_ASSETS=OFF` (build ship) và cooker từ chối `--release`.
@@ -66,7 +67,8 @@ Pak ASTC chạy được trên PC không có ASTC nhờ giải nén phần mềm
 
 ```
 engine/   core platform rhi resource renderer world animation physics vfx audio ui script net runtime
-framework/  MMO client stack (IGame), replication, patch, server dev   tools/   cooker devserver shaderc reflect unity_extract
+framework/  MMO client stack (IGame), replication, patch, server dev, combat, remote, placements   editor/  te::editor (ImGui qua RHI + panel)
+tools/      cooker devserver editor shaderc reflect unity_extract
 samples/    00_headless 01_triangle 02_textured_mesh 03_rhi_stress 10_scene_viewer common/   tests/   doctest (+ golden GPU)
 shaders/    GLSL (Phase 0) + compiled/ (.spv.h + .msl.h + .glsl.h)   platforms/ android ios desktop
 ```

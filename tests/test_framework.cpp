@@ -5,6 +5,8 @@
 #include <te/framework/dev_server.h>
 #include <te/framework/mmo_client.h>
 #include <te/framework/patch.h>
+#include <te/framework/placements.h>
+#include <te/framework/remote.h>
 #include <te/framework/replication.h>
 #include <te/net/crypto.h>
 #include <te/net/net.h>
@@ -964,4 +966,148 @@ TEST_CASE("framework: glue Luau te.net / te.combat (khong ket noi): define, skil
     sys.shutdown();
     mmo.shutdown();
     net.shutdown();
+}
+
+TEST_CASE("framework: placements parse/write round-trip, dong hong bo qua") {
+    const char* text = "# binh luan\nteplace 1 008_SZ\nscenes/npc_10yingwei -66.5 50 52.25 1.5708 1.2 linh_1\nscenes/tree 1 2 3\nhong\n"
+                       "scenes/rock 4 5 6 0 0.5\n";
+    PlacementTable t;
+    REQUIRE(t.parse(Span<const u8>(reinterpret_cast<const u8*>(text), std::strlen(text))));
+    CHECK(std::strcmp(t.zone, "008_SZ") == 0);
+    REQUIRE(t.items.size() == 3);
+    CHECK(t.skipped == 1);
+    CHECK(std::strcmp(t.items[0].scene, "scenes/npc_10yingwei") == 0);
+    CHECK(std::strcmp(t.items[0].name, "linh_1") == 0);
+    CHECK(t.items[0].pos.y == doctest::Approx(50.0f));
+    CHECK(t.items[0].yaw == doctest::Approx(1.5708f));
+    CHECK(t.items[0].scale == doctest::Approx(1.2f));
+    CHECK(t.items[0].sceneId() == resource::makeAssetId("scenes/npc_10yingwei"));
+    CHECK(t.items[1].yaw == 0.0f);
+    CHECK(t.items[1].scale == 1.0f);
+    CHECK(t.items[1].name[0] == '\0');
+    CHECK(t.items[2].scale == doctest::Approx(0.5f));
+    Vector<u8> out;
+    t.write(out);
+    PlacementTable t2;
+    REQUIRE(t2.parse(out.span()));
+    CHECK(t2.items.size() == 3);
+    CHECK(t2.skipped == 0);
+    CHECK(std::strcmp(t2.zone, "008_SZ") == 0);
+    CHECK(t2.items[0].pos.x == doctest::Approx(-66.5f));
+    CHECK(std::strcmp(t2.items[0].name, "linh_1") == 0);
+    // header sai -> false
+    PlacementTable bad;
+    const char* badText = "placements 2\n";
+    CHECK_FALSE(bad.parse(Span<const u8>(reinterpret_cast<const u8*>(badText), std::strlen(badText))));
+    // file
+    char path[512];
+    std::snprintf(path, sizeof(path), "%s/te_test_placements.txt", TE_TEST_BINARY_DIR);
+    REQUIRE(t.save(path));
+    PlacementTable t3;
+    REQUIRE(t3.load(path));
+    CHECK(t3.items.size() == 3);
+    std::remove(path);
+}
+
+TEST_CASE("framework: remote editor <-> thiet bi qua TCP localhost: hello/stat/log, cvar/goto/script, ok/err, mat ket noi") {
+    RemoteCommand rc;
+    Vector<u8> frame;
+    remoteFrame("script demo.luau", Span<const u8>(reinterpret_cast<const u8*>("return 1"), 8), frame);
+    CHECK(frame.size() == 2 + 16 + 1 + 8);
+    CHECK(remoteParse(Span<const u8>(frame.data() + 2, frame.size() - 2), rc));
+    CHECK(std::strcmp(rc.cmd, "script") == 0);
+    CHECK(std::strcmp(rc.args, "demo.luau") == 0);
+    CHECK(rc.payload.size() == 8);
+    CHECK(remoteParse(Span<const u8>(reinterpret_cast<const u8*>("ping"), 4), rc));
+    CHECK(std::strcmp(rc.cmd, "ping") == 0);
+    CHECK(rc.args[0] == '\0');
+    CHECK_FALSE(remoteParse(Span<const u8>(), rc));
+
+    RemoteServer server;
+    REQUIRE(server.start(0));
+    REQUIRE(server.port() != 0);
+    struct LogRec {
+        u32 lines = 0;
+        std::string last;
+    } lr;
+    server.setLogSink([](void* u, u32, const char* line) {
+        auto* r = static_cast<LogRec*>(u);
+        ++r->lines;
+        r->last = line;
+    }, &lr);
+    RemoteClient client;
+    REQUIRE(client.connect("127.0.0.1", server.port(), "redmi", "android", 200));
+    CHECK(client.enabled());
+    auto pumpBoth = [&](u32 maxMs, auto&& cond) {
+        const u64 start = net::nowMs();
+        while (net::nowMs() - start < maxMs) {
+            const u64 now = net::nowMs();
+            client.update(now);
+            server.update(now);
+            if (cond()) return true;
+            platform::sleepMs(2);
+        }
+        return cond();
+    };
+    REQUIRE(pumpBoth(3000, [&] { return client.connected() && server.peerCount() == 1 && std::strcmp(server.peer(0)->name, "redmi") == 0; }));
+    CHECK(std::strcmp(server.peer(0)->platform, "android") == 0);
+    CHECK(client.reconnects() == 1);
+    const u32 peerId = server.peer(0)->id;
+    // stat + log tu thiet bi
+    CHECK(client.sendStat("ms=16.7 fps=60 ent=85"));
+    CHECK(client.sendLog("WARN", "nhiet do cao"));
+    REQUIRE(pumpBoth(2000, [&] { return server.peer(0)->stats >= 1 && server.peer(0)->logs >= 1; }));
+    CHECK(std::strcmp(server.peer(0)->lastStat, "ms=16.7 fps=60 ent=85") == 0);
+    CHECK(lr.lines == 1);
+    CHECK(lr.last == "WARN nhiet do cao");
+    // lenh tu editor: cvar / goto / script (payload) / ping; thiet bi tra ok / err
+    CHECK(server.send(peerId, "cvar r.renderScale 0.75"));
+    CHECK(server.send(peerId, "goto 1 2 3"));
+    const char* src = "te.log('xin chao')";
+    CHECK(server.send(peerId, "script hello.luau", Span<const u8>(reinterpret_cast<const u8*>(src), std::strlen(src))));
+    CHECK(server.broadcast("ping") == 1);
+    u32 got = 0;
+    std::string cmds;
+    REQUIRE(pumpBoth(2000, [&] {
+        RemoteCommand c;
+        while (client.poll(c)) {
+            ++got;
+            cmds += c.cmd;
+            cmds += ';';
+            if (std::strcmp(c.cmd, "cvar") == 0) {
+                CHECK(std::strcmp(c.args, "r.renderScale 0.75") == 0);
+                client.sendOk("cvar");
+            } else if (std::strcmp(c.cmd, "goto") == 0) {
+                CHECK(std::strcmp(c.args, "1 2 3") == 0);
+                client.sendErr("goto", "khong co nguoi choi");
+            } else if (std::strcmp(c.cmd, "script") == 0) {
+                CHECK(std::strcmp(c.args, "hello.luau") == 0);
+                CHECK(c.payload.size() == std::strlen(src));
+                CHECK(std::memcmp(c.payload.data(), src, c.payload.size()) == 0);
+                client.sendOk("script");
+            }
+        }
+        return got >= 4;
+    }));
+    CHECK(cmds == "cvar;goto;script;ping;");
+    CHECK(client.commandsReceived() == 4);
+    REQUIRE(pumpBoth(2000, [&] { return server.peer(0)->acks >= 2 && server.peer(0)->errors >= 1; }));
+    CHECK(std::strcmp(server.peer(0)->lastLog, "goto khong co nguoi choi") == 0);
+    CHECK(server.framesIn() >= 6); // hello + stat + log + ok cvar + err goto + ok script
+    CHECK(server.framesOut() == 4);
+    // payload qua lon -> tu choi
+    Vector<u8> big;
+    big.resize(kRemoteMaxPayload + 1);
+    CHECK_FALSE(server.send(peerId, "script big", big.span()));
+    // server dung -> client ve Waiting, server bat lai -> client tu noi lai
+    server.stop();
+    CHECK(server.peerCount() == 0);
+    REQUIRE(pumpBoth(2000, [&] { return !client.connected(); }));
+    CHECK(client.enabled());
+    const u16 oldPort = 0;
+    TE_UNUSED(oldPort);
+    client.disconnect();
+    CHECK_FALSE(client.enabled());
+    // lenh toi peer khong ton tai
+    CHECK_FALSE(server.send(99, "ping"));
 }

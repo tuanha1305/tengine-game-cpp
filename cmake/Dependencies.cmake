@@ -337,3 +337,24 @@ add_library(te_monocypher STATIC "${monocypher_SOURCE_DIR}/src/monocypher.c")
 target_include_directories(te_monocypher SYSTEM PUBLIC "${monocypher_SOURCE_DIR}/src")
 set_target_properties(te_monocypher PROPERTIES FOLDER "third_party" POSITION_INDEPENDENT_CODE ON)
 target_compile_options(te_monocypher PRIVATE "$<IF:$<C_COMPILER_ID:MSVC>,/w,-w>")
+
+# ---------------------------------------------------------------------------
+# Dear ImGui (editor desktop, roadmap 64): chi khi build tool tren host desktop. Backend platform = SDL3 cua minh,
+# backend renderer = te::editor ImGuiRhiRenderer (RHI). Khong ap -Werror cua minh len code ho.
+# ---------------------------------------------------------------------------
+if(TE_HOST_DESKTOP AND TE_BUILD_TOOLS)
+  CPMAddPackage(
+    NAME imgui
+    GITHUB_REPOSITORY ocornut/imgui
+    GIT_TAG v1.92.9
+    DOWNLOAD_ONLY YES)
+  add_library(te_imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp ${imgui_SOURCE_DIR}/imgui_demo.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp)
+  target_include_directories(te_imgui SYSTEM PUBLIC "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
+  target_link_libraries(te_imgui PUBLIC SDL3::SDL3-static)
+  target_compile_definitions(te_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
+  target_compile_features(te_imgui PUBLIC cxx_std_17)
+  set_target_properties(te_imgui PROPERTIES FOLDER "third_party")
+endif()

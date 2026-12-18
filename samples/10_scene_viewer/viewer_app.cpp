@@ -5,6 +5,7 @@
 #include <te/core/cvar.h>
 #include <te/core/memory/allocator.h>
 #include <te/platform/platform.h>
+#include <te/platform/platform.h>
 #include <cmath>
 
 #include <te/platform/platform.h>
@@ -280,6 +281,12 @@ bool ViewerApp::initScene(const char* sceneName) {
         }
     }
     if (m_serverHost && m_serverHost[0]) initNet();
+    if (m_remoteHost && m_remotePort) { // device remote toi editor (roadmap 64)
+        const platform::DeviceInfo di = platform::queryDeviceInfo();
+        if (m_remote.connect(m_remoteHost, m_remotePort, m_remoteName, di.platformName)) {
+            TE_LOG_INFO("sample", "remote: noi editor %s:%u (ten '%s')", m_remoteHost, m_remotePort, m_remoteName);
+        }
+    }
     world::CameraComponent cc;
     cc.fovYRad = radians(55.0f);
     cc.nearZ = m_near;
@@ -339,17 +346,48 @@ void ViewerApp::bindInput() {
     m_input.bindTouch(Click, InputSource::TouchTap);
 }
 
-bool ViewerApp::clickToMove(f32 px, f32 py, u32 width, u32 height) {
-    if (!world::valid(m_player) || !m_world.registry().valid(m_player)) return false;
+bool ViewerApp::pickGroundScreen(f32 px, f32 py, u32 width, u32 height, float3& hit) const {
+    if (!world::valid(m_camera) || !m_world.registry().valid(m_camera)) return false;
     const world::WorldTransform& cw = m_world.registry().get<world::WorldTransform>(m_camera);
     const world::CameraComponent& cc = m_world.registry().get<world::CameraComponent>(m_camera);
     const f32 w = static_cast<f32>(width ? width : 1u), h = static_cast<f32>(height ? height : 1u);
     const f32 ndcX = px / w * 2.0f - 1.0f, ndcY = 1.0f - py / h * 2.0f;
     const f32 th = te::tan(cc.fovYRad * 0.5f);
     const float3 dir = normalize(cw.forward() + cw.right() * (ndcX * th * w / h) + cw.up() * (ndcY * th));
+    const bool hasPlayer = world::valid(m_player) && m_world.registry().valid(m_player);
+    const f32 planeY = hasPlayer ? m_world.registry().get<world::LocalTransform>(m_player).position.y : m_rig.target.y;
+    return m_world.pickGround(cw.position(), dir, 2000.0f, hit, planeY);
+}
+
+void ViewerApp::focusCamera(float3 target) {
+    m_rig.target = target;
+    m_autoRotate = false;
+}
+
+bool ViewerApp::gotoPosition(float3 p) {
+    if (!world::valid(m_player) || !m_world.registry().valid(m_player)) return false;
+    return m_world.moveTo(m_player, p);
+}
+
+bool ViewerApp::runScriptFile(const char* path) {
+    if (!m_script.isInitialized() || !path || !path[0]) return false;
+    const char* stem = std::strrchr(path, '/');
+    const char* stem2 = std::strrchr(path, '\\');
+    if (stem2 && (!stem || stem2 > stem)) stem = stem2;
+    char name[96];
+    std::snprintf(name, sizeof(name), "file:%s", stem ? stem + 1 : path);
+    if (!m_script.watchSource(name, path).isValid()) {
+        TE_LOG_WARN("sample", "script: '%s' loi: %s", path, m_script.lastError());
+        return false;
+    }
+    return true;
+}
+
+bool ViewerApp::clickToMove(f32 px, f32 py, u32 width, u32 height) {
+    if (!world::valid(m_player) || !m_world.registry().valid(m_player)) return false;
     const float3 playerPos = m_world.registry().get<world::LocalTransform>(m_player).position;
     float3 hit;
-    if (!m_world.pickGround(cw.position(), dir, 2000.0f, hit, playerPos.y)) {
+    if (!pickGroundScreen(px, py, width, height, hit)) {
         TE_LOG_INFO("sample", "click (%.0f, %.0f): khong trung dat", static_cast<f64>(px), static_cast<f64>(py));
         return false;
     }
@@ -383,6 +421,8 @@ void ViewerApp::shutdown() {
     soakReport();
     m_dev->waitIdle();
     m_script.shutdown(); // truoc world/audio/ui: script dang giu con tro
+    m_remote.disconnect();
+    m_combat.shutdown();
     m_mmo.shutdown();    // despawn entity mang (can world con song)
     m_net.shutdown();
     m_vfx.shutdown();
@@ -558,6 +598,8 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     const bool hasPlayer = world::valid(m_player) && m_world.registry().valid(m_player);
     if (uiCaptured) {
         // UI da xu ly
+    } else if (m_input.pressed(Click) && m_clickHook && m_clickHook(m_clickUser, m_input.state(Click).x, m_input.state(Click).y)) {
+        // editor da dung click (dat object)
     } else if (hasPlayer && m_input.pressed(Click)) {
         clickToMove(m_input.state(Click).x, m_input.state(Click).y, width, height);
     } else if (m_input.pressed(ToggleAutoRotate)) {
@@ -617,6 +659,8 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     if (m_script.isInitialized()) m_script.update(dt); // hook "update" truoc world: lenh di chuyen ap dung frame nay
     m_world.update(dt);
     if (m_net.isInitialized()) updateNet(dt); // sau world: gui vi tri du doan cua frame nay, dat entity tu xa
+    if (m_remote.enabled()) updateRemote(dt);
+    if (m_placementsPath && !m_placementsDone && m_renderer.isSceneReady()) loadPlacements();
     if (hasPlayer && !m_rig.walk) { // camera theo nguoi choi (sau khi world di chuyen)
         m_rig.target = m_world.registry().get<world::LocalTransform>(m_player).position + float3(0.0f, 1.5f, 0.0f);
     }
@@ -659,6 +703,9 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
         screen.height = height;
         screen.preRotation = preRot;
     }
+    m_lastScreen = screen;
+    m_lastW = width;
+    m_lastH = height;
     markGpu(3); // xong vfx (+ blit)
     if (m_debug.isInitialized() && (m_hud || m_debugShapes)) {
         drawHud(width, height, dt);
@@ -1091,6 +1138,113 @@ void ViewerApp::initNet() {
     if (m_script.isInitialized()) m_combat.attachScript(&m_script);
     TE_LOG_INFO("sample", "net: ket noi %s:%u, account '%s'; Tab = doi muc tieu, 1/2/3 = ky nang", m_serverHost, m_serverPort,
                 m_account);
+}
+
+bool ViewerApp::connectServer(const char* host, u16 port, const char* account, bool tcp) {
+    if (!host || !host[0]) return false;
+    disconnectServer();
+    std::snprintf(m_serverHostBuf, sizeof(m_serverHostBuf), "%s", host);
+    std::snprintf(m_accountBuf, sizeof(m_accountBuf), "%s", account && account[0] ? account : "viewer");
+    m_serverHost = m_serverHostBuf;
+    m_serverPort = port;
+    m_serverTcp = tcp;
+    m_account = m_accountBuf;
+    initNet();
+    return m_net.isInitialized() && m_mmo.stage() != framework::MmoStage::Idle;
+}
+
+void ViewerApp::disconnectServer() {
+    if (!m_net.isInitialized()) return;
+    m_combat.shutdown();
+    m_mmo.shutdown(); // despawn entity mang qua bridge
+    m_net.shutdown();
+    m_damageNumbers.clear();
+    TE_LOG_INFO("sample", "net: da ngat");
+}
+
+void ViewerApp::loadPlacements() {
+    m_placementsDone = true;
+    if (!m_placements.load(m_placementsPath)) {
+        TE_LOG_WARN("sample", "placements: khong doc duoc '%s'", m_placementsPath);
+        return;
+    }
+    u32 ok = 0;
+    for (const framework::Placement& p : m_placements.items) {
+        world::LocalTransform lt;
+        lt.position = p.pos;
+        lt.rotation = quat::fromAxisAngle(float3::unitY(), p.yaw);
+        lt.scale = float3(p.scale, p.scale, p.scale);
+        if (!m_res.hasAsset(p.sceneId()) && m_useManifest) m_res.mountScenePaks(p.sceneId());
+        const world::Entity e = m_world.addSceneEntity(p.name[0] ? p.name : p.scene, p.sceneId(), lt);
+        m_placed.pushBack(e);
+        if (world::valid(e)) ++ok;
+    }
+    TE_LOG_INFO("sample", "placements '%s' (zone %s): %u/%u object dat them (%u dong bo qua)", m_placementsPath, m_placements.zone, ok,
+                static_cast<u32>(m_placements.items.size()), m_placements.skipped);
+}
+
+void ViewerApp::sendRemoteStat() {
+    char line[320];
+    const renderer::SceneRenderStats& rs = m_renderer.stats();
+    std::snprintf(line, sizeof(line), "ms=%.1f fps=%.0f draw=%u visible=%u/%u tri=%llu ent=%u rss=%llu net=%s rtt=%u script_err=%u",
+                  static_cast<f64>(m_frameMsSmooth), m_frameMsSmooth > 0.0f ? 1000.0 / static_cast<f64>(m_frameMsSmooth) : 0.0, rs.drawCalls,
+                  rs.visible, rs.renderables, static_cast<unsigned long long>(rs.triangles), m_world.stats().entities,
+                  static_cast<unsigned long long>(m_rssNow >> 20), framework::mmoStageName(m_mmo.stage()), m_mmo.stats().rttMs,
+                  m_script.isInitialized() ? m_script.stats().errors : 0u);
+    m_remote.sendStat(line);
+}
+
+void ViewerApp::updateRemote(f32 dt) {
+    const u64 nowMs = net::nowMs();
+    m_remote.update(nowMs);
+    if (!m_remote.connected()) return;
+    m_remoteStatAccum += dt;
+    if (m_remoteStatAccum >= 1.0f) {
+        m_remoteStatAccum = 0.0f;
+        sendRemoteStat();
+    }
+    framework::RemoteCommand c;
+    while (m_remote.poll(c)) {
+        ++m_remoteCmds;
+        if (std::strcmp(c.cmd, "cvar") == 0) {
+            char name[64] = {}, value[64] = {};
+            if (std::sscanf(c.args, "%63s %63s", name, value) == 2 && CVarRegistry::set(name, value)) {
+                TE_LOG_INFO("sample", "remote: cvar %s = %s", name, value);
+                m_remote.sendOk("cvar");
+            } else {
+                m_remote.sendErr("cvar", c.args);
+            }
+        } else if (std::strcmp(c.cmd, "goto") == 0) {
+            float x = 0, y = 0, z = 0;
+            if (std::sscanf(c.args, "%f %f %f", &x, &y, &z) == 3 && gotoPosition(float3(x, y, z))) m_remote.sendOk("goto");
+            else m_remote.sendErr("goto", "khong co duong / khong co nguoi choi");
+        } else if (std::strcmp(c.cmd, "script") == 0) {
+            if (m_script.isInitialized() && !c.payload.empty()) {
+                char name[96];
+                std::snprintf(name, sizeof(name), "remote:%s", c.args[0] ? c.args : "script");
+                const bool ok = m_script.runSource(name, reinterpret_cast<const char*>(c.payload.data()), c.payload.size()).isValid();
+                TE_LOG_INFO("sample", "remote: script '%s' (%u byte): %s", c.args, static_cast<u32>(c.payload.size()), ok ? "ok" : m_script.lastError());
+                if (ok) m_remote.sendOk("script");
+                else m_remote.sendErr("script", m_script.lastError());
+            } else {
+                m_remote.sendErr("script", "khong co script system / rong");
+            }
+        } else if (std::strcmp(c.cmd, "reload") == 0) {
+            u32 n = 0;
+            for (u32 i = 0; i < m_res.pakCount(); ++i) n += m_res.reloadPak(i) ? 1u : 0u;
+            TE_LOG_INFO("sample", "remote: reload %u/%u pak", n, m_res.pakCount());
+            m_remote.sendOk("reload");
+        } else if (std::strcmp(c.cmd, "hud") == 0) {
+            m_hud = !m_hud;
+            m_remote.sendOk("hud");
+        } else if (std::strcmp(c.cmd, "stat") == 0) {
+            sendRemoteStat();
+        } else if (std::strcmp(c.cmd, "ping") == 0) {
+            m_remote.sendOk("ping");
+        } else {
+            m_remote.sendErr(c.cmd, "lenh la");
+        }
+    }
 }
 
 void ViewerApp::updateNet(f32 dt) {

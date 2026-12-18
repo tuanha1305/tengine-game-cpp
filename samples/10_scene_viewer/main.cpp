@@ -26,12 +26,17 @@
 //      [--script <file.luau>] (chay file Luau ngoai, hot-reload khi file doi; module "scripts/viewer" trong pak luon tu nap)
 //      [--server host[:port]] [--account <ten>] [--tcp] (ket noi te_devserver: nguoi choi gui MoveInput 20 Hz, entity khac noi suy;
 //       --tcp bo KCP noi TCP thang; Tab = doi muc tieu, 1/2/3 = cast ky nang; scripts/combat.luau dinh nghia ky nang + VFX)
+//      [--placements <file>] (bang dat object cua editor, framework/placements.h) [--remote host[:7790]] (noi te_editor: stat/cvar/goto/script)
+//      te_editor (tools/editor, cung CLI): them panel ImGui (F10), DevServer trong tien trinh, device remote
 //      [--no-ui] (tat te::ui; mac dinh mo man hinh "ui/viewer" + font "fonts/default" neu pak co: cook --ui samples/10_scene_viewer/ui --font <ttf>)
 //      [--no-vfx] [--vfx-half 0|1|2] (hat ve 1/2 do phan giai: tat/bat/tu dong theo fill) [--vfx-budget F] (ngan sach fill, so lan man hinh; mac dinh 2)
 // Phim: chuot trai keo = xoay, click = di toi, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo,
 //       F2 = clip, F3 = debug view, F4 = HUD, F5 = hinh debug.
 #include "sample_util.h"
 #include "viewer_app.h"
+#if TE_EDITOR
+#include <te/editor/editor.h>
+#endif
 
 #include <te/core/analytics.h>
 #include <te/core/crash.h>
@@ -96,6 +101,10 @@ int main(int argc, char** argv) {
     bool hud = true, shapes = true, audioOn = true;
     bool crashTest = false;
     const char* scriptPath = nullptr;
+    const char* placementsPath = nullptr; // --placements <file> (bang dat object cua editor)
+    const char* remoteHost = nullptr;     // --remote host[:port] (RemoteClient toi te_editor)
+    te::u16 remotePort = te::framework::kRemoteDefaultPort;
+    char remoteBuf[128] = {};
     const char* serverHost = nullptr;
     u16 serverPort = 7777;
     const char* account = nullptr;
@@ -211,6 +220,15 @@ int main(int argc, char** argv) {
             hud = false;
         } else if (std::strcmp(argv[i], "--no-audio") == 0) {
             audioOn = false;
+        } else if (std::strcmp(argv[i], "--placements") == 0 && i + 1 < argc) {
+            placementsPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--remote") == 0 && i + 1 < argc) {
+            std::snprintf(remoteBuf, sizeof(remoteBuf), "%s", argv[++i]);
+            if (char* colon = std::strrchr(remoteBuf, ':')) {
+                *colon = '\0';
+                remotePort = static_cast<te::u16>(std::atoi(colon + 1));
+            }
+            remoteHost = remoteBuf;
         } else if (std::strcmp(argv[i], "--script") == 0 && i + 1 < argc) {
             scriptPath = argv[++i];
         } else if (std::strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
@@ -293,6 +311,10 @@ int main(int argc, char** argv) {
     app.setAudio(audioOn);
     app.setScript(scriptPath);
     if (serverHost) app.setServer(serverHost, serverPort, account, serverTcp);
+    if (remoteHost) app.setRemote(remoteHost, remotePort, "desktop");
+#if !TE_EDITOR
+    if (placementsPath) app.setPlacements(placementsPath); // te_editor: EditorHost giu bang va dat (sua/luu duoc)
+#endif
     app.setUi(uiOn);
     app.setVfx(vfxOn, static_cast<u8>(vfxHalf < 0 ? 0 : vfxHalf > 2 ? 2 : vfxHalf), vfxBudget);
     const bool ok = manifestPath ? app.initWithManifest(dev, manifestPath, sceneName)
@@ -302,6 +324,39 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+#if TE_EDITOR
+    // Editor ImGui (roadmap 64): cung runtime, panel ve len swapchain sau UI cua app. F10 an/hien.
+    te::editor::EditorHost editor;
+    {
+        te::editor::EditorConfig ec;
+        ec.zoneName = sceneName;
+        ec.placementsPath = placementsPath;
+        ec.devServerPort = 7788;
+        ec.uiScale = window.pixelHeight() >= 1400 ? 1.5f : 1.0f;
+        if (!editor.init(window, dev, ec)) {
+            TE_LOG_WARN("sample", "editor: khong khoi tao duoc ImGui -> chay nhu viewer");
+        }
+    }
+    struct EditorGlue { // callback EditorContext -> ViewerApp
+        ViewerApp* app;
+        platform::Window* win;
+        static bool connect(void* u, const char* host, te::u16 port, const char* acc, bool tcp) {
+            return static_cast<EditorGlue*>(u)->app->connectServer(host, port, acc, tcp);
+        }
+        static void disconnect(void* u) { static_cast<EditorGlue*>(u)->app->disconnectServer(); }
+        static bool pick(void* u, f32 px, f32 py, float3& hit) {
+            auto* g = static_cast<EditorGlue*>(u);
+            return g->app->pickGroundScreen(px, py, g->app->lastWidth(), g->app->lastHeight(), hit);
+        }
+        static void focus(void* u, float3 t) { static_cast<EditorGlue*>(u)->app->focusCamera(t); }
+        static void gotoPos(void* u, float3 p) { static_cast<EditorGlue*>(u)->app->gotoPosition(p); }
+        static bool runScript(void* u, const char* path) { return static_cast<EditorGlue*>(u)->app->runScriptFile(path); }
+        static bool click(void* u, f32 px, f32 py) { return static_cast<EditorGlue*>(u)->editorHost->handleViewportClick(px, py); }
+        te::editor::EditorHost* editorHost;
+    } glue{&app, &window, &editor};
+    if (editor.isInitialized()) app.setClickHook(&EditorGlue::click, &glue);
+    bool placementsSpawned = false;
+#endif
     FrameClock clock;
     clock.start();
     Stopwatch titleSw;
@@ -322,7 +377,39 @@ int main(int argc, char** argv) {
         vi.keys = &window.input();
         vi.startWalk = startWalk;
         startWalk = false;
+#if TE_EDITOR
+        if (editor.isInitialized()) {
+            te::editor::EditorContext ec;
+            ec.world = &app.world();
+            ec.renderer = &app.renderer();
+            ec.res = &app.resources();
+            ec.script = &app.script();
+            ec.mmo = &app.mmo();
+            ec.combat = &app.combat();
+            ec.camera = app.cameraEntity();
+            ec.player = app.playerEntity();
+            ec.frameMs = app.frameMs();
+            ec.user = &glue;
+            ec.connectServer = &EditorGlue::connect;
+            ec.disconnectServer = &EditorGlue::disconnect;
+            ec.pickGround = &EditorGlue::pick;
+            ec.focus = &EditorGlue::focus;
+            ec.gotoPos = &EditorGlue::gotoPos;
+            ec.runScriptFile = &EditorGlue::runScript;
+            editor.setContext(ec);
+            editor.update(te::net::nowMs()); // DevServer trong tien trinh + RemoteServer truoc app (MmoClient nhan snapshot moi)
+            editor.beginFrame(dt);
+            if (!placementsSpawned && app.sceneReady()) {
+                placementsSpawned = true;
+                const te::u32 n = editor.spawnPlacements();
+                if (n) TE_LOG_INFO("sample", "editor: dat %u object tu placements", n);
+            }
+        }
+#endif
         app.render(window.pixelWidth(), window.pixelHeight(), dt, static_cast<f32>(clock.elapsed), vi);
+#if TE_EDITOR
+        if (editor.isInitialized()) editor.endFrame(app.screenTarget());
+#endif
         if (screenshotPath && clock.frameIndex == screenshotFrame) {
             app.saveScreenshotPpm(screenshotPath);
         }
@@ -346,6 +433,9 @@ int main(int argc, char** argv) {
             break;
         }
     }
+#if TE_EDITOR
+    editor.shutdown(); // truoc app: go hook window + ImGui truoc khi device/app di
+#endif
     app.shutdown();
     host.shutdown();
     TE_LOG_INFO("sample", "done: %llu frame", static_cast<unsigned long long>(clock.frameIndex));

@@ -33,7 +33,15 @@ public:
     u32 pixelWidth() const noexcept { return m_pixelWidth; } // drawable (HiDPI)
     u32 pixelHeight() const noexcept { return m_pixelHeight; }
     void* nativeHandle() const; // HWND / NSWindow* / X11 Window
+    void* sdlWindow() const noexcept { return m_window; } // SDL_Window* (editor: backend ImGui SDL3)
     void setTitle(const char* title);
+    // Hook nhan moi SDL_Event tho truoc khi Window xu ly (editor: ImGui). Tra ve true = da nuot (Window bo qua su kien
+    // chuot/phim do; su kien cua so (resize/quit) van duoc xu ly).
+    using EventHook = bool (*)(const void* sdlEvent, void* user);
+    void setEventHook(EventHook hook, void* user) noexcept {
+        m_hook = hook;
+        m_hookUser = user;
+    }
 
     // Vulkan
     Span<const char* const> vulkanInstanceExtensions() const;
@@ -56,6 +64,8 @@ private:
     void* m_metalView = nullptr; // SDL_MetalView
     void* m_glContext = nullptr; // SDL_GLContext
     InputState m_input;
+    EventHook m_hook = nullptr;
+    void* m_hookUser = nullptr;
     u32 m_width = 0, m_height = 0, m_pixelWidth = 0, m_pixelHeight = 0;
 };
 

@@ -72,3 +72,6 @@ cache/cooker/
 te_pipeline_cache.bin
 te_crash.txt
 te_analytics.jsonl
+
+# Dear ImGui layout cua te_editor
+te_editor.ini

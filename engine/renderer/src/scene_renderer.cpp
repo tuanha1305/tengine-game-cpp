@@ -852,6 +852,9 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
                         gm.tmpl == MaterialTemplate::Unlit || gm.tmpl == MaterialTemplate::Additive ? 1.0f : 0.0f,
                         texIdx == ~0u ? 1.0f : 0.0f, gm.tmpl == MaterialTemplate::Water ? 2.0f : splat ? 1.0f : 0.0f);
     ubo.tiling = mh.layerTiling;
+    gm.uboBaseColor = ubo.baseColor;
+    gm.uboParams = ubo.params;
+    gm.uboTiling = ubo.tiling;
     BufferDesc bd;
     bd.size = m_materialUboStride;
     bd.usage = BufferUsage::Uniform | BufferUsage::TransferDst;
@@ -3625,6 +3628,90 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     m_stats.probedInstances = probed;
     m_stats.recordMs = sw.elapsedMs() - m_stats.shadowMs;
     m_slot = (m_slot + 1) % static_cast<u32>(m_slots.size());
+}
+
+
+// ---------------------------------------------------------------------------
+// Editor: tham so material (roadmap 64)
+// ---------------------------------------------------------------------------
+bool SceneRenderer::materialParams(AssetId id, MaterialParams& out) const noexcept {
+    const u32* pi = m_materialIndex.find(id);
+    if (!pi || *pi >= m_materials.size() || !m_materials[*pi].alive) return false;
+    const GpuMaterial& gm = m_materials[*pi];
+    out.baseColor = gm.uboBaseColor;
+    out.alphaCutoff = gm.uboParams.x;
+    out.layerTiling = gm.uboTiling;
+    out.alphaTest = gm.alphaTest;
+    out.unlit = gm.uboParams.y > 0.5f;
+    out.splat = gm.splat;
+    out.water = gm.tmpl == MaterialTemplate::Water;
+    return true;
+}
+
+bool SceneRenderer::setMaterialParams(AssetId id, const MaterialParams& p) {
+    const u32* pi = m_materialIndex.find(id);
+    if (!pi || *pi >= m_materials.size() || !m_materials[*pi].alive || !m_dev) return false;
+    GpuMaterial& gm = m_materials[*pi];
+    gm.uboBaseColor = p.baseColor;
+    if (gm.alphaTest) gm.uboParams.x = p.alphaCutoff > 0.0f ? p.alphaCutoff : 0.5f;
+    gm.uboTiling = p.layerTiling;
+    MaterialUbo ubo;
+    ubo.baseColor = gm.uboBaseColor;
+    ubo.params = gm.uboParams;
+    ubo.tiling = gm.uboTiling;
+    // Buffer moi + bind group moi (buffer cu co the dang duoc GPU doc; backend huy tre theo frame).
+    BufferDesc bd;
+    bd.size = m_materialUboStride;
+    bd.usage = BufferUsage::Uniform | BufferUsage::TransferDst;
+    bd.debugName = "scene_material_ubo";
+    const BufferHandle nb = m_dev->createBuffer(bd, Span<const u8>(reinterpret_cast<const u8*>(&ubo), sizeof(ubo)));
+    if (!nb.isValid()) return false;
+    auto texOf = [&](u32 idx) { return idx == ~0u || idx >= m_textures.size() || !m_textures[idx].tex.isValid() ? m_whiteTexture : m_textures[idx].tex; };
+    BindGroupEntry e[7];
+    e[0].binding = 0;
+    e[0].texture = texOf(gm.textures[0]);
+    e[1].binding = 1;
+    e[1].sampler = m_sampler;
+    e[2].binding = 2;
+    e[2].buffer = nb;
+    e[2].bufferRange = sizeof(MaterialUbo);
+    for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
+        e[3 + k].binding = 3 + k;
+        e[3 + k].texture = gm.splat ? texOf(gm.textures[1 + k]) : m_whiteTexture;
+    }
+    BindGroupDesc gd;
+    gd.layout = m_materialLayout;
+    gd.entries = Span<const BindGroupEntry>(e, 7);
+    gd.debugName = "scene_material_edit";
+    const BindGroupHandle ng = m_dev->createBindGroup(gd);
+    if (!ng.isValid()) {
+        m_dev->destroyBuffer(nb);
+        return false;
+    }
+    if (gm.group.isValid()) m_dev->destroyBindGroup(gm.group);
+    if (gm.ubo.isValid()) m_dev->destroyBuffer(gm.ubo);
+    gm.group = ng;
+    gm.ubo = nb;
+    return true;
+}
+
+u32 SceneRenderer::forEachMaterial(MaterialVisitFn fn, void* user) const {
+    u32 n = 0;
+    for (const GpuMaterial& gm : m_materials) {
+        if (!gm.alive) continue;
+        ++n;
+        if (!fn) continue;
+        MaterialParams p;
+        p.baseColor = gm.uboBaseColor;
+        p.alphaCutoff = gm.uboParams.x;
+        p.layerTiling = gm.uboTiling;
+        p.alphaTest = gm.alphaTest;
+        p.unlit = gm.uboParams.y > 0.5f;
+        p.splat = gm.splat;
+        p.water = gm.tmpl == MaterialTemplate::Water;
+        fn(gm.id, p, user);
+    }
+    return n;
 }
 
 } // namespace te::renderer

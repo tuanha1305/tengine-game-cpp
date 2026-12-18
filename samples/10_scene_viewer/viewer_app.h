@@ -5,6 +5,8 @@
 #include <te/core/core.h>
 #include <te/framework/combat.h>
 #include <te/framework/mmo_client.h>
+#include <te/framework/placements.h>
+#include <te/framework/remote.h>
 #include <te/net/net.h>
 #include <te/platform/input.h>
 #include <te/platform/touch.h>
@@ -103,6 +105,40 @@ public:
         m_goto = p;
         m_hasGoto = true;
     }
+    // Editor/remote (roadmap 64)
+    void setPlacements(const char* path) { m_placementsPath = path; } // bang dat object (framework/placements.h) nap khi zone san sang
+    void setRemote(const char* host, te::u16 port, const char* name) { // RemoteClient toi editor (cvar/goto/script/reload)
+        m_remoteHost = host;
+        m_remotePort = port;
+        m_remoteName = name;
+    }
+    // Noi/ngat server luc dang chay (play-in-editor). connectServer sao chep chuoi.
+    bool connectServer(const char* host, te::u16 port, const char* account, bool tcp);
+    void disconnectServer();
+    bool pickGroundScreen(te::f32 px, te::f32 py, te::u32 width, te::u32 height, te::float3& hit) const; // tia tu man hinh
+    void focusCamera(te::float3 target);
+    bool gotoPosition(te::float3 p);
+    bool runScriptFile(const char* path); // bien dich + chay file Luau (hot-reload theo mtime)
+    // Hook click trai trong viewport (truoc click-to-move): tra true = da dung (editor dat object)
+    using ClickHook = bool (*)(void* user, te::f32 px, te::f32 py);
+    void setClickHook(ClickHook hook, void* user) {
+        m_clickHook = hook;
+        m_clickUser = user;
+    }
+    te::world::WorldSystem& world() { return m_world; }
+    te::renderer::SceneRenderer& renderer() { return m_renderer; }
+    te::resource::ResourceSystem& resources() { return m_res; }
+    te::script::ScriptSystem& script() { return m_script; }
+    te::framework::MmoClient& mmo() { return m_mmo; }
+    te::framework::CombatClient& combat() { return m_combat; }
+    te::world::Entity cameraEntity() const { return m_camera; }
+    te::world::Entity playerEntity() const { return m_player; }
+    te::f32 frameMs() const { return m_frameMsSmooth; }
+    bool sceneReady() const { return m_readyLogged; }
+    te::u32 lastWidth() const { return m_lastW; }
+    te::u32 lastHeight() const { return m_lastH; }
+    const te::renderer::SceneRenderTarget& screenTarget() const { return m_lastScreen; } // swapchain + pre-rotation cua frame vua ve
+
     bool init(te::rhi::Device* dev, te::Span<const char* const> pakPaths, const char* sceneName);
     // Manifest bo pak theo zone: chi mount pak ma zone can; --scene2 mount them pak zone 2 va go pak zone 1.
     bool initWithManifest(te::rhi::Device* dev, const char* manifestPath, const char* sceneName);
@@ -238,6 +274,26 @@ private:
     NetBridge m_bridge;
     te::f32 m_netSendAccum = 0.0f;
     te::u32 m_netSnapsY = 0;
+    char m_serverHostBuf[128] = {};
+    char m_accountBuf[64] = {};
+    ClickHook m_clickHook = nullptr;
+    void* m_clickUser = nullptr;
+    te::renderer::SceneRenderTarget m_lastScreen;
+    te::u32 m_lastW = 0, m_lastH = 0;
+    // placements + remote
+    const char* m_placementsPath = nullptr;
+    bool m_placementsDone = false;
+    te::framework::PlacementTable m_placements;
+    te::Vector<te::world::Entity> m_placed;
+    const char* m_remoteHost = nullptr;
+    te::u16 m_remotePort = 0;
+    const char* m_remoteName = "viewer";
+    te::framework::RemoteClient m_remote;
+    te::f32 m_remoteStatAccum = 0.0f;
+    te::u32 m_remoteCmds = 0;
+    void updateRemote(te::f32 dt);
+    void sendRemoteStat();
+    void loadPlacements();
     te::float3 m_goto;
     bool m_hasGoto = false;
     te::u32 m_frame = 0;
