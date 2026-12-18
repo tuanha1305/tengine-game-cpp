@@ -127,18 +127,24 @@ if(recastnavigation_ADDED)
 endif()
 
 # ---------------------------------------------------------------------------
-# Tool offline (cooker): cgltf (header-only), stb_image (header-only), meshoptimizer.
+# stb (header-only, moi platform): stb_image cho cooker, stb_easy_font cho debug overlay cua renderer.
+# ---------------------------------------------------------------------------
+CPMAddPackage(
+  NAME stb
+  GITHUB_REPOSITORY nothings/stb
+  GIT_TAG 5c205738c191bcb0abc65c4febfa9bd25ff35234
+  DOWNLOAD_ONLY YES)
+add_library(te_stb INTERFACE)
+target_include_directories(te_stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
+
+# ---------------------------------------------------------------------------
+# Tool offline (cooker): cgltf (header-only), meshoptimizer.
 # ---------------------------------------------------------------------------
 if(TE_BUILD_TOOLS AND TE_HOST_DESKTOP)
   CPMAddPackage(
     NAME cgltf
     GITHUB_REPOSITORY jkuhlmann/cgltf
     GIT_TAG v1.14
-    DOWNLOAD_ONLY YES)
-  CPMAddPackage(
-    NAME stb
-    GITHUB_REPOSITORY nothings/stb
-    GIT_TAG 5c205738c191bcb0abc65c4febfa9bd25ff35234
     DOWNLOAD_ONLY YES)
   CPMAddPackage(
     NAME meshoptimizer
@@ -149,8 +155,6 @@ if(TE_BUILD_TOOLS AND TE_HOST_DESKTOP)
             "MESHOPT_INSTALL OFF")
   add_library(te_cgltf INTERFACE)
   target_include_directories(te_cgltf SYSTEM INTERFACE "${cgltf_SOURCE_DIR}")
-  add_library(te_stb INTERFACE)
-  target_include_directories(te_stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
   if(TARGET meshoptimizer)
     set_target_properties(meshoptimizer PROPERTIES FOLDER "third_party")
   endif()

@@ -1,5 +1,6 @@
 #include <te/renderer/scene_renderer.h>
 
+#include <te/core/cvar.h>
 #include <te/resource/asset_views.h>
 #include <te/resource/texture_decode.h>
 
@@ -19,6 +20,10 @@
 #include <utility>
 
 namespace te::renderer {
+
+// r.debugView: 0 tat, 1 normal, 2 albedo, 3 uv, 4 chi anh sang, 5 LOD, 6 HLOD proxy (scene.frag)
+static CVarInt g_cvDebugView("r.debugView", 0, "Debug view cua SceneRenderer (0 tat, 1 normal, 2 albedo, 3 uv, 4 anh sang, 5 LOD, 6 HLOD)", CVar_Cheat);
+
 
 using namespace te::rhi;
 using namespace te::resource;
@@ -2576,7 +2581,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         fu.lightDir = float4(normalize(light.lightDir), light.lightIntensity);
         fu.skyColor = float4(light.skyColor, light.ambientScale);
         fu.groundColor = float4(light.groundColor, 0.0f);
-        fu.params = float4(timeSec, 0, 0, 0);
+        fu.params = float4(timeSec, static_cast<f32>(g_cvDebugView.get()), 0, 0);
         void* p = dev->mapBuffer(slot.frameUbo);
         std::memcpy(p, &fu, sizeof(fu));
         dev->unmapBuffer(slot.frameUbo);
@@ -2635,6 +2640,8 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         d.normal[0] = r.normal.r[0];
         d.normal[1] = r.normal.r[1];
         d.normal[2] = r.normal.r[2];
+        d.normal[1].w = static_cast<f32>(it.lod); // debug view LOD
+        d.normal[2].w = r.hlod ? 1.0f : 0.0f;     // debug view HLOD
         if (r.sky) { // di theo camera (skybox Unity la camera-relative); shader ep depth = xa vo cuc
             d.world[0].w += cam.position.x;
             d.world[1].w += cam.position.y;

@@ -1,5 +1,7 @@
 #include "viewer_app.h"
 
+#include <te/core/cvar.h>
+
 #include <te/platform/platform.h>
 
 #include <cstdio>
@@ -7,6 +9,14 @@
 
 using namespace te;
 using namespace te::rhi;
+
+namespace {
+const char* debugViewName(i32 v) {
+    static const char* names[] = {"tat", "normal", "albedo", "uv", "anh sang", "LOD", "HLOD"};
+    return v >= 0 && v < 7 ? names[v] : "?";
+}
+} // namespace
+
 
 bool ViewerApp::initResources() {
     JobSystem::Config jc; // auto: hardware_concurrency - 2, toi da 6
@@ -100,6 +110,10 @@ bool ViewerApp::initScene(const char* sceneName) {
     cfg.hlodDistanceScale = m_hlodScale > 0.0f ? m_hlodScale : 1.0f;
     if (!m_renderer.init(dev, &m_res, cfg)) {
         return false;
+    }
+    if (!m_debug.init(dev, cfg.framesInFlight)) {
+        TE_LOG_WARN("sample", "debug overlay: khong khoi tao duoc -> tat HUD");
+        m_hud = m_debugShapes = false;
     }
     if (!m_world.init(world::WorldConfig{})) {
         return false;
@@ -217,6 +231,9 @@ void ViewerApp::bindInput() {
     m_input.bindKey(ToggleAutoRotate, KeyCode::Space);
     m_input.bindKey(ToggleWalk, KeyCode::F1);
     m_input.bindKey(NextAnim, KeyCode::F2);
+    m_input.bindKey(CycleDebugView, KeyCode::F3);
+    m_input.bindKey(ToggleHud, KeyCode::F4);
+    m_input.bindKey(ToggleShapes, KeyCode::F5);
     m_input.bindTouch(OrbitX, InputSource::TouchDragX, -5.0f); // keo het chieu ngang ~ 290 do
     m_input.bindTouch(OrbitY, InputSource::TouchDragY, 3.0f);
     m_input.bindTouch(Zoom, InputSource::TouchPinch, 10.0f);      // pinch 10% ~ 1 nac lan chuot
@@ -271,6 +288,7 @@ void ViewerApp::shutdown() {
     }
     m_dev->waitIdle();
     m_world.shutdown(); // go NPC + scene entity khoi renderer
+    m_debug.shutdown();
     m_renderer.shutdown();
     if (m_depth.isValid()) {
         m_dev->destroyTexture(m_depth);
@@ -331,6 +349,15 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     if (m_input.pressed(NextAnim)) {
         playClip(m_clipCursor + 1);
     }
+    if (m_input.pressed(CycleDebugView)) {
+        CVar* cv = CVarRegistry::find("r.debugView");
+        if (cv) {
+            cv->setInt((cv->asInt() + 1) % 7);
+            TE_LOG_INFO("sample", "debug view %d (%s)", cv->asInt(), debugViewName(cv->asInt()));
+        }
+    }
+    if (m_input.pressed(ToggleHud)) m_hud = !m_hud;
+    if (m_input.pressed(ToggleShapes)) m_debugShapes = !m_debugShapes;
     if (m_input.pressed(ToggleWalk) || in.startWalk) {
         m_rig.walk = !m_rig.walk;
         if (m_rig.walk) { // tam mat ~ giua chieu cao canh (chua co raycast dia hinh; Q/E chinh do cao qua zoom)
@@ -363,6 +390,10 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     rt.height = height;
     rt.preRotation = surfaceRotationMatrix(m_dev->surfaceTransform());
     m_renderer.render(rt, cam, m_renderer.defaultLighting(), timeSec);
+    if (m_debug.isInitialized() && (m_hud || m_debugShapes)) {
+        drawHud(width, height, dt);
+        m_debug.render(rt, cam);
+    }
     ++m_framesSinceRequest;
     if (m_scene2) { // demo streaming zone: them zone ke, roi go zone dau -> cache LRU
         if (m_framesSinceRequest == 60) {
@@ -413,6 +444,77 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
                     static_cast<double>(rs.bytesCompressed) / 1e6, static_cast<double>(rs.bytesLoaded) / 1e6,
                     static_cast<double>(m_rssBefore) / 1e6,
                     static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
+    }
+}
+
+void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
+    using renderer::DebugDraw;
+    const f32 frameMs = dt * 1000.0f;
+    m_frameMsSmooth = m_frameMsSmooth <= 0.0f ? frameMs : m_frameMsSmooth * 0.95f + frameMs * 0.05f;
+    const bool hasPlayer = world::valid(m_player) && m_world.registry().valid(m_player);
+    if (m_debugShapes && hasPlayer) {
+        const float3 p = m_world.registry().get<world::LocalTransform>(m_player).position;
+        const world::CharacterBody& body = m_world.registry().get<world::CharacterBody>(m_player);
+        const world::NavAgent& ag = m_world.registry().get<world::NavAgent>(m_player);
+        m_debug.capsule(p, body.radius, body.height, DebugDraw::rgba(80, 255, 120));
+        if (ag.moving()) {
+            float3 pts[world::NavAgent::kMaxWaypoints + 1];
+            u32 n = 0;
+            pts[n++] = p;
+            for (u32 i = ag.cursor; i < ag.count && n < world::NavAgent::kMaxWaypoints + 1; ++i) {
+                pts[n++] = ag.waypoints[i];
+            }
+            m_debug.path(Span<const float3>(pts, n), DebugDraw::rgba(255, 220, 60));
+        }
+    }
+    if (!m_hud) {
+        return;
+    }
+    const renderer::SceneRenderStats& s = m_renderer.stats();
+    const f32 scale = height >= 1000 ? 2.0f : 1.0f; // Android 1080p: chu to gap doi
+    const f32 lh = DebugDraw::lineHeight(scale) + 2.0f * scale;
+    const f32 x = 8.0f * scale;
+    f32 y = 8.0f * scale;
+    const u32 white = DebugDraw::rgba(255, 255, 255), yellow = DebugDraw::rgba(255, 230, 120),
+              grey = DebugDraw::rgba(200, 200, 200);
+    char lines[7][192];
+    u32 n = 0;
+    const CVar* dv = CVarRegistry::find("r.debugView");
+    std::snprintf(lines[n++], sizeof(lines[0]), "TEngine | %s %s | %.1f ms (%.0f fps) | %ux%u", rhi::backendName(m_dev->caps().backend),
+                  m_dev->caps().gpuName, static_cast<f64>(m_frameMsSmooth),
+                  static_cast<f64>(m_frameMsSmooth > 0.0f ? 1000.0f / m_frameMsSmooth : 0.0f), width, height);
+    std::snprintf(lines[n++], sizeof(lines[0]), "ve %u/%u | draw %u (skin %u, troi %u) | tri %.0fk | cull %.2f ms record %.2f ms | pso %u",
+                  s.visible, s.renderables, s.drawCalls, s.skinnedDraws, s.skyDraws, static_cast<f64>(s.triangles) / 1e3,
+                  static_cast<f64>(s.cullMs), static_cast<f64>(s.recordMs), s.pipelines);
+    std::snprintf(lines[n++], sizeof(lines[0]), "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f) | cell %u/%u thay, %u chi tiet, hlod %u, PVS loai %u | load %u/%u%s",
+                  static_cast<f64>(s.gpuVertexBytes) / 1e6, static_cast<f64>(s.gpuIndexBytes) / 1e6,
+                  static_cast<f64>(s.gpuTextureBytes) / 1e6, static_cast<f64>(s.gpuUnusedBytes) / 1e6, s.cellsVisible, s.cells,
+                  s.cellsDetail, s.hlodVisible, s.cellsPvsCulled, s.loadDone, s.loadTotal, m_renderer.isSceneReady() ? "" : " (dang nap)");
+    std::snprintf(lines[n++], sizeof(lines[0]), "skin %u (anim %u, lod %u, dung %u, %.2f ms) | npc %u/%u | world %u entity %.2f ms | RSS %.0f MB",
+                  s.skins, s.skinsAnimated, s.skinsLod, s.skinsFrozen, static_cast<f64>(s.animMs), m_world.npcs().stats().spawned,
+                  m_world.npcs().stats().entries, m_world.stats().entities, static_cast<f64>(m_world.stats().updateMs),
+                  static_cast<f64>(platform::queryProcessResidentBytes()) / 1e6);
+    if (hasPlayer) {
+        const float3 p = m_world.registry().get<world::LocalTransform>(m_player).position;
+        const world::Locomotion& lo = m_world.registry().get<world::Locomotion>(m_player);
+        const world::CharacterBody& body = m_world.registry().get<world::CharacterBody>(m_player);
+        const char* st[3] = {"idle", "walk", "run"};
+        std::snprintf(lines[n++], sizeof(lines[0]), "nguoi choi (%.1f, %.1f, %.1f) %.1f m/s %s%s | cham/click xuong dat = di toi",
+                      static_cast<f64>(p.x), static_cast<f64>(p.y), static_cast<f64>(p.z), static_cast<f64>(lo.speed),
+                      lo.state < 3 ? st[lo.state] : "-", body.grounded ? "" : " (roi)");
+    }
+    std::snprintf(lines[n++], sizeof(lines[0]), "F1 di bo | F2 clip | F3 debug view: %s | F4 HUD | F5 hinh debug | Space tu xoay",
+                  debugViewName(dv ? dv->asInt() : 0));
+    f32 maxW = 0.0f;
+    for (u32 i = 0; i < n; ++i) {
+        const f32 w = DebugDraw::textWidth(lines[i], scale);
+        maxW = w > maxW ? w : maxW;
+    }
+    m_debug.rect(x - 4.0f * scale, y - 4.0f * scale, maxW + 8.0f * scale, lh * static_cast<f32>(n) + 8.0f * scale,
+                 DebugDraw::rgba(0, 0, 0, 150));
+    for (u32 i = 0; i < n; ++i) {
+        m_debug.text(x, y, scale, i == 0 ? yellow : (i + 1 == n ? grey : white), lines[i]);
+        y += lh;
     }
 }
 

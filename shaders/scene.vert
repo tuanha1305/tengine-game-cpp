@@ -23,6 +23,7 @@ layout(set = 0, binding = 0) uniform FrameData {
 layout(location = 0) out vec3 vNormal;
 layout(location = 1) out vec2 vUv;
 layout(location = 2) out vec3 vWorldPos;
+layout(location = 3) flat out vec2 vDebug; // x = lod (inNormal1.w), y = hlod (inNormal2.w)
 
 vec3 decodeOct(vec2 e) {
     vec3 n = vec3(e.xy, 1.0 - abs(e.x) - abs(e.y));
@@ -43,4 +44,5 @@ void main() {
     vNormal = vec3(dot(inNormal0.xyz, n), dot(inNormal1.xyz, n), dot(inNormal2.xyz, n));
     vUv = inUv;
     vWorldPos = world;
+    vDebug = vec2(inNormal1.w, inNormal2.w);
 }

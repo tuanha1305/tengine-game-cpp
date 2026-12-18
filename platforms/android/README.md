@@ -71,7 +71,13 @@ Touch (`te/platform/touch.h`, `AndroidHost::touchEvents()` từ `GameActivityMot
 nhìn), 2 ngón pinch = zoom (đi bộ: lên/xuống), 2 ngón kéo = dời mục tiêu, chạm = đi tới chỗ chạm khi có người chơi
 (zone có `collision/navmesh`, mặc định `npc_duanyu1year`), không có người chơi thì bật/tắt tự xoay; chạm đôi = orbit ↔
 đi bộ. Host chỉ đưa `TouchGestureFrame` (có `tapX/tapY`), `ViewerApp` map qua `world::InputMap`. `TouchGesture` không phụ thuộc nền (test `test_platform_touch.cpp`); thử trên MuMu qua `adb shell input
-swipe/tap` (pinch chưa giả lập được, chỉ có test đơn vị).
+swipe/tap` (pinch chưa giả lập được, chỉ có test đơn vị). Lưu ý MuMu xoay ngang 1920×1080: toạ độ `input tap` là của
+màn hình đã xoay (y < 1080), và GameActivity mặc định chỉ nhận nguồn touchscreen nên `AndroidHost` đặt motion filter
+nhận thêm mouse/stylus (MuMu gửi tap nhanh dạng chuột).
+
+HUD debug (`renderer::DebugDraw`) bật sẵn trên Android: góc trái trên hiện ms/fps, draw/tri, cell/HLOD, skin, RSS,
+vị trí người chơi (chữ scale 2 với màn ≥ 1000 px cao); capsule + đường navmesh của người chơi vẽ bằng đường 3D.
+Overlay vẽ ở pass riêng sau scene (LoadOp::Load), đúng hướng với pre-rotation Vulkan.
 
 Lưu ý: CI job Android chỉ build thư viện engine bằng CMake thuần (không Gradle, không prefab) → host
 GameActivity và APK chưa được build trên CI. Chưa chạy trên điện thoại thật.

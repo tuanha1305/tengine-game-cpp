@@ -178,7 +178,7 @@ Xem chi tiết kỹ thuật ở [03-rendering-mobile.md](03-rendering-mobile.md)
 - **Batching:** sort key 64-bit (pass | pipeline | material | depth); **GPU instancing** tự động với mesh+material giống nhau; transform/bone vào ring buffer dynamic offset. Mục tiêu: ≤ 300 draw call tier Low.
 - **Material system:** `MaterialTemplate` (Slang module + tham số + state) cook offline thành danh sách pipeline permutation hữu hạn (`FeatureBits`: skinned, instanced, alphaTest, lightmap, fog, shadowRecv…). `MaterialInstance` = tham số + texture handle. **Không có shader graph runtime.**
 - **Shader permutation** được **giới hạn tường minh** trong manifest; cooker báo lỗi nếu vượt N (ví dụ 2.000 pipeline toàn game).
-- **Debug draw & stats** overlay (dev build).
+- **Debug draw & stats** overlay (dev build). *Đã làm (`te/renderer/debug_draw.h`):* `DebugDraw` vẽ chữ 2D (stb_easy_font, scale theo DPI), hình chữ nhật, đường/hộp/vòng tròn/capsule/đường đi 3D vào cùng render target sau pass scene (LoadOp::Load, không depth, 1 vertex buffer CpuToGpu/frame, 2 draw); **debug view** qua CVar `r.debugView` (1 normal, 2 albedo, 3 uv, 4 chỉ ánh sáng, 5 LOD, 6 HLOD proxy; LOD/HLOD đưa qua `InstanceData.normal[1].w/[2].w`); marker RenderDoc/AGI qua `CommandList::pushDebugGroup` (Vulkan `VK_EXT_debug_utils`, GLES `glPushDebugGroupKHR`). Sample 10: HUD stats (F4), hình debug người chơi (F5), F3 đổi debug view; Android bật sẵn.
 
 ### 4.5 `resource/`
 

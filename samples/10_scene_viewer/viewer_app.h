@@ -4,6 +4,7 @@
 #include <te/core/core.h>
 #include <te/platform/input.h>
 #include <te/platform/touch.h>
+#include <te/renderer/debug_draw.h>
 #include <te/renderer/scene_renderer.h>
 #include <te/resource/resource.h>
 #include <te/rhi/rhi.h>
@@ -57,6 +58,11 @@ public:
     // click/cham xuong dat = di toi do (navmesh/<scene>). nullptr = tat. Can collision/navmesh cua zone trong pak.
     void setPlayer(const char* prefab) { m_playerPrefab = prefab; }
     // Tu dong ra lenh di toi (x,y,z) o frame 10 (kiem tra click-to-move khong can chuot).
+    // HUD overlay (F4) va hinh debug 3D (F5) luc khoi dong.
+    void setHud(bool hud, bool shapes) {
+        m_hud = hud;
+        m_debugShapes = shapes;
+    }
     void setGoto(te::float3 p) {
         m_goto = p;
         m_hasGoto = true;
@@ -80,7 +86,11 @@ public:
     void logStats() const;
 
 private:
-    enum Action : te::u16 { OrbitX, OrbitY, Zoom, PanForward, PanRight, ToggleAutoRotate, ToggleWalk, NextAnim, Click };
+    enum Action : te::u16 {
+        OrbitX, OrbitY, Zoom, PanForward, PanRight, ToggleAutoRotate, ToggleWalk, NextAnim, Click,
+        CycleDebugView, ToggleHud, ToggleShapes
+    };
+    void drawHud(te::u32 width, te::u32 height, te::f32 dt);
     bool clickToMove(te::f32 px, te::f32 py, te::u32 width, te::u32 height);
     void bindInput();
     void ensureDepth(te::u32 w, te::u32 h);
@@ -93,6 +103,9 @@ private:
     te::JobSystem m_jobs; // worker giai nen pak + ASTC cho loader async
     te::resource::ResourceSystem m_res;
     te::renderer::SceneRenderer m_renderer;
+    te::renderer::DebugDraw m_debug; // overlay: HUD stats + capsule/duong di nguoi choi
+    bool m_hud = true, m_debugShapes = true;
+    te::f32 m_frameMsSmooth = 0.0f;
     bool m_syncLoad = false;
     bool m_readyLogged = false;
     bool m_nearLogged = false;

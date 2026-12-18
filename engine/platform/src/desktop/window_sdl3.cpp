@@ -31,6 +31,8 @@ KeyCode mapKey(SDL_Keycode k) {
     case SDLK_F1: return KeyCode::F1;
     case SDLK_F2: return KeyCode::F2;
     case SDLK_F3: return KeyCode::F3;
+    case SDLK_F4: return KeyCode::F4;
+    case SDLK_F5: return KeyCode::F5;
     default: return KeyCode::Unknown;
     }
 }

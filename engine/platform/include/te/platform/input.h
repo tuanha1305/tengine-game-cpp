@@ -5,7 +5,7 @@
 
 namespace te::platform {
 
-enum class KeyCode : u16 { Unknown = 0, Escape, Space, Enter, Left, Right, Up, Down, W, A, S, D, Q, E, F1, F2, F3, Count };
+enum class KeyCode : u16 { Unknown = 0, Escape, Space, Enter, Left, Right, Up, Down, W, A, S, D, Q, E, F1, F2, F3, F4, F5, Count };
 
 struct InputState {
     bool keyDown[static_cast<usize>(KeyCode::Count)] = {};

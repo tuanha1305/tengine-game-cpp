@@ -29,6 +29,7 @@ layout(set = 2, binding = 0) uniform SkinData {
 layout(location = 0) out vec3 vNormal;
 layout(location = 1) out vec2 vUv;
 layout(location = 2) out vec3 vWorldPos;
+layout(location = 3) flat out vec2 vDebug; // x = lod (inNormal1.w), y = hlod (inNormal2.w)
 
 vec3 decodeOct(vec2 e) {
     vec3 n = vec3(e.xy, 1.0 - abs(e.x) - abs(e.y));
@@ -58,4 +59,5 @@ void main() {
     vNormal = n;
     vUv = inUv;
     vWorldPos = world;
+    vDebug = vec2(inNormal1.w, inNormal2.w);
 }
