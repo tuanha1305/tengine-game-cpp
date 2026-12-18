@@ -260,7 +260,7 @@ Thuộc tính layout dùng tên Yoga (`width/height/min*/max*` px|%|auto, `flexG
 `aspectRatio`, `display`), chung `id`, `visible`, `opacity`, `clip`, `hitTest`, `background` (`#RRGGBB[AA]` hoặc `@tex/`).
 `@tex/<tên>` → `<thư mục>/<tên>.png|jpg|tga|bmp` → asset Texture `ui/<tên>` RGBA8 1 mip (mọi platform, chưa ASTC);
 `@str/<khóa>` → `<thư mục>/strings.txt` (`khóa=giá trị`); thiếu → cảnh báo + đếm `thieu`. `--font <ttf|otf>` → asset `Font`
-`fonts/<stem>` (byte giữ nguyên, FreeType đọc từ bộ nhớ); `--font` đầu tiên thêm `fonts/default` (sample 10 nạp tên này).
+`fonts/<stem>` (byte giữ nguyên, FreeType đọc từ bộ nhớ); `--font` đầu tiên thêm `fonts/default` (sample 10 nạp tên này). Font UI chính thức: `assets/fonts/UTM-Cafeta.ttf` (UTM Việt hoá, chỉ miễn phí dùng cá nhân, xem `UTM-Cafeta-README.txt`); `NotoSans-Regular.ttf` (OFL) chỉ cho test/CI.
 Cả hai không gắn zone → pak chung. Sample 10: `samples/10_scene_viewer/ui/` (viewer.xml + panel/btn/row.png + strings.txt);
 fixture `tests/assets/ui/` trong ctest `te_cooker_ground_spawns`, `test_ui.cpp` đọc lại.
 

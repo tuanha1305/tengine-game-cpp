@@ -86,7 +86,7 @@ nhạc + môi trường + nguồn 3D theo camera (`008_SZ`: 2 voice nền + ngu�
 Script: `te::script` (Luau) khởi tạo cùng world; pak chung có module `scripts/viewer` (cook `--script`) thì tự chạy
 (tour 3 điểm cho người chơi, log `[script]`). Không có hot-reload file trên Android (chỉ bytecode từ pak); HUD dòng `script N module ...`.
 
-UI: `te::ui` mở `ui/viewer` + `fonts/default` nếu pak có (cook `--ui samples/10_scene_viewer/ui --font <ttf>`): bảng bên phải
+UI: `te::ui` mở `ui/viewer` + `fonts/default` nếu pak có (cook `--ui samples/10_scene_viewer/ui --font assets/fonts/UTM-Cafeta.ttf`; font UI chính thức là UTM Cafeta, Noto Sans chỉ cho test): bảng bên phải
 (info, nút Tour/BGM/ẩn, List NPC gần → chạm = đi tới); ngón chạm đầu tiên là con trỏ UI (bấm/kéo cuộn/tap), chạm trên UI
 không xuyên xuống scene (không click-to-move). dp = min(w/1280, h/720) → 1920×1080 = 1.5. HUD dòng `ui ...`.
 
