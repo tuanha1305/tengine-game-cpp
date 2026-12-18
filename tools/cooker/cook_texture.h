@@ -4,6 +4,10 @@
 struct astcenc_context;
 
 namespace te::cook {
+class CookCache;
+}
+
+namespace te::cook {
 
 // Anh da giai ma RGBA8.
 struct DecodedImage {
@@ -36,13 +40,19 @@ public:
     // srgb=true: mau (albedo) -> format _SRGB; false: du lieu tuyen tinh (control map, mask) -> _UNORM, nen khong alpha weight.
     // Tra ve so mip; 0 neu loi.
     u32 encode(const DecodedImage& img, bool srgb, Vector<u8>& outBlob);
+    // Cache cook tang dan: key = pixelHash + kich thuoc + srgb + dinh dang + chat luong; hit -> khong nen lai.
+    void setCache(CookCache* cache) { m_cache = cache; }
+    u32 cacheHits() const { return m_cacheHits; }
 
 private:
     bool encodeAstcMip(bool srgb, const u8* rgba, u32 w, u32 h, u8* out, usize outSize);
+    u32 encodeUncached(const DecodedImage& img, bool srgb, Vector<u8>& outBlob);
     TexEncoding m_enc;
     f32 m_quality;
     u32 m_threads;
     astcenc_context* m_ctx[2] = {nullptr, nullptr}; // [0] linear, [1] sRGB
+    CookCache* m_cache = nullptr;
+    u32 m_cacheHits = 0;
 };
 
 } // namespace te::cook

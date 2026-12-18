@@ -93,6 +93,8 @@ public:
         m_compression = c;
         m_zstdLevel = zstdLevel;
     }
+    // So thread nen zstd trong build() (moi asset nen doc lap -> ket qua byte giong het 1 thread). 0/1 = tuan tu.
+    void setThreads(u32 n) noexcept { m_threads = n; }
     // Them asset; logicalPath dung de tinh id va luu debug. Tra ve false neu trung id.
     TE_API bool add(const char* logicalPath, AssetType type, Span<const u8> blob);
     TE_API bool contains(AssetId id) const noexcept { return m_index.contains(id); }
@@ -117,6 +119,7 @@ private:
     SourceClass m_sourceClass = SourceClass::Production;
     PakCompression m_compression = PakCompression::Zstd;
     int m_zstdLevel = 19;
+    u32 m_threads = 1;
     u64 m_rawBytes = 0;
 };
 

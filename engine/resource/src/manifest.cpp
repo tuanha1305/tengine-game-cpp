@@ -276,6 +276,7 @@ bool PakSetWriter::build(const char* baseName, Output& out) {
         PakWriter& w = writers.emplaceBack();
         w.setSourceClass(m_sourceClass);
         w.setCompression(m_compression, m_zstdLevel);
+        w.setThreads(m_threads);
     }
     for (u32 i = 0; i < n; ++i) {
         const Item& it = m_items[i];

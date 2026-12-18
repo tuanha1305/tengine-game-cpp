@@ -56,6 +56,7 @@ public:
         m_zstdLevel = zstdLevel;
     }
     // Khi chi co 1 zone: gop het vao 1 pak "<zone>.pak" (khong tao pak chung). Mac dinh bat.
+    void setThreads(u32 n) noexcept { m_threads = n; } // thread nen zstd moi pak (PakWriter::setThreads)
     void setSingleZoneMerges(bool on) noexcept { m_singleZoneMerges = on; }
     // Ep tat ca vao 1 pak "<base>.pak" du nhieu zone (manifest van ghi, moi zone phu thuoc pak do).
     void setForceSingle(bool on) noexcept { m_forceSingle = on; }
@@ -94,6 +95,7 @@ private:
     SourceClass m_sourceClass = SourceClass::Production;
     PakCompression m_compression = PakCompression::Zstd;
     int m_zstdLevel = 19;
+    u32 m_threads = 1;
     bool m_singleZoneMerges = true;
     bool m_forceSingle = false;
     u64 m_rawBytes = 0;

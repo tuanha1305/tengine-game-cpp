@@ -8,8 +8,13 @@
 #include "cook_merge.h"
 #include "cook_mesh.h"
 #include "cook_texture.h"
+#include "cook_cache.h"
 
 #include <te/resource/asset_views.h>
+
+#include <algorithm>
+#include <atomic>
+#include <thread>
 
 #include <cstdio>
 #include <cstring>
@@ -43,6 +48,12 @@ struct StringTable {
 };
 
 } // namespace
+
+u32 cookThreadCount(u32 requested) {
+    if (requested) return requested;
+    const u32 hw = std::thread::hardware_concurrency();
+    return hw ? hw : 4u;
+}
 
 bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookReport& rep) {
     using namespace resource;
@@ -379,22 +390,64 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         bool sky;
         f32 skinRadius;
     };
-    std::vector<std::vector<PrimRef>> meshPrims(scene.meshes.size());
+    // cook song song moi primitive (meshopt + LOD doc lap nhau; cache cook tang dan), roi dedupe + ghi pak tuan tu
+    struct PrimJob {
+        usize mesh = 0, prim = 0;
+        MeshCookResult r;
+        bool ok = false, cached = false;
+    };
+    std::vector<PrimJob> jobs;
     for (usize mi = 0; mi < scene.meshes.size(); ++mi) {
-        const ImportedMesh& m = scene.meshes[mi];
-        const SkinCookInfo* jointPos = meshSkin[mi] >= 0 && !skinInfo[static_cast<usize>(meshSkin[mi])].jointRemap.empty()
-                                           ? &skinInfo[static_cast<usize>(meshSkin[mi])]
-                                           : nullptr;
-        for (const ImportedPrimitive& p : m.primitives) {
-            MeshCookResult r;
-            const bool alphaTestMat = p.material >= 0 && static_cast<usize>(p.material) < matClass.size() &&
-                                      matClass[static_cast<usize>(p.material)].tmpl == resource::MaterialTemplate::AlphaTest;
-            const bool skyMesh = p.material >= 0 && static_cast<usize>(p.material) < matClass.size() &&
-                                 matClass[static_cast<usize>(p.material)].sky;
-            if (!cookMesh(p, m_opt.lods && !skyMesh, r, jointPos, alphaTestMat ? MeshLodMode::Decimate : MeshLodMode::Simplify)) {
+        for (usize pi = 0; pi < scene.meshes[mi].primitives.size(); ++pi) {
+            PrimJob j;
+            j.mesh = mi;
+            j.prim = pi;
+            jobs.push_back(std::move(j));
+        }
+    }
+    Stopwatch swMesh;
+    {
+        std::atomic<usize> next{0};
+        auto worker = [&] {
+            for (;;) {
+                const usize ji = next.fetch_add(1);
+                if (ji >= jobs.size()) break;
+                PrimJob& job = jobs[ji];
+                const ImportedPrimitive& p = scene.meshes[job.mesh].primitives[job.prim];
+                const i32 si = meshSkin[job.mesh];
+                const SkinCookInfo* jointPos = si >= 0 && !skinInfo[static_cast<usize>(si)].jointRemap.empty()
+                                                   ? &skinInfo[static_cast<usize>(si)]
+                                                   : nullptr;
+                const bool alphaTestMat = p.material >= 0 && static_cast<usize>(p.material) < matClass.size() &&
+                                          matClass[static_cast<usize>(p.material)].tmpl == resource::MaterialTemplate::AlphaTest;
+                const bool skyMesh = p.material >= 0 && static_cast<usize>(p.material) < matClass.size() &&
+                                     matClass[static_cast<usize>(p.material)].sky;
+                job.ok = cookMeshCached(m_cache, p, m_opt.lods && !skyMesh, job.r, jointPos,
+                                        alphaTestMat ? MeshLodMode::Decimate : MeshLodMode::Simplify, &job.cached);
+            }
+        };
+        const u32 threads = std::min<u32>(cookThreadCount(m_opt.threads), static_cast<u32>(std::max<usize>(jobs.size(), 1)));
+        if (threads <= 1) {
+            worker();
+        } else {
+            std::vector<std::thread> pool;
+            pool.reserve(threads);
+            for (u32 t = 0; t < threads; ++t) pool.emplace_back(worker);
+            for (std::thread& th : pool) th.join();
+        }
+    }
+    rep.mesh.meshMs += swMesh.elapsedMs();
+    std::vector<std::vector<PrimRef>> meshPrims(scene.meshes.size());
+    for (PrimJob& job : jobs) {
+        const usize mi = job.mesh;
+        const ImportedPrimitive& p = scene.meshes[mi].primitives[job.prim];
+        MeshCookResult& r = job.r;
+        {
+            if (!job.ok) {
                 TE_LOG_WARN("cooker", "  mesh '%s': cook that bai", p.debugName.c_str());
                 continue;
             }
+            if (job.cached) ++rep.mesh.cacheHits;
             ++rep.mesh.primitives;
             if (r.generatedNormals) {
                 ++rep.mesh.generatedNormals;

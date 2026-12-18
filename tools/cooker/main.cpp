@@ -2,6 +2,7 @@
 // Phase 1 lat 1: glTF -> texture (RGBA8 + mip, dedupe) / mesh (meshoptimizer, quantize, LOD) / material (phan loai
 // theo ten) / scene -> pak zstd. Chua: ASTC/ETC2, atlas/merge material, cell split, incremental cache.
 #include "cook_audio.h"
+#include "cook_cache.h"
 #include "cook_script.h"
 #include "cook_ui.h"
 #include "cook_vfx.h"
@@ -33,6 +34,7 @@ void usage() {
               "Usage: te_cooker --input <file.glb|dir> [--output <dir>] [--name <pak>] [--platform android|ios|desktop]\n"
               "                 [--tier low|mid|high|all] [--source-class production|licensed|reference] [--release]\n"
               "                 [--max-texture N] [--no-lod] [--zstd N] [--verbose] [--threads N]\n"
+              "                 [--cache <dir>] [--no-cache]  (cache cook tang dan: texture da nen + mesh da toi uu; mac dinh <output>/.cook_cache)\n"
               "                 [--texture-format auto|rgba8|astc4x4|astc6x6|astc8x8] [--astc-quality fastest|fast|medium|thorough]\n"
               "                 [--overrides <file>] [--texture-dir <dir>]  (gan texture/material theo ten node)\n"
               "                 [--no-atlas] [--atlas-size N] [--merge N] [--merge-cell N]  (gop material/mesh tinh)\n"
@@ -98,6 +100,10 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName, std::vector<
             if (!next(o.textureFormat)) return false;
         } else if (!std::strcmp(a, "--astc-quality")) {
             if (!next(o.astcQuality)) return false;
+        } else if (!std::strcmp(a, "--cache")) {
+            if (!next(o.cache)) return false;
+        } else if (!std::strcmp(a, "--no-cache")) {
+            o.useCache = false;
         } else if (!std::strcmp(a, "--threads")) {
             if (!next(v)) return false;
             o.threads = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
@@ -289,12 +295,22 @@ int main(int argc, char** argv) {
     const u32 threads = opt.threads ? opt.threads : (std::thread::hardware_concurrency() ? std::thread::hardware_concurrency() : 4u);
     TE_LOG_INFO("cooker", "texture: %s, astc quality %s, %u thread", texFmt.c_str(), opt.astcQuality.c_str(), threads);
     TextureEncoder texEncoder(texEnc, astcQuality, threads);
+    CookCache cache;
+    if (opt.useCache) {
+        cache.open(opt.cache.empty() ? opt.output + "/.cook_cache" : opt.cache);
+        if (cache.enabled()) {
+            texEncoder.setCache(&cache);
+            TE_LOG_INFO("cooker", "cache: %s", cache.dir().c_str());
+        }
+    }
 
     Stopwatch total;
     resource::PakSetWriter pak;
     pak.setSourceClass(opt.sourceClass);
     pak.setCompression(resource::PakCompression::Zstd, opt.zstdLevel);
+    pak.setThreads(threads);
     SceneCooker cooker(opt, texEncoder);
+    cooker.setCache(cache.enabled() ? &cache : nullptr);
     std::vector<SpawnSource> spawns;
     for (const std::string& sp : opt.spawns) {
         SpawnSource src;
@@ -374,6 +390,7 @@ int main(int argc, char** argv) {
     }
     if (!opt.ui.empty()) {
         TextureEncoder uiEncoder(TexEncoding::Rgba8, 0.0f, 1);
+        uiEncoder.setCache(cache.enabled() ? &cache : nullptr);
         for (const std::string& up : opt.ui) {
             if (!cookUi(up, pak, uiEncoder, uiStats)) {
                 return 1;
@@ -389,6 +406,7 @@ int main(int argc, char** argv) {
     VfxCookStats vfxStats;
     if (!opt.vfx.empty()) {
         TextureEncoder vfxEncoder(TexEncoding::Rgba8, 0.0f, 1);
+        vfxEncoder.setCache(cache.enabled() ? &cache : nullptr);
         for (const std::string& vp : opt.vfx) {
             if (!cookVfx(vp, pak, vfxEncoder, vfxStats)) {
                 return 1;
@@ -419,9 +437,15 @@ int main(int argc, char** argv) {
                 opt.output.c_str(), pakName.c_str(), static_cast<u32>(out.paks.size()), pak.count(), out.sharedAssets,
                 out.zones, static_cast<double>(rep.rawBytes) / 1e6, static_cast<double>(rep.pakBytes) / 1e6,
                 opt.zstdLevel, swPak.elapsedMs());
-    TE_LOG_INFO("cooker", "texture: %u decode, %u unique, %u downscale, %u non-pow2, %u alpha, %u loi nen, %.1f MB %s+mip",
+    TE_LOG_INFO("cooker", "texture: %u decode, %u unique, %u downscale, %u non-pow2, %u alpha, %u loi nen, %.1f MB %s+mip, %u tu cache",
                 rep.tex.decoded, rep.tex.unique, rep.tex.downscaled, rep.tex.nonPow2, rep.tex.withAlpha,
-                rep.tex.encodeFailed, static_cast<double>(rep.tex.pixelBytes) / 1e6, texEncodingName(texEnc));
+                rep.tex.encodeFailed, static_cast<double>(rep.tex.pixelBytes) / 1e6, texEncodingName(texEnc), texEncoder.cacheHits());
+    if (cache.enabled()) {
+        const CookCache::Stats cs = cache.stats();
+        TE_LOG_INFO("cooker", "cache: %u hit (%.1f MB), %u miss, %u ghi, %u loi; mesh %u primitive tu cache, cook mesh %.0f ms",
+                    cs.hits, static_cast<double>(cs.hitBytes) / 1e6, cs.misses, cs.writes, cs.errors, rep.mesh.cacheHits,
+                    rep.mesh.meshMs);
+    }
     TE_LOG_INFO("cooker", "mesh: %u primitive, %u unique, %u co LOD, %u sinh normal, %llu tri / %llu dinh (LOD0), "
                 "vb %.1f MB ib %.1f MB",
                 rep.mesh.primitives, rep.mesh.unique, rep.mesh.withLods, rep.mesh.generatedNormals,

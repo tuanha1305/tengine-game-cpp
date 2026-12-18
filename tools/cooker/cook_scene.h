@@ -10,6 +10,10 @@
 
 namespace te::cook {
 
+class CookCache;
+// So thread cook (0 = so core may, toi thieu 4 khi khong biet).
+u32 cookThreadCount(u32 requested);
+
 struct CookReport {
     TextureStats tex;
     MeshStats mesh;
@@ -34,6 +38,8 @@ public:
     SpawnCookStats& spawnStats() { return m_spawnStats; }
     const PhysicsCookStats& physicsStats() const { return m_physicsStats; }
     const LightBakeStats& lightStats() const { return m_lightStats; }
+    // Cache cook tang dan cho mesh (texture qua TextureEncoder::setCache).
+    void setCache(CookCache* cache) { m_cache = cache; }
 
 private:
     const Options& m_opt;
@@ -43,6 +49,7 @@ private:
     PhysicsCookStats m_physicsStats;
     LightBakeStats m_lightStats;
     TextureEncoder& m_texEncoder;
+    CookCache* m_cache = nullptr;
     HashMap<u64, resource::AssetId> m_textureByHash; // pixelHash -> asset id
     HashMap<u64, resource::AssetId> m_meshByHash;    // contentHash -> asset id
     HashMap<u64, resource::AssetId> m_skeletonByHash;

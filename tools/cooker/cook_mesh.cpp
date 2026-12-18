@@ -1,5 +1,9 @@
 #include "cook_mesh.h"
 
+#include "cook_cache.h"
+
+#include <te/core/hash.h>
+
 #include <te/resource/vertex_packing.h>
 
 #include <meshoptimizer.h>
@@ -304,6 +308,83 @@ bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out,
     out.trianglesLod0 = static_cast<u32>(lodIdx[0].size() / 3);
     out.vertexCount = h.vertexCount;
     out.bounds = h.bounds;
+    return true;
+}
+
+namespace {
+
+template <class T>
+u64 hashVec(u64 seed, const std::vector<T>& v) {
+    seed = hashCombine(seed, v.size());
+    return v.empty() ? seed : hashBytes(v.data(), v.size() * sizeof(T), seed);
+}
+
+// Meta ngoai blob can giu lai cho MeshCookResult (phan con lai doc tu MeshHeader trong blob).
+struct MeshCacheMeta {
+    u32 trianglesLod0 = 0;
+    u8 generatedNormals = 0;
+    u8 pad[3] = {};
+};
+
+} // namespace
+
+u64 meshCookKey(const ImportedPrimitive& prim, bool makeLods, const SkinCookInfo* skin, MeshLodMode lodMode) {
+    u64 k = hashCombine(0x6d65736800000002ull /* 'mesh' v2 */, static_cast<u64>(resource::kAssetVersion));
+    k = hashVec(k, prim.positions);
+    k = hashVec(k, prim.normals);
+    k = hashVec(k, prim.uv0);
+    k = hashVec(k, prim.colors);
+    k = hashVec(k, prim.joints);
+    k = hashVec(k, prim.weights);
+    k = hashVec(k, prim.indices);
+    k = hashCombine(k, (static_cast<u64>(makeLods ? 1 : 0) << 8) | static_cast<u64>(lodMode));
+    if (skin) {
+        k = hashVec(k, skin->jointPositions);
+        k = hashVec(k, skin->inverseBind);
+        k = hashVec(k, skin->jointRemap);
+    }
+    return k;
+}
+
+bool cookMeshCached(CookCache* cache, const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out, const SkinCookInfo* skin,
+                    MeshLodMode lodMode, bool* fromCache) {
+    using namespace resource;
+    if (fromCache) *fromCache = false;
+    if (!cache || !cache->enabled()) {
+        return cookMesh(prim, makeLods, out, skin, lodMode);
+    }
+    const u64 key = meshCookKey(prim, makeLods, skin, lodMode);
+    Vector<u8> file;
+    if (cache->get(key, file) && file.size() >= sizeof(MeshCacheMeta) + sizeof(MeshHeader)) {
+        MeshCacheMeta meta;
+        std::memcpy(&meta, file.data(), sizeof(meta));
+        const usize blobSize = file.size() - sizeof(meta);
+        MeshHeader h;
+        std::memcpy(&h, file.data() + sizeof(meta), sizeof(h));
+        if (h.header.type == static_cast<u16>(AssetType::Mesh) && h.header.version == kAssetVersion && h.header.size == blobSize) {
+            out.blob.resize(blobSize);
+            std::memcpy(out.blob.data(), file.data() + sizeof(meta), blobSize);
+            out.contentHash = hashBytes(out.blob.data(), out.blob.size());
+            out.lodCount = h.lodCount;
+            out.trianglesLod0 = meta.trianglesLod0;
+            out.vertexCount = h.vertexCount;
+            out.generatedNormals = meta.generatedNormals != 0;
+            out.bounds = h.bounds;
+            out.skinRadius = h.skinRadius;
+            if (fromCache) *fromCache = true;
+            return true;
+        }
+    }
+    if (!cookMesh(prim, makeLods, out, skin, lodMode)) {
+        return false;
+    }
+    MeshCacheMeta meta;
+    meta.trianglesLod0 = out.trianglesLod0;
+    meta.generatedNormals = out.generatedNormals ? 1 : 0;
+    file.resize(sizeof(meta) + out.blob.size());
+    std::memcpy(file.data(), &meta, sizeof(meta));
+    std::memcpy(file.data() + sizeof(meta), out.blob.data(), out.blob.size());
+    cache->put(key, file.span());
     return true;
 }
 

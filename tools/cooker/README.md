@@ -5,7 +5,7 @@ Pipeline asset offline (docs/02 §4.14, docs/06 §7). Phase 1 lát 1: **glTF/GLB
 ```
 te_cooker --input <file.glb|thu muc> [--output cooked] [--name <pak>] [--platform android|ios|desktop]
           [--tier low|mid|high|all] [--source-class production|licensed|reference] [--release]
-          [--max-texture N] [--no-lod] [--zstd N] [--verbose] [--threads N]
+          [--max-texture N] [--no-lod] [--zstd N] [--verbose] [--threads N] [--cache <dir>] [--no-cache]
           [--texture-format auto|rgba8|astc4x4|astc6x6|astc8x8] [--astc-quality fastest|fast|medium|thorough]
           [--overrides <file>] [--texture-dir <dir>]
           [--no-atlas] [--atlas-size N] [--merge N] [--merge-cell N]
@@ -31,7 +31,8 @@ chỉ `<stem>.pak`. `--single-pak` gộp hết vào `<name>.pak`. `--tier low` �
 | Override | `cook_overrides.cpp` | File `--overrides` (xem dưới): theo **tên node** gán texture/template/màu/lớp splat hoặc `skip`, cho dữ liệu GLB thiếu material (Unity Terrain, nước, skybox). Texture tìm trong `--texture-dir` (mặc định `<glb>/../textures/<stem>`). |
 | Mesh | `cook_mesh.cpp` (meshoptimizer) | Sinh normal nếu thiếu, remap đỉnh trùng, optimize vertex cache → overdraw → fetch, LOD simplify 50/25/10 % (lock border; chỉ mesh ≥ 2k tri, skinned ≥ 3k), quantize: pos `i16x4` snorm theo AABB (dequant = offset/scale trong header), normal oct `i16x2`, uv `f16x2`, color `u8x4`, joints `u8x4` + weights `u8x4` (tổng 255) → `MeshHeader`; index u16 (u32 nếu > 65535 đỉnh). Khử trùng mesh theo hash blob. |
 | Scene | `cook_scene.cpp` | World transform mỗi node, `SceneRenderable {node, flags, mesh, material, worldBounds}`; material lớp trời (dome/panorama/billboard, xem bảng) hoặc object quá lớn (> 4 000 đơn vị) gắn cờ `Sky`: renderer vẽ theo camera ở độ sâu vô cực, không tính vào bounds cảnh. |
-| Pak | `te/resource/pak.h` | Entry zstd (bỏ nén nếu không nhỏ hơn), căn 16 byte, table + string table cuối file, hash nội dung từng entry. |
+| Pak | `te/resource/pak.h` | Entry zstd (bỏ nén nếu không nhỏ hơn; nén song song theo `--threads`, byte ra giống hệt tuần tự), căn 16 byte, table + string table cuối file, hash nội dung từng entry. |
+| Cache | `cook_cache.cpp` | Cache cook tăng dần (xem mục dưới): texture đã nén + mesh đã tối ưu lưu theo key hash, lần cook sau chỉ đọc file. |
 
 ## Định dạng texture (`--texture-format`)
 
@@ -277,7 +278,29 @@ fixture `tests/assets/ui/` trong ctest `te_cooker_ground_spawns`, `test_ui.cpp` 
 có emitter lặp) và `fillCost` ước lượng. Không gắn zone → pak chung. Sample 10: `samples/10_scene_viewer/vfx/` (campfire,
 lingqi, swordqi + dot/glow/smoke/spark.png + ring.glb); fixture `tests/assets/vfx/` trong ctest `te_cooker_ground_spawns`.
 
+## Cache cook tăng dần + song song (`--cache`, `--no-cache`, `--threads`)
+
+`cook_cache.cpp`: mỗi kết quả tốn thời gian được lưu 1 file `<key>.tcc` (header magic/version/key/size/hash + blob) trong `--cache <dir>` (mặc định `<output>/.cook_cache`; `--no-cache` tắt):
+
+| Kết quả | Key | Giá trị |
+|---|---|---|
+| Texture đã nén (`TextureEncoder::encode`, cả UI/VFX) | hash pixel + kích thước sau downscale + sRGB + định dạng + chất lượng ASTC + `kAssetVersion` | blob `TextureHeader` + mip |
+| Mesh đã tối ưu (`cookMeshCached`) | hash toàn bộ pos/normal/uv/color/joints/weights/index + LOD on/off + chế độ LOD + skin (joint pos, inverse bind, remap) + `kAssetVersion` | meta (tri LOD0, gen normal) + blob `MeshHeader` |
+
+Key không phụ thuộc tên file/node nên đổi override, spawn, bake… vẫn hit; đổi thuật toán cook mà không đổi `kAssetVersion` thì tăng `kCookCacheVersion` (`cook_cache.h`). File hỏng/khác phiên bản → cook lại + cảnh báo. Mesh cook chạy song song mọi primitive (`--threads`, mặc định số core) rồi dedupe/ghi pak tuần tự; zstd của pak cũng nén song song. Kết quả pak **giống hệt từng byte** dù có/không cache, 1 hay N thread.
+
+`008_SZ` + NPC + UI/VFX, platform android, 12 thread (RTX 3060 máy dev):
+
+| | Lần 1 (cache rỗng) | Lần 2 (cache đầy) |
+|---|---|---|
+| Tổng | 18,4 s (trước khi sửa 19,4 s) | **9,6 s** |
+| zstd pak (29 MB) | 3,5 s → 1,2 s (song song) | 1,3 s |
+| cook mesh 243 primitive | 0,54 s (song song) | 0,10 s (243 hit) |
+| texture 108 unique | nén ASTC | 108 hit (36 MB cache) |
+
+Phần còn lại của lần 2 (~9 s) là decode PNG + atlas/merge/HLOD + collision/navmesh/bake (đã song song theo `--threads` ở PVS/bake); cache cho navmesh/bake theo hash tam giác là bước tiếp theo nếu cần.
+
 ## Chưa làm (theo docs/06 §7)
 
-ETC2 (chỉ khi cần), ASTC cho texture UI/VFX, lightmap texture (mới có bóng tĩnh + probe), pad non-pow2, primitive Unity mặc định, nén clip (ozz) + clip từ UnityFS, instanced skinning,
-incremental cache, chạy song song (mới có PVS/texture), dictionary zstd, patch manifest.
+ASTC cho texture UI/VFX, lightmap texture (mới có bóng tĩnh + probe), nén clip (ozz) + clip từ UnityFS, instanced skinning, cache cho navmesh/bake, dictionary zstd, patch manifest.
+Đã quyết **không làm**: ETC2 (mọi máy trong min-spec — Adreno 5xx+, Mali-G5x/T8xx, PowerVR GE8 — có ASTC LDR cả Vulkan lẫn GLES3; máy không ASTC dùng pak `--texture-format rgba8`), pad non-pow2 (Vulkan/GLES3 hỗ trợ NPOT + mip đầy đủ; atlas chỉ nhận texture pow2, texture NPOT giữ nguyên với cờ `NonPow2`), primitive Unity mặc định (GLB xuất từ MuMu/lacduong không còn node thiếu mesh — quét 213 level: 0 node — nên không có gì để sinh; nếu editor cần Cube/Sphere sẽ làm trong editor).

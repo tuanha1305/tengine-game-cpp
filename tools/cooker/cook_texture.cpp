@@ -1,5 +1,9 @@
 #include "cook_texture.h"
 
+#include "cook_cache.h"
+
+#include <te/core/hash.h>
+
 #include <te/rhi/rhi.h>
 
 #include <astcenc.h>
@@ -187,6 +191,31 @@ bool TextureEncoder::encodeAstcMip(bool srgb, const u8* rgba, u32 w, u32 h, u8* 
 }
 
 u32 TextureEncoder::encode(const DecodedImage& img, bool srgb, Vector<u8>& outBlob) {
+    using namespace resource;
+    u64 cacheKey = 0;
+    if (m_cache && m_cache->enabled()) {
+        cacheKey = hashCombine(img.pixelHash, (static_cast<u64>(img.width) << 32) | img.height);
+        cacheKey = hashCombine(cacheKey, (static_cast<u64>(srgb ? 1 : 0) << 16) | (static_cast<u64>(m_enc) << 8) |
+                                             static_cast<u64>(img.hasAlpha ? 1 : 0));
+        cacheKey = hashCombine(cacheKey, static_cast<u64>(m_quality * 1000.0f));
+        cacheKey = hashCombine(cacheKey, (static_cast<u64>(kAssetVersion) << 32) | 0x7465780000000001ull); // 'tex' v1
+        if (m_cache->get(cacheKey, outBlob) && outBlob.size() >= sizeof(TextureHeader)) {
+            TextureHeader cached;
+            std::memcpy(&cached, outBlob.data(), sizeof(cached));
+            if (cached.header.type == static_cast<u16>(AssetType::Texture) && cached.header.version == kAssetVersion) {
+                ++m_cacheHits;
+                return cached.mipCount;
+            }
+        }
+    }
+    const u32 mips = encodeUncached(img, srgb, outBlob);
+    if (mips && cacheKey) {
+        m_cache->put(cacheKey, outBlob.span());
+    }
+    return mips;
+}
+
+u32 TextureEncoder::encodeUncached(const DecodedImage& img, bool srgb, Vector<u8>& outBlob) {
     using namespace resource;
     TextureHeader h;
     h.header.type = static_cast<u16>(AssetType::Texture);

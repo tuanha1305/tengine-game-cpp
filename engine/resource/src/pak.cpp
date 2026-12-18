@@ -7,6 +7,11 @@
 
 #include <zstd.h>
 
+#include <algorithm>
+#include <atomic>
+#include <thread>
+#include <vector>
+
 #include <cstring>
 #include <utility>
 
@@ -327,8 +332,51 @@ bool PakWriter::build(Vector<u8>& out) {
     out.resize(sizeof(PakHeader)); // dien sau
     Vector<PakEntry> table;
     table.reserve(static_cast<usize>(m_items.size()));
-    Vector<u8> scratch;
-    for (usize i = 0; i < m_items.size(); ++i) {
+    // 1. nen zstd tung asset (doc lap -> chia cho m_threads thread; byte ra giong het tuan tu)
+    const usize count = m_items.size();
+    Vector<Vector<u8>> packed; // rong = khong nen (nho hon 64 B hoac zstd khong loi hon)
+    packed.resize(count);
+    std::atomic<u32> failed{0};
+    // Sap item theo size giam dan, phat vong tron cho cac thread de can tai (1 thread: thu tu khong anh huong ket qua).
+    Vector<u32> order;
+    order.resize(count);
+    for (usize i = 0; i < count; ++i) order[i] = static_cast<u32>(i);
+    const u32 threads = m_threads > 1 && m_compression == PakCompression::Zstd && count >= 8 ? m_threads : 1u;
+    if (threads > 1) {
+        std::sort(order.begin(), order.end(), [&](u32 a, u32 b) { return m_items[a].blob.size() > m_items[b].blob.size(); });
+    }
+    auto worker = [&](u32 t) {
+        Vector<u8> scratch;
+        for (usize k = t; k < count; k += threads) {
+            const usize i = order[k];
+            const Item& it = m_items[i];
+            if (m_compression != PakCompression::Zstd || it.blob.size() < 64 || failed.load()) continue;
+            scratch.resize(ZSTD_compressBound(it.blob.size()));
+            const usize n = ZSTD_compress(scratch.data(), scratch.size(), it.blob.data(), it.blob.size(), m_zstdLevel);
+            if (ZSTD_isError(n)) {
+                TE_LOG_ERROR("pak", "zstd compress loi: %s", ZSTD_getErrorName(n));
+                failed.store(1);
+                return;
+            }
+            if (n < it.blob.size()) { // chi giu neu that su nho hon
+                packed[i].resize(n);
+                std::memcpy(packed[i].data(), scratch.data(), n);
+            }
+        }
+    };
+    if (threads <= 1) {
+        worker(0);
+    } else {
+        std::vector<std::thread> pool;
+        pool.reserve(threads);
+        for (u32 t = 0; t < threads; ++t) pool.emplace_back(worker, t);
+        for (std::thread& th : pool) th.join();
+    }
+    if (failed.load()) {
+        return false;
+    }
+    // 2. ghep tuan tu
+    for (usize i = 0; i < count; ++i) {
         const Item& it = m_items[i];
         PakEntry e;
         e.id = it.id;
@@ -344,18 +392,10 @@ bool PakWriter::build(Vector<u8>& out) {
         const u8* payload = it.blob.data();
         usize payloadSize = it.blob.size();
         e.compression = static_cast<u8>(PakCompression::None);
-        if (m_compression == PakCompression::Zstd && payloadSize >= 64) {
-            scratch.resize(ZSTD_compressBound(payloadSize));
-            const usize n = ZSTD_compress(scratch.data(), scratch.size(), payload, payloadSize, m_zstdLevel);
-            if (ZSTD_isError(n)) {
-                TE_LOG_ERROR("pak", "zstd compress loi: %s", ZSTD_getErrorName(n));
-                return false;
-            }
-            if (n < payloadSize) { // chi giu neu that su nho hon
-                payload = scratch.data();
-                payloadSize = n;
-                e.compression = static_cast<u8>(PakCompression::Zstd);
-            }
+        if (!packed[i].empty()) {
+            payload = packed[i].data();
+            payloadSize = packed[i].size();
+            e.compression = static_cast<u8>(PakCompression::Zstd);
         }
         e.compressedSize = static_cast<u32>(payloadSize);
         if (payloadSize) {

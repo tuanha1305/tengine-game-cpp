@@ -34,6 +34,40 @@ TEST_CASE("resource: AssetId chuan hoa") {
     CHECK(makeAssetId("") != kInvalidAssetId);
 }
 
+TEST_CASE("resource: pak writer nen song song (setThreads) ra byte giong het tuan tu") {
+    auto fill = [](PakWriter& w) {
+        w.setCompression(PakCompression::Zstd, 9);
+        char path[32];
+        Vector<u8> blob;
+        for (u32 i = 0; i < 40; ++i) {
+            std::snprintf(path, sizeof(path), "blob/%u", i);
+            blob.resize(static_cast<usize>(200 + i * 1337));
+            for (usize k = 0; k < blob.size(); ++k) blob[k] = static_cast<u8>((k / (3 + i)) ^ i);
+            REQUIRE(w.add(path, AssetType::Unknown, blob.span()));
+        }
+        const u8 tiny[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        REQUIRE(w.add("blob/tiny", AssetType::Unknown, Span<const u8>(tiny, 8)));
+    };
+    PakWriter seq, par;
+    fill(seq);
+    fill(par);
+    par.setThreads(4);
+    Vector<u8> a, b;
+    REQUIRE(seq.build(a));
+    REQUIRE(par.build(b));
+    REQUIRE(a.size() == b.size());
+    CHECK(std::memcmp(a.data(), b.data(), a.size()) == 0);
+    PakFile pak;
+    REQUIRE(pak.openFromMemory(b.span(), true));
+    CHECK(pak.header().entryCount == 41);
+    const PakEntry* e = pak.find(makeAssetId("blob/39"));
+    REQUIRE(e);
+    CHECK(e->compression == static_cast<u8>(PakCompression::Zstd));
+    Vector<u8> out;
+    REQUIRE(pak.read(*e, out));
+    CHECK(out.size() == 200 + 39 * 1337);
+}
+
 TEST_CASE("resource: pak writer -> reader (zstd + none)") {
     PakWriter w;
     w.setSourceClass(SourceClass::Reference);

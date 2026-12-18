@@ -25,4 +25,10 @@ enum class MeshLodMode : u8 { Simplify, Decimate };
 bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out, const SkinCookInfo* skin = nullptr,
               MeshLodMode lodMode = MeshLodMode::Simplify);
 
+// Cache cook tang dan: key tu toan bo du lieu dinh/index + tham so; cookMeshCached = cookMesh nhung lay/ghi cache.
+class CookCache;
+u64 meshCookKey(const ImportedPrimitive& prim, bool makeLods, const SkinCookInfo* skin, MeshLodMode lodMode);
+bool cookMeshCached(CookCache* cache, const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out, const SkinCookInfo* skin,
+                    MeshLodMode lodMode, bool* fromCache);
+
 } // namespace te::cook

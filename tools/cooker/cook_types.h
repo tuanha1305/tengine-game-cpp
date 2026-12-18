@@ -22,6 +22,8 @@ struct Options {
     std::string textureFormat = "auto"; // auto (android/ios: astc6x6, desktop: rgba8) | rgba8 | astc4x4 | astc6x6 | astc8x8
     std::string astcQuality = "medium"; // fastest | fast | medium | thorough
     u32 threads = 0;                   // 0 = so core
+    std::string cache;                 // thu muc cache cook tang dan (rong = <output>/.cook_cache); --no-cache -> useCache=false
+    bool useCache = true;
     bool atlas = true;           // gop material cung shader class vao atlas
     u32 atlasSize = 2048;        // canh trang atlas
     u32 mergeMaxInstances = 4;   // gop mesh tinh dung <= N lan (0 = tat)
@@ -150,6 +152,7 @@ struct TextureStats {
     u32 decoded = 0, unique = 0, downscaled = 0, nonPow2 = 0, withAlpha = 0;
     u64 pixelBytes = 0; // byte texture da ma hoa (+ mip), truoc nen pak
     u32 encodeFailed = 0;
+    u32 cacheHits = 0; // texture lay tu cache cook (khong nen lai)
 };
 struct MeshStats {
     u32 primitives = 0, unique = 0, withLods = 0, generatedNormals = 0;
@@ -165,6 +168,8 @@ struct MeshStats {
     u32 skeletons = 0, skinnedRenderables = 0, animations = 0, animTracks = 0, animFrames = 0; // skin
     u64 animBytes = 0;
     u32 jointsMax = 0;
+    u32 cacheHits = 0; // primitive lay tu cache cook
+    f64 meshMs = 0.0;  // thoi gian cook mesh (song song)
 };
 
 std::string hex16(u64 v);
