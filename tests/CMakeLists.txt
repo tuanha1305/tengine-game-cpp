@@ -38,3 +38,21 @@ if(TARGET te_cooker)
     COMMAND te_cooker --input ${CMAKE_SOURCE_DIR}/tests/assets/gltf/Fox.glb --output ${CMAKE_BINARY_DIR}/cooked_test
             --name fox --source-class production --platform desktop --texture-format rgba8)
 endif()
+
+# unity_extract: ghep clip JSON (dinh dang lacduong-threejs) vao GLB co skin, roi cooker phai giu node to tien co animation
+# (Z_UP/Armature cua RiggedSimple) lam joint. Can Python 3 (chi thu vien chuan).
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(TARGET te_cooker AND Python3_Interpreter_FOUND)
+  add_test(NAME te_unity_extract_inject
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/unity_extract/inject_clips.py
+            --glb ${CMAKE_SOURCE_DIR}/tests/assets/gltf/RiggedSimple.glb
+            --out ${CMAKE_BINARY_DIR}/cooked_test/rigged_simple_anim.glb
+            --clip spin=${CMAKE_SOURCE_DIR}/tests/assets/clips/rigged_simple_spin.json)
+  set_tests_properties(te_unity_extract_inject PROPERTIES FIXTURES_SETUP rigged_anim_glb
+                       PASS_REGULAR_EXPRESSION "1 animation them \\(tong 2\\), 26 frame")
+  add_test(NAME te_cooker_rigged_anim
+    COMMAND te_cooker --input ${CMAKE_BINARY_DIR}/cooked_test/rigged_simple_anim.glb --output ${CMAKE_BINARY_DIR}/cooked_test/rigged
+            --name rigged --source-class production --platform desktop --texture-format rgba8)
+  set_tests_properties(te_cooker_rigged_anim PROPERTIES FIXTURES_REQUIRED rigged_anim_glb
+                       PASS_REGULAR_EXPRESSION "them 2 node to tien co animation lam joint \\(4 joint\\)")
+endif()

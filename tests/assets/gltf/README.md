@@ -15,3 +15,7 @@ skeleton/animation cooker không hỏng. Xem bằng tay:
 te_cooker --input tests/assets/gltf/Fox.glb --output cooked_fox --name fox --source-class production --platform desktop
 sample_10_scene_viewer --manifest cooked_fox/fox.manifest --scene Fox --anim Run      # F2 đổi clip
 ```
+
+`../clips/rigged_simple_spin.json` là clip tổng hợp (định dạng JSON của `lacduong-threejs/pipeline/clips.py`: track theo
+đường dẫn `Z_UP/Armature/Bone`, quay 180° trong 1 s, 25 fps) cho ctest `te_unity_extract_inject` (ghép vào `RiggedSimple.glb`
+bằng `tools/unity_extract/inject_clips.py`) và `te_cooker_rigged_anim` (cooker giữ `Z_UP`, `Armature` làm joint tổ tiên).

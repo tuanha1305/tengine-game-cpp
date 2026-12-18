@@ -6,8 +6,9 @@ namespace te::cook {
 // Joint cua skin glTF co the dat con truoc cha (Unity): skeleton sap lai theo thu tu node (cha truoc con), mesh
 // skinned phai remap index joint trong vertex theo jointRemap.
 struct SkinCookInfo {
-    std::vector<float3> jointPositions; // theo thu tu MOI: vi tri bind cua joint trong khong gian model (goc scene)
-    std::vector<u8> jointRemap;         // index joint skin glTF -> index joint skeleton
+    std::vector<float3> jointPositions;   // theo thu tu MOI: vi tri bind cua joint trong khong gian goc scene (bounds)
+    std::vector<float3x4> inverseBind;    // theo thu tu MOI: dinh mesh-space -> khong gian joint (skinRadius)
+    std::vector<u8> jointRemap;           // index joint skin glTF -> index joint skeleton
 };
 
 struct SkeletonCookResult {

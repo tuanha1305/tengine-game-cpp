@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <set>
 
 namespace te::cook {
 
@@ -30,26 +31,54 @@ bool cookSkeleton(const ImportedScene& scene, const std::vector<float3x4>& world
                   SkeletonCookResult& out) {
     if (skinIndex >= scene.skins.size()) return false;
     const ImportedSkin& skin = scene.skins[skinIndex];
-    const usize n = skin.joints.size();
-    if (n == 0 || n > kSkeletonMaxJoints) {
-        TE_LOG_WARN("cooker", "  skin '%s': %zu joint (toi da %u) -> bo", skin.name.c_str(), n, kSkeletonMaxJoints);
-        return false;
-    }
-    // sap joint theo index node (DFS cha truoc con) -> cha luon truoc con trong skeleton
-    std::vector<usize> order(n);
-    for (usize j = 0; j < n; ++j) {
-        order[j] = j;
+    const usize nSkin = skin.joints.size();
+    if (nSkin == 0) return false;
+    for (usize j = 0; j < nSkin; ++j) {
         if (skin.joints[j] < 0 || static_cast<usize>(skin.joints[j]) >= scene.nodes.size()) {
             TE_LOG_WARN("cooker", "  skin '%s': joint %zu khong co node -> bo", skin.name.c_str(), j);
             return false;
         }
     }
-    std::sort(order.begin(), order.end(), [&](usize a, usize b) { return skin.joints[a] < skin.joints[b]; });
-    out.skin.jointRemap.assign(n, 0);
+    // Node to tien cua joint: binh thuong gop vao bind pose cuc bo (tinh). Nhung neu co clip dieu khien mot to tien
+    // (vd `Bip01` cua rig Biped: huong dung + root motion, GLB tham chieu da bo node nay, unity_extract dung lai) thi
+    // ca chuoi to tien cua joint do thanh joint khong trong so, de chuyen dong ap dung dung va phan tinh khong mat.
+    std::set<i32> animated;
+    for (const ImportedAnimation& an : scene.animations) {
+        for (const ImportedChannel& ch : an.channels) {
+            if (ch.node >= 0 && !ch.times.empty()) animated.insert(ch.node);
+        }
+    }
+    std::set<i32> jointNodes(skin.joints.begin(), skin.joints.end());
+    usize extra = 0;
+    for (usize j = 0; j < nSkin; ++j) {
+        bool anyAnimated = false;
+        for (i32 p = scene.nodes[static_cast<usize>(skin.joints[j])].parent; p >= 0; p = scene.nodes[static_cast<usize>(p)].parent) {
+            anyAnimated = anyAnimated || animated.count(p) != 0;
+        }
+        if (!anyAnimated) continue;
+        for (i32 p = scene.nodes[static_cast<usize>(skin.joints[j])].parent; p >= 0; p = scene.nodes[static_cast<usize>(p)].parent) {
+            if (jointNodes.insert(p).second) ++extra;
+        }
+    }
+    const usize n = jointNodes.size();
+    if (n > kSkeletonMaxJoints) {
+        TE_LOG_WARN("cooker", "  skin '%s': %zu joint (%zu skin + %zu to tien; toi da %u) -> bo", skin.name.c_str(), n, nSkin,
+                    extra, kSkeletonMaxJoints);
+        return false;
+    }
+    // sap joint theo index node (DFS cha truoc con) -> cha luon truoc con trong skeleton; std::set da sap theo node
+    std::vector<i32> nodeOf(jointNodes.begin(), jointNodes.end());
     std::map<i32, u16> jointOfNode; // node -> index joint MOI
-    for (usize k = 0; k < n; ++k) {
-        out.skin.jointRemap[order[k]] = static_cast<u8>(k);
-        jointOfNode[skin.joints[order[k]]] = static_cast<u16>(k);
+    for (usize k = 0; k < n; ++k) jointOfNode[nodeOf[k]] = static_cast<u16>(k);
+    out.skin.jointRemap.assign(nSkin, 0);
+    std::vector<usize> skinIndexOfNode(n, ~usize{0}); // index joint skin glTF (inverse bind) cua tung joint moi
+    for (usize j = 0; j < nSkin; ++j) {
+        const u16 k = jointOfNode[skin.joints[j]];
+        out.skin.jointRemap[j] = static_cast<u8>(k);
+        skinIndexOfNode[k] = j;
+    }
+    if (extra > 0) {
+        TE_LOG_INFO("cooker", "  skin '%s': them %zu node to tien co animation lam joint (%zu joint)", skin.name.c_str(), extra, n);
     }
     Strings strings;
     strings.add("");
@@ -58,9 +87,10 @@ bool cookSkeleton(const ImportedScene& scene, const std::vector<float3x4>& world
     joints.resize(n);
     inv.resize(n);
     out.skin.jointPositions.resize(n);
+    out.skin.inverseBind.resize(n);
     for (usize k = 0; k < n; ++k) {
-        const usize j = order[k]; // index skin goc
-        const i32 node = skin.joints[j];
+        const usize j = skinIndexOfNode[k]; // index skin goc (~0 = joint to tien, khong trong so)
+        const i32 node = nodeOf[k];
         // to tien gan nhat la joint
         i32 p = scene.nodes[static_cast<usize>(node)].parent;
         u16 parentJoint = kSkeletonNoParent;
@@ -88,8 +118,9 @@ bool cookSkeleton(const ImportedScene& scene, const std::vector<float3x4>& world
         sj.nameHash = fnv1a64(scene.nodes[static_cast<usize>(node)].name.c_str());
         sj.parent = parentJoint;
         sj.nameOffset = strings.add(scene.nodes[static_cast<usize>(node)].name);
-        inv[k] = skin.inverseBind[j];
+        inv[k] = j != ~usize{0} ? skin.inverseBind[j] : inverse(w); // joint to tien: khong dinh vao vertex nao
         out.skin.jointPositions[k] = w.translation();
+        out.skin.inverseBind[k] = inv[k];
     }
     SkeletonHeader h;
     h.header.type = static_cast<u16>(AssetType::Skeleton);

@@ -339,6 +339,7 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         AABB bounds;
         u32 tris;
         bool sky;
+        f32 skinRadius;
     };
     std::vector<std::vector<PrimRef>> meshPrims(scene.meshes.size());
     for (usize mi = 0; mi < scene.meshes.size(); ++mi) {
@@ -381,7 +382,7 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
                                       : defaultMatId;
             const bool skyMat = p.material >= 0 && static_cast<usize>(p.material) < matClass.size() &&
                                 matClass[static_cast<usize>(p.material)].sky;
-            meshPrims[mi].push_back({id, matId, r.bounds, r.trianglesLod0, skyMat});
+            meshPrims[mi].push_back({id, matId, r.bounds, r.trianglesLod0, skyMat, r.skinRadius});
             if (m_opt.verbose) {
                 TE_LOG_INFO("cooker", "  mesh %-32s v=%u tri=%u lod=%u%s", p.debugName.c_str(), r.vertexCount,
                             r.trianglesLod0, r.lodCount, r.generatedNormals ? " (gen normal)" : "");
@@ -426,7 +427,17 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
                     // skinned (glTF): bo transform node mesh, dinh bind pose trong khong gian goc scene; luon Global
                     r.skeleton = skel;
                     r.flags |= SceneRenderableFlag_Skinned;
-                    r.worldBounds = pr.bounds;
+                    // bounds = joint o bind pose (khong gian goc scene) +- skinRadius, nhu runtime (jointBounds);
+                    // bounds dinh mesh-space sai khi bind pose GLB khac khong gian dinh (NPC tham chieu nam doc Z)
+                    const SkinCookInfo& si = skinInfo[static_cast<usize>(n.skin)];
+                    if (!si.jointPositions.empty()) {
+                        AABB jb;
+                        for (const float3& jp : si.jointPositions) jb.expand(jp);
+                        const float3 pad{pr.skinRadius, pr.skinRadius, pr.skinRadius};
+                        r.worldBounds = AABB(jb.min - pad, jb.max + pad);
+                    } else {
+                        r.worldBounds = pr.bounds;
+                    }
                     rec.cell = -1;
                     rec.hlod = false;
                     ++rep.mesh.skinnedRenderables;

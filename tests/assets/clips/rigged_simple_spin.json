@@ -1,0 +1,39 @@
+{
+ "name": "spin",
+ "duration": 1.0,
+ "compressed": false,
+ "rate": 25.0,
+ "wrap": 2,
+ "floats": [],
+ "events": [],
+ "tracks": {
+  "Z_UP/Armature": {
+   "p": [
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "Z_UP/Armature/Bone": {
+   "q": [
+    0,
+    0,
+    0,
+    0.0,
+    1.0,
+    0.5,
+    0,
+    0,
+    0.707107,
+    0.707107,
+    1.0,
+    0,
+    0,
+    1.0,
+    0.0
+   ]
+  }
+ },
+ "tangents": {}
+}

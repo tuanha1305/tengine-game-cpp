@@ -151,9 +151,14 @@ cũ (bỏ kết quả, yêu cầu lại) và nạp lại scene dùng chúng tạ
 Node có `skin` → asset **Skeleton** `skeletons/<zone>/<tên skin>` (`cook_skeleton.cpp`): joint sắp lại theo thứ tự node
 (cha trước con; skin Unity thường đặt con trước cha → mesh skinned remap index joint trong vertex), `parent` = joint tổ
 tiên gần nhất (node không phải joint ở giữa được gộp vào bind pose cục bộ), bind pose TRS + inverse bind từ glTF,
-`nameHash` = fnv1a64 tên joint (clip map theo tên → dùng chung clip giữa nhân vật cùng rig). Tối đa 160 joint (palette
-160 × 48 B = 7,5 KB, vừa UBO 16 KB GLES3). Mesh skinned giữ joints u8 ×4 + weights u8n ×4 (24 B/đỉnh) và
-`MeshHeader::skinRadius` (khoảng cách lớn nhất đỉnh → joint ảnh hưởng mạnh nhất, để renderer tính bounds theo joint).
+`nameHash` = fnv1a64 tên joint (clip map theo tên → dùng chung clip giữa nhân vật cùng rig). **Node tổ tiên của joint có
+clip điều khiển** (vd `Bip01` của rig Biped: hướng đứng + root motion; `tools/unity_extract` dựng lại node này) → cả chuỗi
+tổ tiên của joint đó thành joint không trọng số (inverse bind = inverse(world)), để chuyển động áp đúng và phần tĩnh
+không mất; tổ tiên không có clip vẫn gộp vào bind cục bộ. Tối đa 160 joint (palette 160 × 48 B = 7,5 KB, vừa UBO 16 KB
+GLES3; boss 148 xương + 3 tổ tiên = 151). Mesh skinned giữ joints u8 ×4 + weights u8n ×4 (24 B/đỉnh) và
+`MeshHeader::skinRadius` (khoảng cách lớn nhất đỉnh → joint ảnh hưởng mạnh nhất, đo trong không gian joint = inverse
+bind × đỉnh nên không phụ thuộc tư thế node trong GLB; renderer tính bounds theo joint). Bounds renderable skinned trong
+scene = joint ở bind pose ± skinRadius (GLB tham chiếu có đỉnh mesh-space nằm dọc Z nhưng skeleton đã dựng đứng).
 Renderable skinned (`SceneRenderableFlag_Skinned`, `SceneRenderable::skeleton`) luôn Global, bỏ transform node mesh
 (theo glTF: đỉnh bind pose nằm trong không gian gốc scene).
 
@@ -163,8 +168,11 @@ linear/step/cubic đều ra giá trị tại mẫu. Fox (24 joint, 3 clip 5,3 s)
 (bind pose, sample + nlerp giữa 2 frame, blend, model, palette), `SceneRenderer::playAnimation(scene, clip)` (blend 0,25 s
 khi đổi clip), shader `scene_skinned.vert` (4 bone/đỉnh, set 2 = palette dynamic offset, 1 draw/skin instance).
 
-Base tham chiếu: 3.460 GLB có skin + inverse bind nhưng **không có clip** (clip nằm trong UnityFS, cần `unity_extract`);
-`npc_10yingwei` (21 joint) cook được, bind pose của bản xuất nằm dọc trục Z (Biped). Fixture test: `tests/assets/gltf/`.
+Base tham chiếu: 3.460 GLB có skin + inverse bind nhưng **không có clip**; `tools/unity_extract` (README ở đó) lấy clip
+đã giải mã từ `lacduong-threejs`, dựng lại cây prefab (`Bip01`…) và ghi animation vào GLB → cook như Fox
+(`--source-class reference`). Đã chạy: `npc_10yingwei` 22 joint/6 clip, `npc_duanyu1year` 64 joint/31 clip,
+`boss_dongkulong` 151 joint/2 clip. Fixture test: `tests/assets/gltf/`, `tests/assets/clips/` (ctest `te_cooker_fox`,
+`te_unity_extract_inject`, `te_cooker_rigged_anim`).
 
 ## Chưa làm (theo docs/06 §7)
 

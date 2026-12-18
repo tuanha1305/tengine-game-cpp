@@ -216,9 +216,9 @@ bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out,
     h.header.flags = flags;
     h.posOffset = center;
     h.posScale = ext;
-    if (hasSkin && skin && !skin->jointPositions.empty()) {
-        const std::vector<float3>* jointPositions = &skin->jointPositions;
-        // ban kinh skin: khoang cach lon nhat dinh -> joint anh huong manh nhat (bind pose)
+    if (hasSkin && skin && !skin->inverseBind.empty()) {
+        // ban kinh skin: khoang cach lon nhat dinh -> joint anh huong manh nhat, do trong khong gian joint
+        // (inverseBind * dinh), nen khong phu thuoc tu the bind cua node trong GLB (unity_extract doi bind = frame 0 clip)
         f32 r2 = 0.0f;
         for (const FatVertex& v : verts) {
             usize best = 0;
@@ -226,13 +226,14 @@ bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out,
                 if (v.weights[k] > v.weights[best]) best = k;
             }
             const usize j = v.joints[best];
-            if (j >= jointPositions->size()) continue;
-            const float3 d = v.pos - (*jointPositions)[j];
+            if (j >= skin->inverseBind.size()) continue;
+            const float3 d = transformPoint(skin->inverseBind[j], v.pos);
             const f32 dd = dot(d, d);
             if (dd > r2) r2 = dd;
         }
         h.skinRadius = std::sqrt(r2);
     }
+    out.skinRadius = h.skinRadius;
     h.bounds = AABB(center - ext, center + ext);
     h.vertexCount = static_cast<u32>(verts.size());
     h.indexCount = totalIdx;
