@@ -160,4 +160,114 @@ struct SceneView {
     }
 };
 
+struct SkeletonView {
+    const SkeletonHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static SkeletonView parse(Span<const u8> b) noexcept {
+        SkeletonView v;
+        if (!detail::checkHeader(b, AssetType::Skeleton, sizeof(SkeletonHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const SkeletonHeader*>(b.data());
+        const u64 jEnd = static_cast<u64>(h->jointsOffset) + static_cast<u64>(h->jointCount) * sizeof(SkeletonJoint);
+        const u64 ibEnd = static_cast<u64>(h->inverseBindOffset) + static_cast<u64>(h->jointCount) * sizeof(float3x4);
+        const u64 strEnd = static_cast<u64>(h->stringsOffset) + h->stringsSize;
+        if (h->jointCount == 0 || h->jointCount > kSkeletonMaxJoints || jEnd > b.size() || ibEnd > b.size() ||
+            strEnd > b.size() || (h->jointsOffset & 15u) || (h->inverseBindOffset & 15u)) {
+            return v;
+        }
+        const auto* joints = reinterpret_cast<const SkeletonJoint*>(b.data() + h->jointsOffset);
+        for (u32 i = 0; i < h->jointCount; ++i) {
+            if (joints[i].parent != kSkeletonNoParent && joints[i].parent >= i) {
+                return v; // cha phai truoc con
+            }
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    u32 jointCount() const noexcept { return header->jointCount; }
+    Span<const SkeletonJoint> joints() const noexcept {
+        return Span<const SkeletonJoint>(reinterpret_cast<const SkeletonJoint*>(blob.data() + header->jointsOffset),
+                                         header->jointCount);
+    }
+    Span<const float3x4> inverseBind() const noexcept {
+        return Span<const float3x4>(reinterpret_cast<const float3x4*>(blob.data() + header->inverseBindOffset),
+                                    header->jointCount);
+    }
+    const char* jointName(const SkeletonJoint& j) const noexcept {
+        return j.nameOffset < header->stringsSize
+                   ? reinterpret_cast<const char*>(blob.data() + header->stringsOffset + j.nameOffset)
+                   : "";
+    }
+};
+
+struct AnimationView {
+    const AnimationHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static AnimationView parse(Span<const u8> b) noexcept {
+        AnimationView v;
+        if (!detail::checkHeader(b, AssetType::Animation, sizeof(AnimationHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const AnimationHeader*>(b.data());
+        const u64 tEnd = static_cast<u64>(h->tracksOffset) + static_cast<u64>(h->trackCount) * sizeof(AnimationTrack);
+        const u64 strEnd = static_cast<u64>(h->stringsOffset) + h->stringsSize;
+        if (h->frameCount == 0 || h->frameRate <= 0.0f || h->duration < 0.0f || tEnd > b.size() || strEnd > b.size() ||
+            (h->tracksOffset & 7u)) {
+            return v;
+        }
+        const auto* tracks = reinterpret_cast<const AnimationTrack*>(b.data() + h->tracksOffset);
+        const u64 n = h->frameCount;
+        for (u32 i = 0; i < h->trackCount; ++i) {
+            const AnimationTrack& t = tracks[i];
+            if ((t.flags & AnimTrack_Translation) &&
+                (static_cast<u64>(t.translationOffset) + n * 12u > b.size() || (t.translationOffset & 3u))) {
+                return v;
+            }
+            if ((t.flags & AnimTrack_Rotation) &&
+                (static_cast<u64>(t.rotationOffset) + n * 8u > b.size() || (t.rotationOffset & 1u))) {
+                return v;
+            }
+            if ((t.flags & AnimTrack_Scale) &&
+                (static_cast<u64>(t.scaleOffset) + n * 12u > b.size() || (t.scaleOffset & 3u))) {
+                return v;
+            }
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    Span<const AnimationTrack> tracks() const noexcept {
+        return Span<const AnimationTrack>(reinterpret_cast<const AnimationTrack*>(blob.data() + header->tracksOffset),
+                                          header->trackCount);
+    }
+    // float3 frame f cua track (translation/scale)
+    float3 translation(const AnimationTrack& t, u32 f) const noexcept {
+        float3 r;
+        std::memcpy(&r, blob.data() + t.translationOffset + static_cast<usize>(f) * 12u, 12);
+        return r;
+    }
+    float3 scale(const AnimationTrack& t, u32 f) const noexcept {
+        float3 r;
+        std::memcpy(&r, blob.data() + t.scaleOffset + static_cast<usize>(f) * 12u, 12);
+        return r;
+    }
+    void rotationRaw(const AnimationTrack& t, u32 f, i16 out[4]) const noexcept {
+        std::memcpy(out, blob.data() + t.rotationOffset + static_cast<usize>(f) * 8u, 8);
+    }
+    const char* name() const noexcept {
+        return header->nameOffset < header->stringsSize
+                   ? reinterpret_cast<const char*>(blob.data() + header->stringsOffset + header->nameOffset)
+                   : "";
+    }
+    const char* trackName(const AnimationTrack& t) const noexcept {
+        return t.nameOffset < header->stringsSize
+                   ? reinterpret_cast<const char*>(blob.data() + header->stringsOffset + t.nameOffset)
+                   : "";
+    }
+};
+
 } // namespace te::resource

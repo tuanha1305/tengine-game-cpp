@@ -5,6 +5,8 @@
 #include <te/resource/resource.h>
 #include <te/rhi/rhi.h>
 
+#include "skin_fixture.h"
+
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -249,6 +251,37 @@ Vector<u8> makePrioSceneBlob(AssetId meshA, AssetId meshB, AssetId matB) {
     return b;
 }
 
+// Scene skinned: 1 renderable mesh skin + skeleton k (bind pose, Global).
+Vector<u8> makeSkinSceneBlob(AssetId mesh, AssetId mat, AssetId skel) {
+    SceneHeader h;
+    h.header.type = static_cast<u16>(AssetType::Scene);
+    h.bounds = AABB(float3(-1, 0, -1), float3(1, 2, 1));
+    h.nodeCount = 1;
+    h.renderableCount = 1;
+    h.nodesOffset = alignUp(static_cast<u32>(sizeof(SceneHeader)), 16u);
+    h.renderablesOffset = h.nodesOffset + h.nodeCount * static_cast<u32>(sizeof(SceneNode));
+    h.stringsOffset = h.renderablesOffset + h.renderableCount * static_cast<u32>(sizeof(SceneRenderable));
+    const char strings[] = "root";
+    h.stringsSize = sizeof(strings);
+    h.header.size = h.stringsOffset + h.stringsSize;
+    Vector<u8> b;
+    putHeader(b, &h, sizeof(h), h.header.size);
+    SceneNode node;
+    node.local = float3x4::identity();
+    node.local.r[0].w = 100.0f; // transform node mesh phai bi bo qua (glTF skinned)
+    std::memcpy(b.data() + h.nodesOffset, &node, sizeof(node));
+    SceneRenderable r;
+    r.node = 0;
+    r.mesh = mesh;
+    r.material = mat;
+    r.skeleton = skel;
+    r.flags = SceneRenderableFlag_Skinned;
+    r.worldBounds = h.bounds;
+    std::memcpy(b.data() + h.renderablesOffset, &r, sizeof(r));
+    std::memcpy(b.data() + h.stringsOffset, strings, sizeof(strings));
+    return b;
+}
+
 struct Fixture {
     Vector<u8> pakBytes;
     Device* dev = nullptr;
@@ -277,6 +310,12 @@ struct Fixture {
         REQUIRE(w.add("scenes/prio", AssetType::Scene,
                       makePrioSceneBlob(makeAssetId("meshes/a"), makeAssetId("meshes/b"), makeAssetId("materials/b"))
                           .span()));
+        REQUIRE(w.add("skeletons/k", AssetType::Skeleton, skinfix::makeSkeletonBlob().span()));
+        REQUIRE(w.add("animations/spin", AssetType::Animation, skinfix::makeClipBlob().span()));
+        REQUIRE(w.add("meshes/skin", AssetType::Mesh, skinfix::makeSkinnedMeshBlob(2).span()));
+        REQUIRE(w.add("scenes/skin", AssetType::Scene,
+                      makeSkinSceneBlob(makeAssetId("meshes/skin"), makeAssetId("materials/b"), makeAssetId("skeletons/k"))
+                          .span()));
     }
     Fixture() {
         PakWriter w;
@@ -297,7 +336,7 @@ struct Fixture {
         destroyDevice(dev);
     }
     void renderFrame(renderer::SceneRenderer& r) { renderFrameAt(r, float3(0, 2, 12), float3(0, 0, 0)); }
-    void renderFrameAt(renderer::SceneRenderer& r, const float3& eye, const float3& at) {
+    void renderFrameAt(renderer::SceneRenderer& r, const float3& eye, const float3& at, f32 timeSec = 0.0f) {
         REQUIRE(dev->beginFrame());
         renderer::SceneRenderTarget rt;
         rt.color = dev->swapchainTexture();
@@ -308,7 +347,7 @@ struct Fixture {
         cam.view = float4x4::lookAt(eye, at, float3(0, 1, 0));
         cam.proj = float4x4::perspectiveReverseZInfinite(radians(60.0f), 1.0f, 0.1f);
         cam.position = eye;
-        r.render(rt, cam, r.defaultLighting(), 0.0f);
+        r.render(rt, cam, r.defaultLighting(), timeSec);
         dev->endFrame();
     }
     static void checkLoaded(const renderer::SceneRenderStats& s) {
@@ -721,3 +760,73 @@ TEST_CASE("renderer: hot-reload - mesh doi nap lai scene giu handle, texture doi
     std::remove(path);
 }
 #endif
+
+TEST_CASE("renderer: skinning - skeleton + clip async, skin instance theo (scene, node), go scene tha het (null device)") {
+    Fixture f;
+    ResourceSystem res;
+    ResourceConfig rc;
+    REQUIRE(res.init(rc));
+    REQUIRE(res.mountPakFromMemory(f.pakBytes.span(), "test") == 0);
+    renderer::SceneRenderer r;
+    renderer::SceneRendererConfig cfg;
+    cfg.framesInFlight = 2;
+    REQUIRE(r.init(f.dev, &res, cfg));
+    const renderer::SceneHandle h = r.addScene(makeAssetId("scenes/skin"));
+    REQUIRE(h.isValid());
+    r.waitScene();
+    f.renderFrameAt(r, float3(0, 1, 8), float3(0, 1, 0), 0.0f);
+    REQUIRE(r.isSceneReady(h));
+    const renderer::SceneRenderStats& s = r.stats();
+    CHECK(s.renderables == 1);
+    CHECK(s.skins == 1);
+    CHECK(s.skeletons == 1);
+    CHECK(s.animations == 0);
+    CHECK(s.skinsAnimated == 0);
+    CHECK(s.visible == 1); // transform node (x = 100) bi bo qua: bind pose tai goc van trong frustum
+    CHECK(s.drawCalls == 1);
+    CHECK(s.skinnedDraws == 1);
+    CHECK(s.loadTotal == 3); // mesh skin + material b + skeleton k
+
+    // phat clip: nap async, roi moi frame lay mau
+    r.playAnimation(h, makeAssetId("animations/spin"), /*loop*/ false, 1.0f, 0.0f);
+    f32 t = 0.0f;
+    for (u32 i = 0; i < 20 && s.animations == 0; ++i) {
+        t += 0.05f;
+        f.renderFrameAt(r, float3(0, 1, 8), float3(0, 1, 0), t);
+    }
+    CHECK(s.animations == 1);
+    CHECK(s.loadTotal == 4);
+    CHECK(s.skinsAnimated == 1);
+    CHECK(s.skinnedDraws == 1);
+    // t >= 1 s: goc xoay 90 do -> joint con tai x = -1; camera nhin x = -1 tu gan: van thay; camera lech xa sang x = +6
+    // chi thay hop bind (neu bounds khong cap nhat) -> bounds theo joint phai ra ngoai frustum hep
+    for (u32 i = 0; i < 12; ++i) {
+        t += 0.1f;
+        f.renderFrameAt(r, float3(0, 1, 8), float3(0, 1, 0), t);
+    }
+    CHECK(s.skinsAnimated == 1);
+    CHECK(s.visible == 1);
+    // doi ve bind pose voi blend 0.25 s -> van ve, khong con clip
+    r.playAnimation(h, kInvalidAssetId, true, 1.0f, 0.25f);
+    for (u32 i = 0; i < 5; ++i) {
+        t += 0.1f;
+        f.renderFrameAt(r, float3(0, 1, 8), float3(0, 1, 0), t);
+    }
+    CHECK(s.skinsAnimated == 0);
+    CHECK(s.skinnedDraws == 1);
+    CHECK(s.animations == 1); // clip 0 ref nam LRU
+    r.trim(0);
+    CHECK(s.animations == 0);
+    CHECK(s.skeletons == 1); // scene con giu
+
+    // go scene -> skin instance mat, skeleton ve LRU
+    r.removeScene(h);
+    f.renderFrameAt(r, float3(0, 1, 8), float3(0, 1, 0), t);
+    CHECK(s.skins == 0);
+    CHECK(s.renderables == 0);
+    CHECK(s.skinnedDraws == 0);
+    r.trim(0);
+    CHECK(s.skeletons == 0);
+    r.shutdown();
+    res.shutdown();
+}

@@ -146,7 +146,27 @@ mỗi 0,5 s, đổi và ổn định qua 2 lần poll (không còn job đọc) �
 nhật ký asset đổi/thêm/bỏ; `SceneRenderer` bỏ mục cache cũ (material dùng texture đổi cũng bỏ), đánh dấu load đang bay là
 cũ (bỏ kết quả, yêu cầu lại) và nạp lại scene dùng chúng tại chỗ (giữ `SceneHandle`). Chỉ build `TE_ENABLE_HOTRELOAD`.
 
+## Skeleton / skin + animation (`--anim-fps`)
+
+Node có `skin` → asset **Skeleton** `skeletons/<zone>/<tên skin>` (`cook_skeleton.cpp`): joint sắp lại theo thứ tự node
+(cha trước con; skin Unity thường đặt con trước cha → mesh skinned remap index joint trong vertex), `parent` = joint tổ
+tiên gần nhất (node không phải joint ở giữa được gộp vào bind pose cục bộ), bind pose TRS + inverse bind từ glTF,
+`nameHash` = fnv1a64 tên joint (clip map theo tên → dùng chung clip giữa nhân vật cùng rig). Tối đa 160 joint (palette
+160 × 48 B = 7,5 KB, vừa UBO 16 KB GLES3). Mesh skinned giữ joints u8 ×4 + weights u8n ×4 (24 B/đỉnh) và
+`MeshHeader::skinRadius` (khoảng cách lớn nhất đỉnh → joint ảnh hưởng mạnh nhất, để renderer tính bounds theo joint).
+Renderable skinned (`SceneRenderableFlag_Skinned`, `SceneRenderable::skeleton`) luôn Global, bỏ transform node mesh
+(theo glTF: đỉnh bind pose nằm trong không gian gốc scene).
+
+Mỗi `animation` glTF → asset **Animation** `animations/<zone>/<tên clip>`: lấy mẫu đều `--anim-fps` (mặc định 30),
+mỗi node có kênh → 1 track (`jointNameHash`, rotation 4 × snorm16/frame, translation/scale float3/frame chỉ khi có kênh);
+linear/step/cubic đều ra giá trị tại mẫu. Fox (24 joint, 3 clip 5,3 s) → 31 KB. Runtime: `te/animation/skeleton.h`
+(bind pose, sample + nlerp giữa 2 frame, blend, model, palette), `SceneRenderer::playAnimation(scene, clip)` (blend 0,25 s
+khi đổi clip), shader `scene_skinned.vert` (4 bone/đỉnh, set 2 = palette dynamic offset, 1 draw/skin instance).
+
+Base tham chiếu: 3.460 GLB có skin + inverse bind nhưng **không có clip** (clip nằm trong UnityFS, cần `unity_extract`);
+`npc_10yingwei` (21 joint) cook được, bind pose của bản xuất nằm dọc trục Z (Biped). Fixture test: `tests/assets/gltf/`.
+
 ## Chưa làm (theo docs/06 §7)
 
-ETC2 (chỉ khi cần), pad non-pow2, primitive Unity mặc định,
-skeleton/animation, incremental cache, chạy song song (mới có PVS/texture), dictionary zstd, patch manifest.
+ETC2 (chỉ khi cần), pad non-pow2, primitive Unity mặc định, nén clip (ozz) + clip từ UnityFS, instanced skinning,
+incremental cache, chạy song song (mới có PVS/texture), dictionary zstd, patch manifest.

@@ -116,16 +116,58 @@ bool ViewerApp::initScene(const char* sceneName) {
         TE_LOG_INFO("sample", "nap dong bo: %.0f ms", m_loadSw.elapsedMs());
         m_readyLogged = true;
     }
+    // animation: clip cua scene nay trong registry ("animations/<scene>/...")
+    {
+        char prefix[256];
+        std::snprintf(prefix, sizeof(prefix), "animations/%s/", sceneName);
+        const usize plen = std::strlen(prefix);
+        m_res.forEachAsset([&](const resource::AssetInfo& a) {
+            if (a.type == resource::AssetType::Animation && std::strncmp(a.path, prefix, plen) == 0) {
+                m_clips.pushBack(a.id);
+            }
+        });
+        if (m_animName && std::strcmp(m_animName, "none") == 0) {
+            TE_LOG_INFO("sample", "anim: bind pose (%u clip trong pak)", static_cast<u32>(m_clips.size()));
+        } else if (m_animName) {
+            char apath[256];
+            std::snprintf(apath, sizeof(apath), "animations/%s/%s", sceneName, m_animName);
+            const resource::AssetId id = resource::makeAssetId(apath);
+            for (usize i = 0; i < m_clips.size(); ++i) {
+                if (m_clips[i] == id) m_clipCursor = static_cast<u32>(i);
+            }
+            m_renderer.playAnimation(m_scene1, id, true, m_animSpeed);
+            TE_LOG_INFO("sample", "anim: phat '%s' x%.2f (%u clip trong pak)", apath, static_cast<double>(m_animSpeed),
+                        static_cast<u32>(m_clips.size()));
+        } else if (!m_clips.empty()) {
+            playClip(0);
+        }
+    }
     const AABB& b = m_renderer.sceneBounds();
     m_target = b.center();
     const f32 radius = length(b.extents());
-    m_distance = radius * 0.55f; // trong canh (gan tuong thanh), khong nhin tu ngoai
+    // zone: trong canh (gan tuong thanh), khong nhin tu ngoai; nhan vat (pak co clip): nhin tu ngoai
+    m_distance = radius * (m_distScale > 0.0f ? m_distScale : (m_clips.empty() ? 0.55f : 2.2f));
     m_near = max(0.1f, radius * 0.002f);
     TE_LOG_INFO("sample", "scene bounds (%.1f %.1f %.1f)-(%.1f %.1f %.1f), radius %.1f",
                 static_cast<double>(b.min.x), static_cast<double>(b.min.y), static_cast<double>(b.min.z),
                 static_cast<double>(b.max.x), static_cast<double>(b.max.y), static_cast<double>(b.max.z),
                 static_cast<double>(radius));
     return true;
+}
+
+void ViewerApp::playClip(u32 index) {
+    if (m_clips.empty()) {
+        return;
+    }
+    m_clipCursor = index % static_cast<u32>(m_clips.size());
+    const resource::AssetId id = m_clips[m_clipCursor];
+    m_renderer.playAnimation(m_scene1, id, true, m_animSpeed);
+    const char* path = "?";
+    m_res.forEachAsset([&](const resource::AssetInfo& a) {
+        if (a.id == id) path = a.path;
+    });
+    TE_LOG_INFO("sample", "anim: phat '%s' x%.2f (clip %u/%u, F2 doi)", path, static_cast<double>(m_animSpeed),
+                m_clipCursor + 1, static_cast<u32>(m_clips.size()));
 }
 
 void ViewerApp::shutdown() {
@@ -177,6 +219,9 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerI
 
     if (in.toggleAutoRotate) {
         m_autoRotate = !m_autoRotate;
+    }
+    if (in.nextAnim) {
+        playClip(m_clipCursor + 1);
     }
     if (in.toggleWalk) {
         m_walk = !m_walk;
@@ -275,7 +320,8 @@ void ViewerApp::logStats() const {
     TE_LOG_INFO("sample",
                 "visible %u/%u | draw %u | instance %u | tri %llu | lod %u/%u/%u/%u | cull %.2f ms record %.2f ms | "
                 "GPU vb %.1f ib %.1f tex %.1f MB (0 ref %.1f, xoa %u) | pipelines %u | dev buf %.1f tex %.1f MB | "
-                "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u, %u o nhom, %u bi che, PVS loai %u | RSS %.0f MB",
+                "scene %u load %u/%u%s | cell %u/%u thay, %u chi tiet (%u dang nap), hlod ve %u, %u o nhom, %u bi che, PVS loai %u | "
+                "skin %u (%u anim, %.2f ms) draw skin %u | RSS %.0f MB",
                 s.visible, s.renderables, s.drawCalls, s.instances, static_cast<unsigned long long>(s.triangles),
                 s.lodHistogram[0], s.lodHistogram[1], s.lodHistogram[2], s.lodHistogram[3], s.cullMs, s.recordMs,
                 static_cast<double>(s.gpuVertexBytes) / 1e6, static_cast<double>(s.gpuIndexBytes) / 1e6,
@@ -283,6 +329,7 @@ void ViewerApp::logStats() const {
                 s.pipelines, static_cast<double>(d.bufferBytes) / 1e6, static_cast<double>(d.textureBytes) / 1e6,
                 s.scenes, s.loadDone, s.loadTotal, m_renderer.isSceneReady() ? "" : " (dang nap)", s.cellsVisible,
                 s.cells, s.cellsDetail, s.cellsLoading, s.hlodVisible, s.cellGroups, s.cellsCovered, s.cellsPvsCulled,
+                s.skins, s.skinsAnimated, s.animMs, s.skinnedDraws,
                 static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
 }
 

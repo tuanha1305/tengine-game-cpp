@@ -16,7 +16,7 @@ constexpr u32 fourcc(char a, char b, char c, char d) noexcept {
            (static_cast<u32>(static_cast<u8>(c)) << 16) | (static_cast<u32>(static_cast<u8>(d)) << 24);
 }
 
-enum class AssetType : u16 { Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Count };
+enum class AssetType : u16 { Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Skeleton = 5, Animation = 6, Count };
 TE_API const char* assetTypeName(AssetType t);
 
 // Nguon goc asset (docs/06 §0). Reference khong bao gio duoc vao build Release: cooker chan khi --release,
@@ -24,7 +24,8 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 3; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS
+inline constexpr u16 kAssetVersion = 4; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+                                        //    SceneRenderable::skeleton, MeshHeader::skinRadius
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -85,7 +86,7 @@ struct MeshLod {
 struct MeshHeader {
     AssetHeader header; // flags = MeshFlags
     float3 posOffset;
-    f32 pad0 = 0;
+    f32 skinRadius = 0; // MeshFlag_HasSkin: khoang cach lon nhat tu dinh toi joint anh huong manh nhat (bind pose) -> bounds
     float3 posScale;
     f32 pad1 = 0;
     AABB bounds; // local, chua dequant (= posOffset ± posScale)
@@ -156,6 +157,9 @@ static_assert(sizeof(SceneNode) == 64);
 enum SceneRenderableFlags : u32 {
     SceneRenderableFlag_Sky = 1u << 0,  // sky/billboard troi hoac object khong lo: khong tinh vao bounds canh
     SceneRenderableFlag_Hlod = 1u << 1, // proxy HLOD cua 1 cell (mesh gop + simplify, world space): ve khi cell xa
+    // Skinned: mesh co joints/weights, skeleton != 0. Theo glTF, transform cua node mesh bi bo qua: dinh (bind pose)
+    // nam trong khong gian goc scene, palette[j] = world * model[j] * inverseBind[j]. worldBounds = hop bind pose.
+    SceneRenderableFlag_Skinned = 1u << 2,
 };
 
 struct SceneRenderable {
@@ -163,8 +167,10 @@ struct SceneRenderable {
     u32 flags = 0; // SceneRenderableFlags
     AssetId mesh = kInvalidAssetId;
     AssetId material = kInvalidAssetId;
+    AssetId skeleton = kInvalidAssetId; // SceneRenderableFlag_Skinned
     AABB worldBounds; // da nhan world transform (tinh o cooker)
 };
+static_assert(sizeof(SceneRenderable) == 56);
 
 // Cell (o luoi cellSize x cellSize tren XZ) de cull theo khoi, HLOD va streaming chi tiet theo khoang cach:
 // renderable chi tiet [firstRenderable, +renderableCount) va proxy HLOD [firstHlod, +hlodCount) deu nam trong mang
@@ -206,6 +212,71 @@ struct SceneHeader {
     u32 pvsOffset = 0; // 0 = khong PVS; khoi cellCount hang x pvsStride byte (bitset, xem SceneCell)
     u32 pvsStride = 0;
 };
+
+// ---------------------------------------------------------------------------
+// Skeleton: joint theo thu tu skin glTF (index trong vertex joints), cha truoc con (parent < index), bind pose cuc bo
+// (TRS, da gop cac node to tien khong phai joint) + inverse bind (float3x4). Khong gian model = goc scene nguon.
+// nameHash = fnv1a64 ten joint (map clip theo ten -> dung chung clip giua cac nhan vat cung rig).
+// ---------------------------------------------------------------------------
+inline constexpr u32 kSkeletonMaxJoints = 160; // palette 160 x 48 B = 7680 B < 16 KB (UBO toi thieu GLES3)
+inline constexpr u16 kSkeletonNoParent = 0xFFFFu;
+
+struct SkeletonJoint {
+    float4 bindTranslation; // xyz
+    float4 bindRotation;    // quat xyzw
+    float4 bindScale;       // xyz
+    u64 nameHash;
+    u16 parent = kSkeletonNoParent;
+    u16 pad = 0;
+    u32 nameOffset = 0; // vao string table (debug)
+};
+static_assert(sizeof(SkeletonJoint) == 64);
+
+struct SkeletonHeader {
+    AssetHeader header;
+    u32 jointCount = 0;
+    u32 jointsOffset = 0;      // SkeletonJoint[jointCount]
+    u32 inverseBindOffset = 0; // float3x4[jointCount]
+    u32 stringsOffset = 0;
+    u32 stringsSize = 0;
+    u32 pad[3] = {};
+};
+static_assert(sizeof(SkeletonHeader) == 48);
+
+// ---------------------------------------------------------------------------
+// Animation (clip): track theo ten joint (nameHash), lay mau deu frameRate fps, frameCount mau (frame cuoi = duration).
+// Rotation: 4 x snorm16 (xyzw) moi frame; translation/scale: float3 moi frame (chi khi co kenh). Joint khong co track
+// giu bind pose. Noi suy tuyen tinh giua 2 frame (nlerp cho rotation).
+// ---------------------------------------------------------------------------
+enum AnimationTrackFlags : u32 {
+    AnimTrack_Translation = 1u << 0,
+    AnimTrack_Rotation = 1u << 1,
+    AnimTrack_Scale = 1u << 2,
+};
+
+struct AnimationTrack {
+    u64 jointNameHash = 0;
+    u32 flags = 0;             // AnimationTrackFlags
+    u32 translationOffset = 0; // float3 x frameCount (tu dau blob)
+    u32 rotationOffset = 0;    // i16 x4 x frameCount
+    u32 scaleOffset = 0;       // float3 x frameCount
+    u32 nameOffset = 0;        // ten joint (debug)
+    u32 pad = 0;
+};
+static_assert(sizeof(AnimationTrack) == 32);
+
+struct AnimationHeader {
+    AssetHeader header;
+    f32 duration = 0.0f;  // giay
+    f32 frameRate = 30.0f; // mau/giay
+    u32 frameCount = 1;   // >= 1
+    u32 trackCount = 0;
+    u32 tracksOffset = 0; // AnimationTrack[trackCount]
+    u32 stringsOffset = 0;
+    u32 stringsSize = 0;
+    u32 nameOffset = 0;   // ten clip
+};
+static_assert(sizeof(AnimationHeader) == 48);
 
 // ---------------------------------------------------------------------------
 // Pak: container nhieu asset, moi entry nen zstd rieng (hoac khong nen). Table + string table o cuoi file.

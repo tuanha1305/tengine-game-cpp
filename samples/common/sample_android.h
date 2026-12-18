@@ -1,6 +1,7 @@
 #pragma once
-// Tien ich sample Android: chon backend luc chay bang system property (khong can build lai):
+// Tien ich sample Android: chon backend / scene luc chay bang system property (khong can build lai):
 //   adb shell setprop debug.tengine.backend gles3   (vulkan | gles3; rong = Vulkan)
+//   adb shell setprop debug.tengine.scene Fox       (ten zone trong manifest; rong = mac dinh cua sample)
 #include <te/rhi/rhi.h>
 
 #include <cstring>
@@ -16,6 +17,14 @@ inline te::rhi::Backend androidBackend() {
         }
     }
     return te::rhi::Backend::Vulkan;
+}
+
+// Ten scene tu property (buffer caller giu), hoac fallback.
+inline const char* androidScene(char (&buf)[PROP_VALUE_MAX], const char* fallback) {
+    if (__system_property_get("debug.tengine.scene", buf) > 0 && buf[0] != '\0') {
+        return buf;
+    }
+    return fallback;
 }
 
 } // namespace sample

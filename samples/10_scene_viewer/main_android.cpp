@@ -22,7 +22,7 @@ namespace {
 
 constexpr const char* kPakAsset = "008_SZ.pak";
 constexpr const char* kManifestAsset = "zones.manifest"; // bo pak theo zone (te_cooker nhieu --input)
-constexpr const char* kScene = "008_SZ";
+constexpr const char* kDefaultScene = "008_SZ"; // setprop debug.tengine.scene <ten> de doi
 
 // Opener cho ResourceSystem: pak nam trong APK (noCompress) -> fd + offset.
 bool openPakInApk(void* user, const char* name, platform::FileHandle& file, u64& offset, u64& size) {
@@ -70,6 +70,8 @@ struct State {
         destroy();
         DeviceDesc dd;
         dd.backend = sample::androidBackend(); // setprop debug.tengine.backend gles3
+        char sceneProp[PROP_VALUE_MAX] = {};
+        const char* kScene = sample::androidScene(sceneProp, kDefaultScene);
         dd.nativeWindow = host->window();
         dd.width = host->width();
         dd.height = host->height();
@@ -95,6 +97,7 @@ struct State {
             AAsset_close(ma);
             if (readAsset(am, kManifestAsset, manifest)) {
                 appReady = app.initWithManifestMemory(dev, manifest.span(), &openPakInApk, am, kScene);
+                TE_LOG_INFO("sample", "scene '%s' (debug.tengine.scene)", kScene);
                 TE_LOG_INFO("sample", "manifest %s: nap scene + GPU: %.0f ms", kManifestAsset, sw.elapsedMs());
                 return;
             }

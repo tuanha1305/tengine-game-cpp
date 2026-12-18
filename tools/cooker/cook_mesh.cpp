@@ -44,7 +44,7 @@ constexpr f32 kLodScreenSize[resource::kMeshMaxLods] = {0.0f, 0.0f, 0.0f, 0.0f};
 
 } // namespace
 
-bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out) {
+bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out, const SkinCookInfo* skin) {
     using namespace resource;
     const usize vcount = prim.positions.size();
     if (vcount == 0 || prim.indices.size() < 3) {
@@ -64,7 +64,11 @@ bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out)
         f.uv = hasUv ? prim.uv0[i] : float2{0, 0};
         f.color = hasColor ? prim.colors[i] : float4{1, 1, 1, 1};
         for (usize k = 0; k < 4; ++k) {
-            f.joints[k] = hasSkin ? prim.joints[i * 4 + k] : 0;
+            u8 j = hasSkin ? prim.joints[i * 4 + k] : 0;
+            if (skin && j < skin->jointRemap.size()) {
+                j = skin->jointRemap[j];
+            }
+            f.joints[k] = j;
             f.weights[k] = hasSkin ? prim.weights[i * 4 + k] : 0.0f;
         }
     }
@@ -212,6 +216,23 @@ bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out)
     h.header.flags = flags;
     h.posOffset = center;
     h.posScale = ext;
+    if (hasSkin && skin && !skin->jointPositions.empty()) {
+        const std::vector<float3>* jointPositions = &skin->jointPositions;
+        // ban kinh skin: khoang cach lon nhat dinh -> joint anh huong manh nhat (bind pose)
+        f32 r2 = 0.0f;
+        for (const FatVertex& v : verts) {
+            usize best = 0;
+            for (usize k = 1; k < 4; ++k) {
+                if (v.weights[k] > v.weights[best]) best = k;
+            }
+            const usize j = v.joints[best];
+            if (j >= jointPositions->size()) continue;
+            const float3 d = v.pos - (*jointPositions)[j];
+            const f32 dd = dot(d, d);
+            if (dd > r2) r2 = dd;
+        }
+        h.skinRadius = std::sqrt(r2);
+    }
     h.bounds = AABB(center - ext, center + ext);
     h.vertexCount = static_cast<u32>(verts.size());
     h.indexCount = totalIdx;

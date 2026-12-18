@@ -54,7 +54,9 @@ Kéo file nhị phân từ máy phải dùng `adb exec-out run-as <pkg> cat file
 Windows đổi LF→CRLF, ảnh bị lệch kênh màu theo dải).
 
 Có `zones.manifest` trong assets (cook nhiều `--input`) thì viewer đọc manifest và `mountScenePaks` qua `setPakOpener`
-(mỗi pak = fd + offset trong APK); không có thì mount 1 pak `008_SZ.pak`.
+(mỗi pak = fd + offset trong APK); không có thì mount 1 pak `008_SZ.pak`. `setprop debug.tengine.scene <zone>` đổi zone
+(vd cook thêm `tests/assets/gltf/Fox.glb` vào bộ zones rồi `setprop debug.tengine.scene Fox` → nhân vật skinned, tự phát
+clip đầu tiên trong pak).
 Pak trong APK để `noCompress "pak"` (zstd bên trong rồi) → `AAsset_openFileDescriptor64` cho fd + offset → `mountPakFromFile` mmap
 thẳng, không copy vào heap (MuMu: `.apk mmap` PSS 7 MB sau khi thả trang, native heap 10,8 MB); asset bị nén thì fallback
 đọc buffer → `mountPakFromMemory`.

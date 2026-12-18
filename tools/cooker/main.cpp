@@ -35,6 +35,7 @@ void usage() {
               "                 [--cell N] [--hlod-dist N] [--hlod-ratio R] [--hlod-tex N] [--no-hlod]  (chia o 64 m + proxy HLOD)\n"
               "                 [--hlod-levels N] [--no-pvs] [--pvs-rays N]  (HLOD nhieu muc: o nhom 128/256 m; PVS theo cell)\n"
               "                 [--single-pak]  (gop het vao 1 pak thay vi 1 pak/zone + pak chung)\n"
+              "                 [--anim-fps N]  (tan so lay mau clip animation, mac dinh 30)\n"
               "--input lap lai duoc. Moi file .glb/.gltf -> 1 scene (zone) -> <output>/<zone>.pak; asset >= 2 zone dung\n"
               "-> <output>/<name>_shared.pak; kem <output>/<name>.manifest (mac dinh name = ten file/thu muc dau).");
 }
@@ -121,6 +122,9 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName, std::vector<
         } else if (!std::strcmp(a, "--pvs-rays")) {
             if (!next(v)) return false;
             o.pvsRays = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
+        } else if (!std::strcmp(a, "--anim-fps")) {
+            if (!next(v)) return false;
+            o.animFps = static_cast<f32>(std::atof(v.c_str()));
         } else if (!std::strcmp(a, "--overrides")) {
             if (!next(o.overrides)) return false;
         } else if (!std::strcmp(a, "--texture-dir")) {
@@ -235,9 +239,11 @@ int main(int argc, char** argv) {
         if (!importGltf(fstr.c_str(), scene)) {
             return 1;
         }
-        TE_LOG_INFO("cooker", "import '%s': %zu node, %zu mesh, %zu material, %zu image, %u skinned prim (%.0f ms)",
+        TE_LOG_INFO("cooker", "import '%s': %zu node, %zu mesh, %zu material, %zu image, %u skinned prim, %zu skin, %zu "
+                    "animation (%.0f ms)",
                     fstr.c_str(), scene.nodes.size(), scene.meshes.size(), scene.materials.size(),
-                    scene.images.size(), scene.skinnedPrimitives, sw.elapsedMs());
+                    scene.images.size(), scene.skinnedPrimitives, scene.skins.size(), scene.animations.size(),
+                    sw.elapsedMs());
         if (!opt.overrides.empty()) {
             std::vector<NodeOverride> ov;
             if (!loadOverrides(opt.overrides.c_str(), ov)) {
@@ -248,9 +254,6 @@ int main(int argc, char** argv) {
                 texDir = (f.parent_path().parent_path() / "textures" / f.stem()).string();
             }
             applyOverrides(ov, texDir, scene);
-        }
-        if (scene.skinnedPrimitives) {
-            TE_LOG_WARN("cooker", "  skin: joints/weights duoc giu, skeleton/inverse bind chua cook (Phase 2)");
         }
         if (!cooker.cook(scene, pak, rep)) {
             return 1;
@@ -296,6 +299,13 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(rep.mesh.hlodTrianglesOut), rep.mesh.hlodLevels, rep.mesh.groupCells,
                 rep.mesh.groupMeshes, static_cast<unsigned long long>(rep.mesh.groupTrianglesOut), rep.mesh.pvsVisiblePairs,
                 rep.mesh.pvsPairs, rep.mesh.pvsMs);
+    if (rep.mesh.skeletons || rep.mesh.animations) {
+        TE_LOG_INFO("cooker", "skin: %u skeleton (toi da %u joint), %u renderable skinned; %u clip, %u track, %u frame "
+                    "(%.0f fps), %.1f KB",
+                    rep.mesh.skeletons, rep.mesh.jointsMax, rep.mesh.skinnedRenderables, rep.mesh.animations,
+                    rep.mesh.animTracks, rep.mesh.animFrames, static_cast<double>(opt.animFps),
+                    static_cast<double>(rep.mesh.animBytes) / 1e3);
+    }
     TE_LOG_INFO("cooker", "xong: %.1f s", total.elapsedMs() / 1000.0);
     return 0;
 }

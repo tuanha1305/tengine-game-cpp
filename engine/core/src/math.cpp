@@ -83,4 +83,36 @@ float3x4 normalMatrix(const float3x4& m) noexcept {
             float4(inv.r[0].z, inv.r[1].z, inv.r[2].z, 0.0f)};
 }
 
+quat quatFromRotation(const float3x4& m) noexcept {
+    // cot = truc da scale -> chuan hoa
+    float3 c0 = m.column(0), c1 = m.column(1), c2 = m.column(2);
+    const f32 l0 = length(c0), l1 = length(c1), l2 = length(c2);
+    if (l0 <= kEpsilon || l1 <= kEpsilon || l2 <= kEpsilon) {
+        return quat::identity();
+    }
+    c0 = c0 / l0;
+    c1 = c1 / l1;
+    c2 = c2 / l2;
+    // m[hang][cot]: R00 = c0.x, R01 = c1.x, R02 = c2.x; R10 = c0.y ...
+    const f32 r00 = c0.x, r01 = c1.x, r02 = c2.x;
+    const f32 r10 = c0.y, r11 = c1.y, r12 = c2.y;
+    const f32 r20 = c0.z, r21 = c1.z, r22 = c2.z;
+    const f32 trace = r00 + r11 + r22;
+    quat q;
+    if (trace > 0.0f) {
+        const f32 s = sqrt(trace + 1.0f) * 2.0f;
+        q = {(r21 - r12) / s, (r02 - r20) / s, (r10 - r01) / s, 0.25f * s};
+    } else if (r00 > r11 && r00 > r22) {
+        const f32 s = sqrt(1.0f + r00 - r11 - r22) * 2.0f;
+        q = {0.25f * s, (r01 + r10) / s, (r02 + r20) / s, (r21 - r12) / s};
+    } else if (r11 > r22) {
+        const f32 s = sqrt(1.0f + r11 - r00 - r22) * 2.0f;
+        q = {(r01 + r10) / s, 0.25f * s, (r12 + r21) / s, (r02 - r20) / s};
+    } else {
+        const f32 s = sqrt(1.0f + r22 - r00 - r11) * 2.0f;
+        q = {(r02 + r20) / s, (r12 + r21) / s, 0.25f * s, (r10 - r01) / s};
+    }
+    return normalize(q);
+}
+
 } // namespace te

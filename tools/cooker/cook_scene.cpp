@@ -4,6 +4,7 @@
 #include "cook_material.h"
 #include "cook_hlod.h"
 #include "cook_pvs.h"
+#include "cook_skeleton.h"
 #include "cook_merge.h"
 #include "cook_mesh.h"
 #include "cook_texture.h"
@@ -266,6 +267,71 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         pak.add(defaultMatPath.c_str(), AssetType::Material, blob.span());
     }
 
+    // --- skeleton (1/skin) + animation: world node de gop bind pose; mesh skinned lay jointPositions cua skin ---
+    std::vector<float3x4> world(scene.nodes.size());
+    for (usize i = 0; i < scene.nodes.size(); ++i) {
+        const ImportedNode& n = scene.nodes[i];
+        world[i] = n.parent < 0 ? n.local : world[static_cast<usize>(n.parent)] * n.local;
+    }
+    std::vector<AssetId> skelIds(scene.skins.size(), kInvalidAssetId);
+    std::vector<SkinCookInfo> skinInfo(scene.skins.size());
+    std::vector<i32> meshSkin(scene.meshes.size(), -1); // skin cua node dau tien dung mesh
+    for (const ImportedNode& n : scene.nodes) {
+        if (n.mesh >= 0 && n.skin >= 0 && static_cast<usize>(n.mesh) < meshSkin.size() && meshSkin[static_cast<usize>(n.mesh)] < 0 &&
+            static_cast<usize>(n.skin) < scene.skins.size()) {
+            meshSkin[static_cast<usize>(n.mesh)] = n.skin;
+        }
+    }
+    for (usize si = 0; si < scene.skins.size(); ++si) {
+        bool used = false;
+        for (i32 ms : meshSkin) used = used || ms == static_cast<i32>(si);
+        if (!used) continue;
+        SkeletonCookResult sr;
+        if (!cookSkeleton(scene, world, si, sr)) continue;
+        skinInfo[si] = std::move(sr.skin);
+        AssetId id;
+        if (AssetId* existing = m_skeletonByHash.find(sr.contentHash)) {
+            id = *existing;
+        } else {
+            std::string path = "skeletons/" + scene.name + "/" + sr.name;
+            id = makeAssetId(path.c_str());
+            if (pak.contains(id)) {
+                path += "#" + std::to_string(si);
+                id = makeAssetId(path.c_str());
+            }
+            pak.add(path.c_str(), AssetType::Skeleton, sr.blob.span());
+            m_skeletonByHash.insert(sr.contentHash, id);
+            ++rep.mesh.skeletons;
+            if (sr.jointCount > rep.mesh.jointsMax) rep.mesh.jointsMax = sr.jointCount;
+            if (m_opt.verbose) {
+                TE_LOG_INFO("cooker", "  skeleton %-28s %u joint", sr.name.c_str(), sr.jointCount);
+            }
+        }
+        skelIds[si] = id;
+    }
+    for (usize ai = 0; ai < scene.animations.size(); ++ai) {
+        AnimationCookResult ar;
+        if (!cookAnimation(scene, scene.animations[ai], m_opt.animFps, ar)) continue;
+        if (m_animationByHash.contains(ar.contentHash)) continue;
+        std::string path = "animations/" + scene.name + "/" + ar.name;
+        AssetId id = makeAssetId(path.c_str());
+        if (pak.contains(id)) {
+            path += "#" + std::to_string(ai);
+            id = makeAssetId(path.c_str());
+        }
+        pak.add(path.c_str(), AssetType::Animation, ar.blob.span());
+        m_animationByHash.insert(ar.contentHash, id);
+        ++rep.mesh.animations;
+        rep.mesh.animTracks += ar.trackCount;
+        rep.mesh.animFrames += ar.frameCount;
+        rep.mesh.animBytes += ar.blob.size();
+        if (m_opt.verbose) {
+            TE_LOG_INFO("cooker", "  anim %-32s %.2f s, %u track, %u frame, %.1f KB", ar.name.c_str(),
+                        static_cast<double>(ar.duration), ar.trackCount, ar.frameCount,
+                        static_cast<double>(ar.blob.size()) / 1e3);
+        }
+    }
+
     // --- mesh: cook moi primitive, dedupe theo hash blob ---
     struct PrimRef {
         AssetId mesh;
@@ -277,9 +343,12 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
     std::vector<std::vector<PrimRef>> meshPrims(scene.meshes.size());
     for (usize mi = 0; mi < scene.meshes.size(); ++mi) {
         const ImportedMesh& m = scene.meshes[mi];
+        const SkinCookInfo* jointPos = meshSkin[mi] >= 0 && !skinInfo[static_cast<usize>(meshSkin[mi])].jointRemap.empty()
+                                           ? &skinInfo[static_cast<usize>(meshSkin[mi])]
+                                           : nullptr;
         for (const ImportedPrimitive& p : m.primitives) {
             MeshCookResult r;
-            if (!cookMesh(p, m_opt.lods, r)) {
+            if (!cookMesh(p, m_opt.lods, r, jointPos)) {
                 TE_LOG_WARN("cooker", "  mesh '%s': cook that bai", p.debugName.c_str());
                 continue;
             }
@@ -330,7 +399,6 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         bool hlod;
     };
     std::vector<Rec> recs;
-    std::vector<float3x4> world(scene.nodes.size());
     AABB sceneBounds;
     u32 triangles = 0;
     u32 skyCount = 0;
@@ -342,8 +410,9 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         sn.parent = n.parent < 0 ? kSceneNoParent : static_cast<u32>(n.parent);
         sn.nameOffset = strings.add(n.name);
         nodes.pushBack(sn);
-        world[i] = n.parent < 0 ? n.local : world[static_cast<usize>(n.parent)] * n.local;
         if (n.mesh >= 0 && static_cast<usize>(n.mesh) < meshPrims.size()) {
+            const AssetId skel = n.skin >= 0 && static_cast<usize>(n.skin) < skelIds.size() ? skelIds[static_cast<usize>(n.skin)]
+                                                                                             : kInvalidAssetId;
             for (const PrimRef& pr : meshPrims[static_cast<usize>(n.mesh)]) {
                 Rec rec;
                 SceneRenderable& r = rec.r;
@@ -353,6 +422,15 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
                 r.worldBounds = transform(world[i], pr.bounds);
                 rec.hlod = i < cells.hlodNodeCell.size() && cells.hlodNodeCell[i] >= 0;
                 rec.cell = rec.hlod ? cells.hlodNodeCell[i] : (i < cells.nodeCell.size() ? cells.nodeCell[i] : -1);
+                if (skel != kInvalidAssetId) {
+                    // skinned (glTF): bo transform node mesh, dinh bind pose trong khong gian goc scene; luon Global
+                    r.skeleton = skel;
+                    r.flags |= SceneRenderableFlag_Skinned;
+                    r.worldBounds = pr.bounds;
+                    rec.cell = -1;
+                    rec.hlod = false;
+                    ++rep.mesh.skinnedRenderables;
+                }
                 // Sky/billboard troi (SkyCube scale 50000, MilkyWay/Sun/Moon 5000 trong base tham chieu) hoac object
                 // khong lo: khong tinh vao bounds canh de camera/streaming khong bi pha.
                 if (pr.sky || maxComponent(r.worldBounds.size()) > kHugeObjectExtent) {

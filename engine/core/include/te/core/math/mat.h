@@ -171,6 +171,8 @@ constexpr float3x4 operator*(const float3x4& a, const float3x4& b) noexcept {
 TE_API float3x4 inverse(const float3x4& m) noexcept;
 // Ma tran normal cho scale khong deu: transpose(inverse(upper3x3)) tra ve duoi dang float3x4 (w = 0).
 TE_API float3x4 normalMatrix(const float3x4& m) noexcept;
+// Quaternion tu phan xoay cua ma tran affine (cot duoc chuan hoa truoc; scale am khong ho tro).
+TE_API quat quatFromRotation(const float3x4& m) noexcept;
 
 static_assert(sizeof(float4x4) == 64 && sizeof(float3x4) == 48);
 

@@ -35,6 +35,7 @@ struct Options {
     bool pvs = true;             // PVS theo cell (raycast)
     u32 pvsRays = 256;           // doan thang moi cap cell
     bool singlePak = false;      // gop het vao 1 pak (manifest van ghi)
+    f32 animFps = 30.0f;         // tan so lay mau clip animation (mau/giay)
     std::string overrides;  // file override theo ten node
     std::string textureDir; // thu muc texture cho override (rong = <glb>/../textures/<stem>)
 };
@@ -83,6 +84,30 @@ struct ImportedNode {
     float3x4 local;
     i32 parent = -1; // index node (cha truoc con)
     i32 mesh = -1;
+    i32 skin = -1;   // index vao skins (node mesh skinned)
+};
+
+struct ImportedSkin {
+    std::string name;
+    std::vector<i32> joints;          // index node, thu tu = index joint trong vertex
+    std::vector<float3x4> inverseBind; // cung so voi joints (identity neu thieu)
+};
+
+enum class AnimPath : u8 { Translation, Rotation, Scale };
+enum class AnimInterp : u8 { Linear, Step, CubicSpline };
+
+struct ImportedChannel {
+    i32 node = -1;
+    AnimPath path = AnimPath::Rotation;
+    AnimInterp interp = AnimInterp::Linear;
+    std::vector<f32> times;  // tang dan
+    std::vector<f32> values; // comps/key: 3 (T/S) hoac 4 (R); CubicSpline: 3 x comps/key (in, value, out)
+};
+
+struct ImportedAnimation {
+    std::string name;
+    f32 duration = 0.0f;
+    std::vector<ImportedChannel> channels;
 };
 
 struct ImportedScene {
@@ -91,6 +116,9 @@ struct ImportedScene {
     std::vector<ImportedMaterial> materials;
     std::vector<ImportedMesh> meshes;
     std::vector<ImportedNode> nodes;
+    std::vector<ImportedSkin> skins;
+    std::vector<ImportedAnimation> animations;
+    std::vector<i32> nodeRemap; // index node cgltf -> index trong nodes (-1 = khong trong scene)
     u32 skinnedPrimitives = 0;
 };
 
@@ -117,6 +145,9 @@ struct MeshStats {
     u32 pvsCells = 0, pvsPairs = 0, pvsVisiblePairs = 0, pvsTriangles = 0; // PVS
     f64 pvsMs = 0.0;
     u64 trianglesLod0 = 0, verticesLod0 = 0, vertexBytes = 0, indexBytes = 0;
+    u32 skeletons = 0, skinnedRenderables = 0, animations = 0, animTracks = 0, animFrames = 0; // skin
+    u64 animBytes = 0;
+    u32 jointsMax = 0;
 };
 
 std::string hex16(u64 v);

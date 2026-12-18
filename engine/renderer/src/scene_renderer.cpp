@@ -6,6 +6,9 @@
 #include "compiled/scene_frag.glsl.h"
 #include "compiled/scene_frag.msl.h"
 #include "compiled/scene_frag.spv.h"
+#include "compiled/scene_skinned_vert.glsl.h"
+#include "compiled/scene_skinned_vert.msl.h"
+#include "compiled/scene_skinned_vert.spv.h"
 #include "compiled/scene_vert.glsl.h"
 #include "compiled/scene_vert.msl.h"
 #include "compiled/scene_vert.spv.h"
@@ -107,13 +110,18 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
                              Span<const u8>(k_scene_vert_glsl, k_scene_vert_glsl_size));
     sd.debugName = "scene.vert";
     m_vs = dev->createShader(sd);
+    sd.bytecode = pickShader(caps.backend, Span<const u8>(k_scene_skinned_vert_spv, k_scene_skinned_vert_spv_size),
+                             Span<const u8>(k_scene_skinned_vert_msl, k_scene_skinned_vert_msl_size),
+                             Span<const u8>(k_scene_skinned_vert_glsl, k_scene_skinned_vert_glsl_size));
+    sd.debugName = "scene_skinned.vert";
+    m_vsSkinned = dev->createShader(sd);
     sd.stage = ShaderStage::Fragment;
     sd.bytecode = pickShader(caps.backend, Span<const u8>(k_scene_frag_spv, k_scene_frag_spv_size),
                              Span<const u8>(k_scene_frag_msl, k_scene_frag_msl_size),
                              Span<const u8>(k_scene_frag_glsl, k_scene_frag_glsl_size));
     sd.debugName = "scene.frag";
     m_fs = dev->createShader(sd);
-    if (!m_vs.isValid() || !m_fs.isValid()) {
+    if (!m_vs.isValid() || !m_vsSkinned.isValid() || !m_fs.isValid()) {
         TE_LOG_ERROR("renderer", "Khong tao duoc shader scene");
         return false;
     }
@@ -131,6 +139,11 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
     ld.entries = Span<const BindGroupLayoutEntry>(materialEntries, 7);
     ld.debugName = "scene_set1_material";
     m_materialLayout = dev->createBindGroupLayout(ld);
+    const BindGroupLayoutEntry skinEntries[] = {{0, BindingType::UniformBufferDynamic, 1, kVS}};
+    ld.entries = Span<const BindGroupLayoutEntry>(skinEntries, 1);
+    ld.debugName = "scene_set2_skin";
+    m_skinLayout = dev->createBindGroupLayout(ld);
+    m_skinStride = alignUp(kSkeletonMaxJoints * static_cast<u32>(sizeof(float3x4)), caps.uniformBufferAlignment);
     m_emptyLayout = dev->createBindGroupLayout(BindGroupLayoutDesc{});
 
     SamplerDesc smd;
@@ -182,6 +195,19 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
         gd.entries = Span<const BindGroupEntry>(&fe, 1);
         gd.debugName = "scene_frame";
         s.frameGroup = dev->createBindGroup(gd);
+        bd.size = static_cast<u64>(m_skinStride) * (cfg.maxSkinnedInstancesPerFrame ? cfg.maxSkinnedInstancesPerFrame : 1u);
+        bd.usage = BufferUsage::Uniform;
+        bd.memory = MemoryUsage::CpuToGpu;
+        bd.debugName = "scene_skin_palettes";
+        s.skinBuffer = dev->createBuffer(bd);
+        BindGroupEntry se;
+        se.binding = 0;
+        se.buffer = s.skinBuffer;
+        se.bufferRange = m_skinStride;
+        gd.layout = m_skinLayout;
+        gd.entries = Span<const BindGroupEntry>(&se, 1);
+        gd.debugName = "scene_skin";
+        s.skinGroup = dev->createBindGroup(gd);
     }
     m_instanceScratch.resize(static_cast<usize>(cfg.maxInstancesPerFrame) * sizeof(InstanceData));
     m_changeSerial = res->changeSerial();
@@ -207,14 +233,18 @@ void SceneRenderer::shutdown() {
         m_dev->destroyBindGroup(m_slots[i].frameGroup);
         m_dev->destroyBuffer(m_slots[i].frameUbo);
         m_dev->destroyBuffer(m_slots[i].instanceBuffer);
+        m_dev->destroyBindGroup(m_slots[i].skinGroup);
+        m_dev->destroyBuffer(m_slots[i].skinBuffer);
     }
     m_slots.clear();
     m_dev->destroyTexture(m_whiteTexture);
     m_dev->destroySampler(m_sampler);
     m_dev->destroyBindGroupLayout(m_frameLayout);
     m_dev->destroyBindGroupLayout(m_materialLayout);
+    m_dev->destroyBindGroupLayout(m_skinLayout);
     m_dev->destroyBindGroupLayout(m_emptyLayout);
     m_dev->destroyShader(m_vs);
+    m_dev->destroyShader(m_vsSkinned);
     m_dev->destroyShader(m_fs);
     m_initialized = false;
     m_dev = nullptr;
@@ -227,8 +257,34 @@ SceneRenderer::CacheEntry& SceneRenderer::entry(Kind k, u32 index) noexcept {
     switch (k) {
     case Kind::Mesh: return m_meshes[index];
     case Kind::Texture: return m_textures[index];
+    case Kind::Skeleton: return m_skeletons[index];
+    case Kind::Animation: return m_animations[index];
     default: return m_materials[index];
     }
+}
+
+SceneRenderer::Kind SceneRenderer::kindOf(AssetType type) noexcept {
+    switch (type) {
+    case AssetType::Mesh: return Kind::Mesh;
+    case AssetType::Texture: return Kind::Texture;
+    case AssetType::Skeleton: return Kind::Skeleton;
+    case AssetType::Animation: return Kind::Animation;
+    default: return Kind::Material;
+    }
+}
+
+HashMap<AssetId, u32>& SceneRenderer::indexOf(Kind k) noexcept {
+    switch (k) {
+    case Kind::Mesh: return m_meshIndex;
+    case Kind::Texture: return m_textureIndex;
+    case Kind::Skeleton: return m_skeletonIndex;
+    case Kind::Animation: return m_animationIndex;
+    default: return m_materialIndex;
+    }
+}
+
+const HashMap<AssetId, u32>& SceneRenderer::indexOf(Kind k) const noexcept {
+    return const_cast<SceneRenderer*>(this)->indexOf(k);
 }
 
 u32 SceneRenderer::initialRefs(AssetId id) {
@@ -305,6 +361,21 @@ void SceneRenderer::evictEntry(Kind k, u32 index) {
         m_freeTextures.pushBack(index);
         break;
     }
+    case Kind::Skeleton:
+    case Kind::Animation: {
+        Vector<CpuAsset>& arr = k == Kind::Skeleton ? m_skeletons : m_animations;
+        CpuAsset& c = arr[index];
+        c.blob = Vector<u8>(systemAllocator(), MemTag::Renderer);
+        eraseIndexIf(indexOf(k), c.id, index);
+        if (k == Kind::Skeleton) {
+            --m_stats.skeletons;
+            m_freeSkeletons.pushBack(index);
+        } else {
+            --m_stats.animations;
+            m_freeAnimations.pushBack(index);
+        }
+        break;
+    }
     default: {
         GpuMaterial& m = m_materials[index];
         m_dev->destroyBindGroup(m.group);
@@ -330,8 +401,8 @@ void SceneRenderer::evictToBudget(u64 budget) {
     usize i = 0;
     while (i < m_unused.size()) {
         const u64 resident = m_stats.gpuVertexBytes + m_stats.gpuIndexBytes + m_stats.gpuTextureBytes;
-        if (resident <= budget) {
-            break;
+        if (resident <= budget && budget != 0) {
+            break; // budget 0 (trim) -> xoa het 0 ref, ke ca muc khong ton byte GPU (material, skeleton, clip)
         }
         const Unused u = m_unused[i];
         const CacheEntry& e = entry(u.kind, u.index);
@@ -541,6 +612,8 @@ u32 SceneRenderer::createMesh(AssetId id, const MeshView& mv) {
     gm.posOffset = h.posOffset;
     gm.posScale = h.posScale;
     gm.boundsRadius = length(h.bounds.extents());
+    gm.skinned = (h.header.flags & MeshFlag_HasSkin) != 0;
+    gm.skinRadius = gm.skinned ? h.skinRadius : 0.0f;
     gm.id = id;
     gm.vertexBytes = mv.vertexData().size();
     gm.bytes = gm.vertexBytes + mv.indexData().size();
@@ -565,9 +638,7 @@ bool SceneRenderer::textureResolved(AssetId id) const noexcept {
 }
 
 bool SceneRenderer::assetResolved(AssetId id, AssetType type) const noexcept {
-    const HashMap<AssetId, u32>& index = type == AssetType::Mesh      ? m_meshIndex
-                                         : type == AssetType::Texture ? m_textureIndex
-                                                                      : m_materialIndex;
+    const HashMap<AssetId, u32>& index = indexOf(kindOf(type));
     if ((type == AssetType::Texture && id == kInvalidAssetId) || index.contains(id)) {
         return true;
     }
@@ -628,6 +699,25 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
     m_materialIndex.insert(id, idx);
     ++m_stats.materials;
     onCreated(Kind::Material, idx);
+    return idx;
+}
+
+u32 SceneRenderer::createCpuAsset(AssetId id, AssetType type, Vector<u8>&& blob) {
+    const Kind k = kindOf(type);
+    Vector<CpuAsset>& arr = k == Kind::Skeleton ? m_skeletons : m_animations;
+    Vector<u32>& freeList = k == Kind::Skeleton ? m_freeSkeletons : m_freeAnimations;
+    const u32 idx = allocSlot(arr, freeList);
+    CpuAsset& c = arr[idx];
+    c.id = id;
+    c.blob = std::move(blob);
+    c.bytes = 0; // CPU, khong tinh ngan sach GPU
+    indexOf(k).insert(id, idx);
+    if (k == Kind::Skeleton) {
+        ++m_stats.skeletons;
+    } else {
+        ++m_stats.animations;
+    }
+    onCreated(k, idx);
     return idx;
 }
 
@@ -695,12 +785,14 @@ void SceneRenderer::updateLoadPriorities() {
             const f32 d = recordPriority(p);
             bump(p.mesh, d);
             bump(p.material, d);
+            if (p.skeleton != kInvalidAssetId) bump(p.skeleton, d);
         }
     };
     for (usize s = 0; s < m_scenes.size(); ++s) {
         const Scene& sc = m_scenes[s];
         if (!sc.alive) continue;
         scan(sc, sc.pending);
+        if (sc.clip != kInvalidAssetId) bump(sc.clip, 0.0f); // clip dang phat: uu tien cao nhat
         for (usize ci = 0; ci < sc.cells.size(); ++ci) {
             const Cell& cell = sc.cells[ci];
             if (cell.detail) scan(sc, cell.pending);
@@ -761,9 +853,9 @@ void SceneRenderer::updateNearReady() {
 // Scene can asset id: da co -> ref ngay; dang nap -> dang ky cho (ref khi tao); chua -> yeu cau nap.
 void SceneRenderer::want(Vector<AssetId>& list, AssetId id, AssetType type) {
     list.pushBack(id);
-    const HashMap<AssetId, u32>& index = type == AssetType::Mesh ? m_meshIndex : m_materialIndex;
-    if (const u32* i = index.find(id)) {
-        addRef(type == AssetType::Mesh ? Kind::Mesh : Kind::Material, *i);
+    const Kind k = kindOf(type);
+    if (const u32* i = indexOf(k).find(id)) {
+        addRef(k, *i);
         return;
     }
     if (Requested* r = m_requested.find(id)) {
@@ -796,32 +888,35 @@ void SceneRenderer::wantRecords(Scene& sc, const Vector<u32>& recs, Vector<Asset
     }
 }
 
-void SceneRenderer::releaseRefs(Vector<AssetId>& meshes, Vector<AssetId>& mats) {
-    auto drop = [&](const Vector<AssetId>& ids, const HashMap<AssetId, u32>& index, Kind k) {
-        for (usize i = 0; i < ids.size(); ++i) {
-            if (const u32* idx = index.find(ids[i])) {
-                release(k, *idx);
-            } else if (Requested* r = m_requested.find(ids[i])) {
-                if (r->state == 1 && r->waiters > 0) {
-                    --r->waiters; // dang nap: khi tao se khong co ref -> vao LRU
-                }
+void SceneRenderer::releaseList(Vector<AssetId>& ids, AssetType type) {
+    const Kind k = kindOf(type);
+    const HashMap<AssetId, u32>& index = indexOf(k);
+    for (usize i = 0; i < ids.size(); ++i) {
+        if (const u32* idx = index.find(ids[i])) {
+            release(k, *idx);
+        } else if (Requested* r = m_requested.find(ids[i])) {
+            if (r->state == 1 && r->waiters > 0) {
+                --r->waiters; // dang nap: khi tao se khong co ref -> vao LRU
             }
         }
-    };
-    drop(meshes, m_meshIndex, Kind::Mesh);
-    drop(mats, m_materialIndex, Kind::Material);
-    meshes.clear();
-    mats.clear();
+    }
+    ids.clear();
+}
+
+void SceneRenderer::releaseRefs(Vector<AssetId>& meshes, Vector<AssetId>& mats) {
+    releaseList(meshes, AssetType::Mesh);
+    releaseList(mats, AssetType::Material);
+}
+
+bool SceneRenderer::listResolved(const Vector<AssetId>& ids, AssetType type) const noexcept {
+    for (usize i = 0; i < ids.size(); ++i) {
+        if (!assetResolved(ids[i], type)) return false;
+    }
+    return true;
 }
 
 bool SceneRenderer::wantsResolved(const Vector<AssetId>& meshes, const Vector<AssetId>& mats) const noexcept {
-    for (usize i = 0; i < meshes.size(); ++i) {
-        if (!assetResolved(meshes[i], AssetType::Mesh)) return false;
-    }
-    for (usize i = 0; i < mats.size(); ++i) {
-        if (!assetResolved(mats[i], AssetType::Material)) return false;
-    }
-    return true;
+    return listResolved(meshes, AssetType::Mesh) && listResolved(mats, AssetType::Material);
 }
 
 void SceneRenderer::setCellDetail(Scene& sc, u32 slot, u32 cellIdx, bool on) {
@@ -1010,6 +1105,7 @@ bool SceneRenderer::parseScene(Scene& sc) {
         p.flags = r.flags;
         p.mesh = r.mesh;
         p.material = r.material;
+        p.skeleton = (r.flags & SceneRenderableFlag_Skinned) ? r.skeleton : kInvalidAssetId;
         p.bounds = r.worldBounds;
         p.hlod = (r.flags & SceneRenderableFlag_Hlod) != 0;
     }
@@ -1064,6 +1160,16 @@ bool SceneRenderer::parseScene(Scene& sc) {
         }
     }
     wantRecords(sc, sc.pending, sc.wantMeshes, sc.wantMaterials);
+    for (usize i = 0; i < sc.pending.size(); ++i) { // skeleton cua record skinned (1 lan/id)
+        const AssetId sk = sc.records[sc.pending[i]].skeleton;
+        if (sk == kInvalidAssetId) continue;
+        bool seen = false;
+        for (usize k = 0; k < sc.wantSkeletons.size() && !seen; ++k) seen = sc.wantSkeletons[k] == sk;
+        if (!seen) want(sc.wantSkeletons, sk, AssetType::Skeleton);
+    }
+    if (sc.clip != kInvalidAssetId) {
+        want(sc.wantAnimations, sc.clip, AssetType::Animation);
+    }
     // proxy cua moi cell co HLOD: giu san (chua co camera -> khong cell nao bi che)
     const u32 slot = static_cast<u32>(&sc - m_scenes.data());
     for (usize ci = 0; ci < sc.cells.size(); ++ci) {
@@ -1295,7 +1401,9 @@ void SceneRenderer::onBlobLoaded(ReadyAsset&& a) {
         m_ready.pushBack(std::move(a));
         return;
     }
-    case AssetType::Mesh: m_ready.pushBack(std::move(a)); return;
+    case AssetType::Mesh:
+    case AssetType::Skeleton:
+    case AssetType::Animation: m_ready.pushBack(std::move(a)); return;
     default: onLoadFailed(a.id, a.type); return;
     }
 }
@@ -1313,7 +1421,7 @@ void SceneRenderer::createReadyAssets(bool unlimited) {
     while (done < m_ready.size()) {
         ReadyAsset& a = m_ready[done];
         u64 cost = 0;
-        if (a.type == AssetType::Mesh) {
+        if (a.type == AssetType::Mesh || a.type == AssetType::Skeleton || a.type == AssetType::Animation) {
             cost = a.blob.size();
         } else if (a.decode) {
             cost = a.decode->total;
@@ -1340,6 +1448,16 @@ void SceneRenderer::createReadyAssets(bool unlimited) {
                 onLoadFailed(a.id, AssetType::Mesh);
             } else {
                 createMesh(a.id, mv);
+                ++m_stats.loadDone;
+            }
+        } else if (a.type == AssetType::Skeleton || a.type == AssetType::Animation) {
+            const bool ok = a.type == AssetType::Skeleton ? SkeletonView::parse(a.blob.span()).valid()
+                                                          : AnimationView::parse(a.blob.span()).valid();
+            if (!ok) {
+                TE_LOG_WARN("renderer", "%s %016llx hong", assetTypeName(a.type), static_cast<unsigned long long>(a.id));
+                onLoadFailed(a.id, a.type);
+            } else {
+                createCpuAsset(a.id, a.type, std::move(a.blob));
                 ++m_stats.loadDone;
             }
         } else {
@@ -1412,6 +1530,21 @@ void SceneRenderer::activateRenderables(Scene& sc, u32 slot, Vector<u32>& pendin
             ++i;
             continue;
         }
+        u32 skin = ~0u;
+        if (p.skeleton != kInvalidAssetId) {
+            const u32* sk = m_skeletonIndex.find(p.skeleton);
+            if (!sk) {
+                const Requested* r = m_requested.find(p.skeleton);
+                if (r && r->state == 2) { // skeleton hong/thieu -> bo renderable (mesh skinned khong ve tinh duoc)
+                    ++sc.missing;
+                    pending.eraseSwap(i);
+                    continue;
+                }
+                ++i;
+                continue;
+            }
+            skin = findOrCreateSkin(slot, p.node, *sk);
+        }
         const GpuMesh& gm = m_meshes[*mesh];
         Renderable out;
         out.mesh = *mesh;
@@ -1419,12 +1552,25 @@ void SceneRenderer::activateRenderables(Scene& sc, u32 slot, Vector<u32>& pendin
         out.scene = slot;
         out.cell = p.cell;
         out.hlod = p.hlod;
+        out.skin = skin;
         // world * dequant: dequant = translate(posOffset) * scale(posScale)
         const float3x4 dequant{{gm.posScale.x, 0, 0, gm.posOffset.x},
                                {0, gm.posScale.y, 0, gm.posOffset.y},
                                {0, 0, gm.posScale.z, gm.posOffset.z}};
-        out.world = sc.nodeWorld[p.node] * dequant;
-        out.normal = normalMatrix(sc.nodeWorld[p.node]);
+        if (skin != ~0u) {
+            // skinned: instance = dequant (bind pose), palette gom world * model * inverseBind
+            out.world = dequant;
+            out.normal = float3x4::identity();
+            SkinInstance& si = m_skins[skin];
+            if (gm.skinRadius > si.radius) si.radius = gm.skinRadius;
+            if (!gm.skinned) {
+                TE_LOG_WARN("renderer", "mesh %016llx khong co joints/weights nhung renderable skinned",
+                            static_cast<unsigned long long>(p.mesh));
+            }
+        } else {
+            out.world = sc.nodeWorld[p.node] * dequant;
+            out.normal = normalMatrix(sc.nodeWorld[p.node]);
+        }
         out.bounds = p.bounds;
         out.sky = (p.flags & SceneRenderableFlag_Sky) != 0;
         m_renderables.pushBack(out);
@@ -1462,7 +1608,8 @@ void SceneRenderer::activateAll() {
 void SceneRenderer::finishScenes() {
     for (usize s = 0; s < m_scenes.size(); ++s) {
         Scene& sc = m_scenes[s];
-        if (!sc.alive || sc.ready || !sc.pending.empty() || !wantsResolved(sc.wantMeshes, sc.wantMaterials)) {
+        if (!sc.alive || sc.ready || !sc.pending.empty() || !wantsResolved(sc.wantMeshes, sc.wantMaterials) ||
+            !listResolved(sc.wantSkeletons, AssetType::Skeleton)) {
             continue;
         }
         sc.ready = true;
@@ -1480,6 +1627,9 @@ void SceneRenderer::finishScenes() {
 
 void SceneRenderer::releaseSceneRefs(Scene& sc) {
     releaseRefs(sc.wantMeshes, sc.wantMaterials);
+    releaseList(sc.wantSkeletons, AssetType::Skeleton);
+    releaseList(sc.wantAnimations, AssetType::Animation);
+    releaseSkins(static_cast<u32>(&sc - m_scenes.data()));
     for (usize ci = 0; ci < sc.cells.size(); ++ci) {
         releaseRefs(sc.cells[ci].wantMeshes, sc.cells[ci].wantMaterials);
         releaseRefs(sc.cells[ci].hlodWantMeshes, sc.cells[ci].hlodWantMaterials);
@@ -1538,7 +1688,7 @@ void SceneRenderer::dropPendingMaterialRefs(const PendingMaterial& pm) {
 
 // Bo muc cache cu khoi index (ban moi se duoc nap vao slot khac); 0 ref -> xoa ngay, con ref -> xoa khi ve 0 (LRU).
 void SceneRenderer::detachCacheEntry(Kind k, AssetId id) {
-    HashMap<AssetId, u32>& index = k == Kind::Mesh ? m_meshIndex : k == Kind::Texture ? m_textureIndex : m_materialIndex;
+    HashMap<AssetId, u32>& index = indexOf(k);
     const u32* p = index.find(id);
     if (!p) {
         return;
@@ -1568,9 +1718,16 @@ void SceneRenderer::reloadScene(u32 slot) {
     releaseSceneRefs(sc);
     const u32 gen = sc.gen;
     const AssetId id = sc.id;
+    const AssetId clip = sc.clip;
+    const bool clipLoop = sc.clipLoop;
+    const f32 clipSpeed = sc.clipSpeed, clipBlendSec = sc.clipBlendSec;
     sc = Scene();
     sc.gen = gen;
     sc.id = id;
+    sc.clip = clip;
+    sc.clipLoop = clipLoop;
+    sc.clipSpeed = clipSpeed;
+    sc.clipBlendSec = clipBlendSec;
     sc.alive = true;
     sc.sw.reset();
     ++m_stats.hotScenes;
@@ -1654,9 +1811,10 @@ void SceneRenderer::applyAssetChanges() {
         if (!sc.alive) {
             continue;
         }
-        bool hit = changed.contains(sc.id);
+        bool hit = changed.contains(sc.id) || (sc.clip != kInvalidAssetId && changed.contains(sc.clip));
         for (usize r = 0; !hit && r < sc.records.size(); ++r) {
-            hit = changed.contains(sc.records[r].mesh) || changed.contains(sc.records[r].material);
+            hit = changed.contains(sc.records[r].mesh) || changed.contains(sc.records[r].material) ||
+                  (sc.records[r].skeleton != kInvalidAssetId && changed.contains(sc.records[r].skeleton));
         }
         if (hit) {
             affected.pushBack(static_cast<u32>(s));
@@ -1678,6 +1836,8 @@ void SceneRenderer::applyAssetChanges() {
     changed.forEach([&](const AssetId& id, const u8&) { detachCacheEntry(Kind::Material, id); });
     changed.forEach([&](const AssetId& id, const u8&) { detachCacheEntry(Kind::Mesh, id); });
     changed.forEach([&](const AssetId& id, const u8&) { detachCacheEntry(Kind::Texture, id); });
+    changed.forEach([&](const AssetId& id, const u8&) { detachCacheEntry(Kind::Skeleton, id); });
+    changed.forEach([&](const AssetId& id, const u8&) { detachCacheEntry(Kind::Animation, id); });
     for (usize i = 0; i < affected.size(); ++i) {
         reloadScene(affected[i]);
     }
@@ -1895,6 +2055,7 @@ void SceneRenderer::update() {
     createReadyAssets(false);
     resolveMaterials();
     activateAll();
+    updateSkins();
     finishScenes();
     updateNearReady();
     if (m_cfg.gpuBudgetBytes) {
@@ -1916,6 +2077,7 @@ void SceneRenderer::waitScene() {
         createReadyAssets(true);
         resolveMaterials();
         activateAll();
+        updateSkins();
         finishScenes();
         if (m_loadQueue.empty() && m_loads.empty() && m_decodes.empty() && m_ready.empty() && !isSceneReady()) {
             // Khong con gi dang bay ma scene chua xong -> loi logic (pending material cho texture khong den). Thoat.
@@ -1929,12 +2091,12 @@ void SceneRenderer::waitScene() {
     }
 }
 
-PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky) {
+PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky, bool skinned) {
     PipelineKey key;
     const bool depthWrite = mat.depthWrite && !sky;
     const bool doubleSided = mat.doubleSided || sky;
     key.value = static_cast<u32>(mat.tmpl) | (doubleSided ? 1u << 8 : 0u) | (depthWrite ? 1u << 9 : 0u) |
-                (sky ? 1u << 10 : 0u) | (vertexStride << 16);
+                (sky ? 1u << 10 : 0u) | (skinned ? 1u << 11 : 0u) | (vertexStride << 16);
     for (usize i = 0; i < m_pipelineKeys.size(); ++i) {
         if (m_pipelineKeys[i] == key) {
             return m_pipelines[i];
@@ -1946,8 +2108,11 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
         {0, 0, Format::RGBA16_SNORM, 0},      {1, 0, Format::RG16_SNORM, 8},        {2, 0, Format::RG16_FLOAT_VERTEX, 12},
         {3, 1, Format::RGBA32_FLOAT, 0},      {4, 1, Format::RGBA32_FLOAT, 16},     {5, 1, Format::RGBA32_FLOAT, 32},
         {6, 1, Format::RGBA32_FLOAT, 48},     {7, 1, Format::RGBA32_FLOAT, 64},     {8, 1, Format::RGBA32_FLOAT, 80},
+        // skinned: joints + weights o cuoi vertex (stride - 8, stride - 4)
+        {9, 0, Format::RGBA8_UINT, vertexStride >= 24 ? vertexStride - 8 : 16},
+        {10, 0, Format::RGBA8_UNORM, vertexStride >= 24 ? vertexStride - 4 : 20},
     };
-    const BindGroupLayoutHandle layouts[] = {m_frameLayout, m_materialLayout};
+    const BindGroupLayoutHandle layouts[] = {m_frameLayout, m_materialLayout, m_skinLayout};
     ColorTargetState ct;
     ct.format = caps.swapchainFormat;
     switch (mat.tmpl) {
@@ -1968,11 +2133,11 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     default: break;
     }
     RenderPipelineDesc pd;
-    pd.vertex = m_vs;
+    pd.vertex = skinned ? m_vsSkinned : m_vs;
     pd.fragment = m_fs;
     pd.vertexBindings = Span<const VertexBinding>(bindings, 2);
-    pd.vertexAttributes = Span<const VertexAttribute>(attrs, 9);
-    pd.bindGroupLayouts = Span<const BindGroupLayoutHandle>(layouts, 2);
+    pd.vertexAttributes = Span<const VertexAttribute>(attrs, skinned ? 11u : 9u);
+    pd.bindGroupLayouts = Span<const BindGroupLayoutHandle>(layouts, skinned ? 3u : 2u);
     pd.colorTargets = Span<const ColorTargetState>(&ct, 1);
     pd.depthStencil.format = Format::D32_FLOAT;
     pd.depthStencil.depthTest = true;
@@ -1980,7 +2145,7 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     pd.depthStencil.depthCompare = CompareOp::GreaterEqual;
     pd.cullMode = doubleSided ? CullMode::None : CullMode::Back;
     pd.frontFace = FrontFace::CCW;
-    pd.debugName = materialTemplateName(mat.tmpl);
+    pd.debugName = skinned ? "skinned" : materialTemplateName(mat.tmpl);
     const PipelineHandle pso = m_dev->createRenderPipeline(pd);
     if (!pso.isValid()) {
         TE_LOG_ERROR("renderer", "Khong tao duoc pipeline %s", pd.debugName);
@@ -2019,19 +2184,160 @@ void SceneRenderer::destroyGpuResources() {
     m_materials.clear();
     m_meshes.clear();
     m_textures.clear();
+    m_skeletons.clear();
+    m_animations.clear();
+    m_skins.clear();
     m_freeMaterials.clear();
     m_freeMeshes.clear();
     m_freeTextures.clear();
+    m_freeSkeletons.clear();
+    m_freeAnimations.clear();
+    m_freeSkins.clear();
     m_unused.clear();
     m_pipelines.clear();
     m_pipelineKeys.clear();
     m_materialIndex.clear();
     m_meshIndex.clear();
     m_textureIndex.clear();
+    m_skeletonIndex.clear();
+    m_animationIndex.clear();
     m_scenes.clear();
     m_renderables.clear();
     m_sceneBounds = AABB();
     m_stats = SceneRenderStats{};
+}
+
+// ---------------------------------------------------------------------------
+// Skinning: skin instance (scene, node) -> pose -> palette
+// ---------------------------------------------------------------------------
+u32 SceneRenderer::findOrCreateSkin(u32 slot, u32 node, u32 skeletonIdx) {
+    for (usize i = 0; i < m_skins.size(); ++i) {
+        const SkinInstance& s = m_skins[i];
+        if (s.alive && s.scene == slot && s.node == node && s.skeleton == skeletonIdx) {
+            return static_cast<u32>(i);
+        }
+    }
+    const u32 idx = allocSlot(m_skins, m_freeSkins);
+    SkinInstance& s = m_skins[idx];
+    s.alive = true;
+    s.scene = slot;
+    s.node = node;
+    s.skeleton = skeletonIdx;
+    s.world = float3x4::identity();
+    s.animSerial = m_scenes[slot].animSerial - 1u; // khac -> updateSkins nhan clip cua scene ngay
+    ++m_stats.skins;
+    return idx;
+}
+
+void SceneRenderer::releaseSkins(u32 slot) {
+    for (usize i = 0; i < m_skins.size(); ++i) {
+        SkinInstance& s = m_skins[i];
+        if (s.alive && s.scene == slot) {
+            s = SkinInstance{};
+            m_freeSkins.pushBack(static_cast<u32>(i));
+            --m_stats.skins;
+        }
+    }
+}
+
+void SceneRenderer::playAnimation(SceneHandle h, AssetId clip, bool loop, f32 speed, f32 blendSec) {
+    Scene* sc = sceneOf(h);
+    if (!sc) {
+        return;
+    }
+    releaseList(sc->wantAnimations, AssetType::Animation);
+    sc->clip = clip;
+    sc->clipLoop = loop;
+    sc->clipSpeed = speed;
+    sc->clipBlendSec = blendSec;
+    ++sc->animSerial;
+    if (clip != kInvalidAssetId) {
+        want(sc->wantAnimations, clip, AssetType::Animation);
+    }
+}
+
+void SceneRenderer::updateSkins() {
+    if (m_skins.empty()) {
+        m_stats.skinsAnimated = 0;
+        m_stats.animMs = 0;
+        return;
+    }
+    Stopwatch sw;
+    u32 animated = 0;
+    for (usize i = 0; i < m_skins.size(); ++i) {
+        SkinInstance& s = m_skins[i];
+        s.paletteOffset = ~0u;
+        if (!s.alive) continue;
+        const Scene& sc = m_scenes[s.scene];
+        if (!sc.alive || s.skeleton >= m_skeletons.size() || !m_skeletons[s.skeleton].alive) continue;
+        const SkeletonView skel = SkeletonView::parse(m_skeletons[s.skeleton].blob.span());
+        if (!skel.valid()) continue;
+        const u32 n = skel.jointCount();
+        const bool fresh = s.pose.size() != n;
+        if (fresh) {
+            s.pose.resize(n);
+            s.prevPose.resize(n);
+            s.model.resize(n);
+            s.palette.resize(n);
+            animation::bindPose(skel, s.pose.span());
+        }
+        if (s.animSerial != sc.animSerial) { // doi clip: blend tu pose hien tai
+            s.animSerial = sc.animSerial;
+            s.clipId = sc.clip;
+            s.loop = sc.clipLoop;
+            s.speed = sc.clipSpeed;
+            s.blendSec = sc.clipBlendSec;
+            s.clipIndex = ~0u;
+            s.trackMap.clear();
+            s.time = 0.0f;
+            if (!fresh && s.blendSec > 0.0f) {
+                for (u32 j = 0; j < n; ++j) s.prevPose[j] = s.pose[j];
+                s.blendT = 0.0f;
+            } else {
+                s.blendT = 1.0f;
+            }
+        }
+        if (s.clipId != kInvalidAssetId && s.clipIndex == ~0u) {
+            if (const u32* ci = m_animationIndex.find(s.clipId)) {
+                const AnimationView clip = AnimationView::parse(m_animations[*ci].blob.span());
+                if (clip.valid()) {
+                    s.clipIndex = *ci;
+                    animation::buildTrackMap(clip, skel, s.trackMap);
+                }
+            }
+        }
+        s.time += m_dt * s.speed;
+        animation::bindPose(skel, s.pose.span());
+        if (s.clipIndex != ~0u && m_animations[s.clipIndex].alive) {
+            const AnimationView clip = AnimationView::parse(m_animations[s.clipIndex].blob.span());
+            if (clip.valid()) {
+                animation::sampleClip(clip, s.trackMap.span(), animation::wrapTime(s.time, clip.header->duration, s.loop),
+                                      s.pose.span());
+                ++animated;
+            }
+        } else if (s.clipId != kInvalidAssetId) {
+            s.clipIndex = ~0u; // clip bi xoa (hot-reload) -> cho ban moi
+        }
+        if (s.blendT < 1.0f) {
+            s.blendT = s.blendSec > 0.0f ? s.blendT + m_dt / s.blendSec : 1.0f;
+            if (s.blendT >= 1.0f) {
+                s.blendT = 1.0f;
+            } else {
+                animation::blendPose(s.prevPose.span(), s.pose.span(), s.blendT, s.pose.span());
+            }
+        }
+        animation::computeModel(skel, s.pose.span(), s.model.span());
+        animation::computePalette(skel, s.world, s.model.span(), s.palette.span());
+        s.bounds = animation::jointBounds(s.world, s.model.span(), s.radius);
+    }
+    for (usize i = 0; i < m_renderables.size(); ++i) {
+        Renderable& r = m_renderables[i];
+        if (r.skin != ~0u && m_skins[r.skin].bounds.isValid()) {
+            r.bounds = m_skins[r.skin].bounds;
+        }
+    }
+    m_stats.skinsAnimated = animated;
+    m_stats.animMs = sw.elapsedMs();
 }
 
 // ---------------------------------------------------------------------------
@@ -2151,6 +2457,9 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     TE_ASSERT(m_initialized);
     m_camPos = cam.position;
     m_hasCam = true;
+    m_dt = m_hasTime ? (timeSec > m_time ? (timeSec - m_time < 0.1f ? timeSec - m_time : 0.1f) : 0.0f) : 0.0f;
+    m_time = timeSec;
+    m_hasTime = true;
     update(); // chon cell theo camera + bom loader async: tao GPU theo ngan sach, renderable moi hien tu frame nay
     Device* dev = m_dev;
     FrameSlot& slot = m_slots[m_slot];
@@ -2179,24 +2488,47 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     struct Batch {
         u32 firstInstance, instanceCount, mesh, material, lod;
         bool sky;
+        u32 skinOffset; // ~0u = khong skinned; else byte offset palette trong skinBuffer
     };
     Vector<Batch> batches(systemAllocator(), MemTag::Renderer);
     batches.reserve(m_items.size());
     u32 instanceCount = 0;
     const u32 maxInst = m_cfg.maxInstancesPerFrame;
     auto* inst = reinterpret_cast<InstanceData*>(m_instanceScratch.data());
+    // palette skin: ghi 1 lan moi skin instance duoc ve frame nay
+    const u32 maxSkins = m_cfg.maxSkinnedInstancesPerFrame;
+    u32 skinCount = 0;
+    u8* skinMap = nullptr;
     for (usize i = 0; i < m_items.size() && instanceCount < maxInst; ++i) {
         const DrawItem& it = m_items[i];
         const Renderable& r = m_renderables[it.renderable];
-        if (!batches.empty()) {
+        u32 skinOffset = ~0u;
+        if (r.skin != ~0u) {
+            SkinInstance& si = m_skins[r.skin];
+            if (si.paletteOffset == ~0u) {
+                if (skinCount >= maxSkins || si.palette.empty()) {
+                    continue; // het cho / chua co pose -> bo frame nay
+                }
+                if (!skinMap) {
+                    skinMap = static_cast<u8*>(dev->mapBuffer(slot.skinBuffer));
+                }
+                si.paletteOffset = skinCount++ * m_skinStride;
+                const usize bytes = si.palette.size() * sizeof(float3x4);
+                std::memcpy(skinMap + si.paletteOffset, si.palette.data(),
+                            bytes < m_skinStride ? bytes : static_cast<usize>(m_skinStride));
+            }
+            skinOffset = si.paletteOffset;
+        }
+        if (!batches.empty() && skinOffset == ~0u) {
             Batch& b = batches[batches.size() - 1];
-            if (b.mesh == r.mesh && b.material == r.material && b.lod == it.lod && b.sky == r.sky) {
+            if (b.mesh == r.mesh && b.material == r.material && b.lod == it.lod && b.sky == r.sky &&
+                b.skinOffset == ~0u) {
                 ++b.instanceCount;
             } else {
-                batches.pushBack(Batch{instanceCount, 1, r.mesh, r.material, it.lod, r.sky});
+                batches.pushBack(Batch{instanceCount, 1, r.mesh, r.material, it.lod, r.sky, skinOffset});
             }
         } else {
-            batches.pushBack(Batch{instanceCount, 1, r.mesh, r.material, it.lod, r.sky});
+            batches.pushBack(Batch{instanceCount, 1, r.mesh, r.material, it.lod, r.sky, skinOffset});
         }
         InstanceData& d = inst[instanceCount++];
         d.world[0] = r.world.r[0];
@@ -2213,6 +2545,9 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         } else {
             d.normal[0].w = 0.0f;
         }
+    }
+    if (skinMap) {
+        dev->unmapBuffer(slot.skinBuffer);
     }
     if (instanceCount) {
         void* p = dev->mapBuffer(slot.instanceBuffer);
@@ -2254,13 +2589,14 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     cmd->beginRenderPass(rp);
     PipelineHandle curPso;
     u32 curMat = ~0u, curMesh = ~0u;
-    u32 draws = 0, skyDraws = 0;
+    u32 draws = 0, skyDraws = 0, skinnedDraws = 0;
     u64 tris = 0;
     for (usize i = 0; i < batches.size(); ++i) {
         const Batch& b = batches[i];
         const GpuMesh& gm = m_meshes[b.mesh];
         const GpuMaterial& mat = m_materials[b.material];
-        const PipelineHandle pso = getPipeline(mat, gm.vertexStride, b.sky);
+        const bool skinned = b.skinOffset != ~0u;
+        const PipelineHandle pso = getPipeline(mat, gm.vertexStride, b.sky, skinned);
         if (!pso.isValid()) {
             continue;
         }
@@ -2280,6 +2616,11 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
             curMesh = b.mesh;
         }
         cmd->setVertexBuffer(1, slot.instanceBuffer, static_cast<u64>(b.firstInstance) * sizeof(InstanceData));
+        if (skinned) {
+            const u32 off = b.skinOffset;
+            cmd->setBindGroup(2, slot.skinGroup, Span<const u32>(&off, 1));
+            ++skinnedDraws;
+        }
         const MeshLod& lod = gm.lods[b.lod];
         cmd->drawIndexed(lod.indexCount, b.instanceCount, lod.indexOffset, 0, 0);
         ++draws;
@@ -2292,6 +2633,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     dev->submit(Span<CommandList* const>(lists, 1));
     m_stats.drawCalls = draws;
     m_stats.skyDraws = skyDraws;
+    m_stats.skinnedDraws = skinnedDraws;
     m_stats.instances = instanceCount;
     m_stats.triangles = tris;
     m_stats.recordMs = sw.elapsedMs();

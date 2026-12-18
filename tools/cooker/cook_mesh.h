@@ -1,4 +1,5 @@
 #pragma once
+#include "cook_skeleton.h"
 #include "cook_types.h"
 
 namespace te::cook {
@@ -14,6 +15,7 @@ struct MeshCookResult {
 };
 
 // meshoptimizer: remap/dedupe dinh -> vertex cache/overdraw/fetch -> LOD -> quantize -> blob MeshHeader.
-bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out);
+// skin (skinned): remap index joint theo skeleton + vi tri bind joint (cung khong gian voi dinh) -> MeshHeader::skinRadius.
+bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out, const SkinCookInfo* skin = nullptr);
 
 } // namespace te::cook

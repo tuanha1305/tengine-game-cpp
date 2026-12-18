@@ -4,6 +4,8 @@
 //      [--pak-mode mapped|stream|memory] (cach mo pak; mac dinh mmap) [--no-priority] [--near-dist N] (uu tien nap theo khoang cach)
 //      [--manifest cooked/<ten>.manifest] (bo pak theo zone: chi mount pak zone can; --scene2 mount/go pak theo zone)
 //      [--hot-reload] (theo doi file pak/manifest; cook lai trong luc chay -> asset doi tu nap lai)
+//      [--anim <clip>|none] [--anim-speed S] (scene skinned: phat clip "animations/<scene>/<clip>"; mac dinh clip dau; F2 doi clip)
+//      [--dist-scale S] (khoang cach orbit ban dau = ban kinh canh x S; mac dinh zone 0.55, nhan vat 2.2)
 // Phim: chuot trai keo = xoay, lan chuot/Q/E = zoom, W/S = tien/lui, A/D = trai/phai, Space = tu xoay, F1 = orbit/di bo.
 #include "sample_util.h"
 #include "viewer_app.h"
@@ -31,6 +33,9 @@ int main(int argc, char** argv) {
     resource::PakOpenMode pakMode = resource::PakOpenMode::Auto;
     bool loadPriority = true;
     bool hotReload = false;
+    const char* animName = nullptr;
+    f32 animSpeed = 1.0f;
+    f32 distScale = 0.0f;
     f32 nearDist = 40.0f;
     const char* sceneName = "008_SZ";
     bool vsync = true;
@@ -55,6 +60,12 @@ int main(int argc, char** argv) {
             hotReload = true;
         } else if (std::strcmp(argv[i], "--near-dist") == 0 && i + 1 < argc) {
             nearDist = static_cast<f32>(std::atof(argv[++i]));
+        } else if (std::strcmp(argv[i], "--anim") == 0 && i + 1 < argc) {
+            animName = argv[++i];
+        } else if (std::strcmp(argv[i], "--anim-speed") == 0 && i + 1 < argc) {
+            animSpeed = static_cast<f32>(std::atof(argv[++i]));
+        } else if (std::strcmp(argv[i], "--dist-scale") == 0 && i + 1 < argc) {
+            distScale = static_cast<f32>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--pak-mode") == 0 && i + 1 < argc) {
             const char* m = argv[++i];
             pakMode = std::strcmp(m, "stream") == 0   ? resource::PakOpenMode::Stream
@@ -93,6 +104,8 @@ int main(int argc, char** argv) {
     app.setPakMode(pakMode);
     app.setLoadPriority(loadPriority, nearDist);
     app.setHotReload(hotReload);
+    app.setAnimation(animName, animSpeed);
+    app.setDistanceScale(distScale);
     const bool ok = manifestPath ? app.initWithManifest(dev, manifestPath, sceneName)
                                  : app.init(dev, Span<const char* const>(pakPaths, pakCount ? pakCount : 1u), sceneName);
     if (!ok) {
@@ -131,6 +144,7 @@ int main(int argc, char** argv) {
         if (key(platform::KeyCode::E)) vi.zoom += 0.3f;
         vi.toggleAutoRotate = pressed(platform::KeyCode::Space);
         vi.toggleWalk = pressed(platform::KeyCode::F1) || startWalk;
+        vi.nextAnim = pressed(platform::KeyCode::F2);
         startWalk = false;
         app.render(window.pixelWidth(), window.pixelHeight(), dt, static_cast<f32>(clock.elapsed), vi);
         if (screenshotPath && clock.frameIndex == 60) {

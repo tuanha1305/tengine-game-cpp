@@ -11,6 +11,7 @@ struct ViewerInput {
     te::f32 panForward = 0, panRight = 0; // don vi the gioi
     bool toggleAutoRotate = false;
     bool toggleWalk = false; // doi orbit <-> di bo (eye = target, nhin theo yaw/pitch)
+    bool nextAnim = false;   // doi sang clip ke (F2) cho scene skinned
 };
 
 class ViewerApp {
@@ -31,6 +32,14 @@ public:
     }
     // Hot-reload: theo doi file pak/manifest, cook lai trong luc chay -> asset doi tu nap lai (desktop dev).
     void setHotReload(bool on) { m_hotReload = on; }
+    // Animation cho renderable skinned: clip = ten clip trong "animations/<scene>/<clip>", nullptr = clip dau tien tim
+    // thay trong pak, "none" = bind pose. speed nhan dt.
+    void setAnimation(const char* clip, te::f32 speed) {
+        m_animName = clip;
+        m_animSpeed = speed;
+    }
+    // Khoang cach orbit ban dau = ban kinh canh x scale (0 = tu chon: zone 0.55, nhan vat 2.2).
+    void setDistanceScale(te::f32 scale) { m_distScale = scale; }
     bool init(te::rhi::Device* dev, te::Span<const char* const> pakPaths, const char* sceneName);
     // Manifest bo pak theo zone: chi mount pak ma zone can; --scene2 mount them pak zone 2 va go pak zone 1.
     bool initWithManifest(te::rhi::Device* dev, const char* manifestPath, const char* sceneName);
@@ -51,6 +60,7 @@ public:
 
 private:
     void ensureDepth(te::u32 w, te::u32 h);
+    void playClip(te::u32 index);
     bool initResources();
     bool initScene(const char* sceneName);
     bool mountZoneAndInit(const char* sceneName);
@@ -74,6 +84,11 @@ private:
     te::u64 m_rssBefore = 0;
     const char* m_scene2 = nullptr;
     bool m_useManifest = false;
+    const char* m_animName = nullptr;
+    te::f32 m_animSpeed = 1.0f;
+    te::f32 m_distScale = 0.0f;
+    te::Vector<te::resource::AssetId> m_clips; // clip cua scene 1 (de F2 doi)
+    te::u32 m_clipCursor = 0;
     te::renderer::SceneHandle m_scene1, m_scene2Handle;
     te::rhi::TextureHandle m_depth;
     te::u32 m_depthW = 0, m_depthH = 0;

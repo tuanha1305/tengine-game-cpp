@@ -3,7 +3,10 @@
 // tren worker, tao GPU theo ngan sach byte/frame; renderable hien dan khi mesh + material san sang), nhieu scene
 // cung luc dung chung cache GPU co refcount (mesh/material/texture), tai nguyen 0 ref vao LRU va bi xoa khi vuot
 // gpuBudgetBytes hoac trim(); cull frustum CPU, chon LOD, sort key, gop instance, ve 1 pass forward
-// (opaque -> alpha test -> unlit -> blend/additive). Chua: RenderGraph, shadow, HLOD.
+// (opaque -> alpha test -> unlit -> blend/additive). Skinned: renderable co skeleton -> 1 skin instance moi (scene, node),
+// pose CPU (bind / clip qua playAnimation, blend khi doi clip), palette len UBO dynamic offset, shader scene_skinned.
+// Chua: RenderGraph, shadow.
+#include <te/animation/skeleton.h>
 #include <te/core/core.h>
 #include <te/resource/asset_format.h>
 #include <te/resource/asset_views.h>
@@ -41,6 +44,8 @@ struct SceneRendererConfig {
     f32 loadPriorityOutsideBias = 64.0f;
     // stats().loadNearReady: moi record trong ban kinh loadNearDistance quanh camera da hien (do "vao la thay").
     f32 loadNearDistance = 40.0f;
+    // Skinning: so skin instance toi da ve moi frame (palette kSkeletonMaxJoints x 48 B moi instance trong UBO).
+    u32 maxSkinnedInstancesPerFrame = 256;
 };
 
 struct SceneCamera {
@@ -90,6 +95,10 @@ struct SceneRenderStats {
     u32 cellGroups = 0, cellsCovered = 0, cellsPvsCulled = 0;
     // Hot-reload: so asset doi da xu ly, so scene nap lai, so muc cache cu bi bo.
     u32 hotAssets = 0, hotScenes = 0, hotEvictions = 0;
+    // Skinning: skin instance dang song, skin dang phat clip, draw skinned frame nay, skeleton/clip trong cache,
+    // thoi gian pose + palette CPU.
+    u32 skins = 0, skinsAnimated = 0, skinnedDraws = 0, skeletons = 0, animations = 0;
+    f64 animMs = 0;
 };
 
 // Scene da nap vao SceneRenderer (0 = khong hop le). Nhieu scene cung luc (zone hien tai + zone ke).
@@ -138,14 +147,20 @@ public:
     TE_API u32 sceneCount() const noexcept { return m_stats.scenes; }
 
     // Ghi lenh cho 1 frame: update() + upload cho (ngoai pass) + render pass chinh. Goi giua beginFrame/endFrame;
-    // tu submit.
+    // tu submit. timeSec tang dan: dt animation = hieu voi frame truoc (cat <= 0.1 s).
     TE_API void render(const SceneRenderTarget& rt, const SceneCamera& cam, const SceneLighting& light, f32 timeSec);
+
+    // --- Animation ---
+    // Phat clip cho moi skin instance cua scene (asset Animation; kInvalidAssetId = ve bind pose). Clip nap async
+    // (scene giu ref); doi clip -> blend tu pose hien tai trong blendSec. speed nhan dt; loop = lap.
+    TE_API void playAnimation(SceneHandle h, resource::AssetId clip, bool loop = true, f32 speed = 1.0f,
+                              f32 blendSec = 0.25f);
 
     const SceneRenderStats& stats() const noexcept { return m_stats; }
     const SceneLighting& defaultLighting() const noexcept { return m_defaultLight; }
 
 private:
-    enum class Kind : u8 { Mesh = 0, Texture, Material };
+    enum class Kind : u8 { Mesh = 0, Texture, Material, Skeleton, Animation };
     struct CacheEntry { // phan chung cua moi muc cache
         resource::AssetId id = resource::kInvalidAssetId;
         u64 bytes = 0;
@@ -161,11 +176,16 @@ private:
         resource::MeshLod lods[resource::kMeshMaxLods];
         float3 posOffset, posScale;
         f32 boundsRadius = 1.0f;
+        f32 skinRadius = 0.0f; // MeshHeader::skinRadius
+        bool skinned = false;  // MeshFlag_HasSkin (joints/weights trong vertex)
         u64 vertexBytes = 0; // bytes = vertexBytes + indexBytes
     };
     struct GpuTexture : CacheEntry {
         rhi::TextureHandle tex;
         u32 width = 0, height = 0, mips = 1;
+    };
+    struct CpuAsset : CacheEntry { // skeleton / animation: blob giu tren CPU (khong tinh ngan sach GPU)
+        Vector<u8> blob{systemAllocator(), MemTag::Renderer};
     };
     struct GpuMaterial : CacheEntry {
         rhi::BindGroupHandle group;
@@ -189,6 +209,7 @@ private:
         u32 mesh = 0, material = 0;
         u32 scene = 0;    // slot scene
         u32 cell = ~0u;   // index cell trong scene (~0u = khong cell)
+        u32 skin = ~0u;   // index m_skins (skinned): world = dequant, bounds theo joint moi frame
         bool hlod = false; // proxy HLOD: chi ve khi cell khong hien chi tiet
         float3x4 world;
         float3x4 normal;
@@ -210,6 +231,8 @@ private:
         rhi::BufferHandle frameUbo;
         rhi::BufferHandle instanceBuffer;
         rhi::BindGroupHandle frameGroup;
+        rhi::BufferHandle skinBuffer;    // palette moi skin instance (m_skinStride x maxSkinnedInstancesPerFrame)
+        rhi::BindGroupHandle skinGroup;  // set 2, dynamic offset
     };
     // --- nap async ---
     struct PendingLoad { // dang giai nen trong ResourceSystem
@@ -237,6 +260,7 @@ private:
     struct PendingRenderable { // ban ghi renderable cua scene (giu suot doi scene de cell vao/ra chi tiet)
         u32 node = 0, flags = 0;
         resource::AssetId mesh, material;
+        resource::AssetId skeleton = resource::kInvalidAssetId; // SceneRenderableFlag_Skinned
         AABB bounds;
         u32 cell = ~0u;
         bool hlod = false;
@@ -288,6 +312,30 @@ private:
         Vector<u8> pvs; // bang PVS (cellCount hang x pvsStride byte), rong = khong
         u32 pvsStride = 0;
         i32 camCell = -1; // cell level 0 chua camera (-1: ngoai luoi / khong PVS)
+        // skinning: skeleton cua record skinned + clip dang phat (scene giu ref)
+        Vector<resource::AssetId> wantSkeletons, wantAnimations;
+        resource::AssetId clip = resource::kInvalidAssetId;
+        bool clipLoop = true;
+        f32 clipSpeed = 1.0f, clipBlendSec = 0.25f;
+        u32 animSerial = 0; // tang moi playAnimation -> skin instance doi clip
+    };
+    struct SkinInstance { // 1 bo xuong dang ve: (scene, node) -> pose + palette
+        bool alive = false;
+        u32 scene = 0, node = 0;
+        u32 skeleton = ~0u; // index m_skeletons
+        float3x4 world;     // transform instance (identity = khong gian goc scene, theo glTF)
+        Vector<animation::JointPose> pose{systemAllocator(), MemTag::Renderer}, prevPose{systemAllocator(), MemTag::Renderer};
+        Vector<float3x4> model{systemAllocator(), MemTag::Renderer}, palette{systemAllocator(), MemTag::Renderer};
+        Vector<u16> trackMap{systemAllocator(), MemTag::Renderer};
+        resource::AssetId clipId = resource::kInvalidAssetId;
+        u32 clipIndex = ~0u; // index m_animations (~0u = chua nap / bind pose)
+        u32 animSerial = 0;
+        f32 time = 0.0f, blendT = 1.0f; // blendT < 1: dang blend tu prevPose
+        f32 speed = 1.0f, blendSec = 0.25f;
+        bool loop = true;
+        f32 radius = 0.0f;      // max skinRadius cua mesh dung skin nay
+        AABB bounds;            // hop joint + radius (frame nay)
+        u32 paletteOffset = ~0u; // byte offset trong skinBuffer frame nay (~0u = chua ghi)
     };
 
     bool parseScene(Scene& sc);
@@ -296,7 +344,17 @@ private:
     void wantRecords(Scene& sc, const Vector<u32>& recs, Vector<resource::AssetId>& meshes,
                      Vector<resource::AssetId>& mats);
     void releaseRefs(Vector<resource::AssetId>& meshes, Vector<resource::AssetId>& mats);
+    void releaseList(Vector<resource::AssetId>& ids, resource::AssetType type);
     bool wantsResolved(const Vector<resource::AssetId>& meshes, const Vector<resource::AssetId>& mats) const noexcept;
+    bool listResolved(const Vector<resource::AssetId>& ids, resource::AssetType type) const noexcept;
+    static Kind kindOf(resource::AssetType type) noexcept;
+    HashMap<resource::AssetId, u32>& indexOf(Kind k) noexcept;
+    const HashMap<resource::AssetId, u32>& indexOf(Kind k) const noexcept;
+    // Skinning
+    u32 findOrCreateSkin(u32 slot, u32 node, u32 skeletonIdx);
+    void releaseSkins(u32 slot);
+    void updateSkins();
+    u32 createCpuAsset(resource::AssetId id, resource::AssetType type, Vector<u8>&& blob);
     void setCellDetail(Scene& sc, u32 slot, u32 cell, bool on);
     void setCellProxy(Scene& sc, u32 slot, u32 cell, bool on);
     void selectCells(Scene& sc, u32 slot, const float3& camPos);
@@ -343,7 +401,7 @@ private:
     CacheEntry& entry(Kind k, u32 index) noexcept;
     void evictEntry(Kind k, u32 index);
     void evictToBudget(u64 budget);
-    rhi::PipelineHandle getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky);
+    rhi::PipelineHandle getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky, bool skinned);
     void cullAndSort(const SceneCamera& cam, const float4x4& viewProj);
     void destroyGpuResources();
 
@@ -353,8 +411,11 @@ private:
     SceneLighting m_defaultLight;
     SceneRenderStats m_stats;
 
-    rhi::ShaderHandle m_vs, m_fs;
-    rhi::BindGroupLayoutHandle m_frameLayout, m_materialLayout, m_emptyLayout;
+    rhi::ShaderHandle m_vs, m_vsSkinned, m_fs;
+    rhi::BindGroupLayoutHandle m_frameLayout, m_materialLayout, m_skinLayout, m_emptyLayout;
+    u32 m_skinStride = 0; // byte palette 1 skin instance trong UBO (align uniformBufferAlignment)
+    f32 m_time = 0.0f, m_dt = 0.0f;
+    bool m_hasTime = false;
     rhi::SamplerHandle m_sampler;
     rhi::TextureHandle m_whiteTexture;
     Vector<FrameSlot> m_slots;
@@ -365,8 +426,11 @@ private:
     Vector<GpuMesh> m_meshes;
     Vector<GpuTexture> m_textures;
     Vector<GpuMaterial> m_materials;
-    Vector<u32> m_freeMeshes, m_freeTextures, m_freeMaterials;
-    HashMap<resource::AssetId, u32> m_meshIndex, m_textureIndex, m_materialIndex;
+    Vector<CpuAsset> m_skeletons, m_animations;
+    Vector<u32> m_freeMeshes, m_freeTextures, m_freeMaterials, m_freeSkeletons, m_freeAnimations;
+    HashMap<resource::AssetId, u32> m_meshIndex, m_textureIndex, m_materialIndex, m_skeletonIndex, m_animationIndex;
+    Vector<SkinInstance> m_skins;
+    Vector<u32> m_freeSkins;
     Vector<Unused> m_unused; // LRU (FIFO theo thoi diem ve 0 ref)
     u32 m_unusedSerial = 0;
     bool m_budgetWarned = false;

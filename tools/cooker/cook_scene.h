@@ -28,6 +28,8 @@ private:
     TextureEncoder& m_texEncoder;
     HashMap<u64, resource::AssetId> m_textureByHash; // pixelHash -> asset id
     HashMap<u64, resource::AssetId> m_meshByHash;    // contentHash -> asset id
+    HashMap<u64, resource::AssetId> m_skeletonByHash;
+    HashMap<u64, resource::AssetId> m_animationByHash;
 };
 
 } // namespace te::cook

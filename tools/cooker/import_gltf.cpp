@@ -137,8 +137,10 @@ void appendNode(const cgltf_data* data, const cgltf_node* node, i32 parent, Impo
     n.local = float3x4::fromFloat4x4(m44);
     n.parent = parent;
     n.mesh = node->mesh ? static_cast<i32>(node->mesh - data->meshes) : -1;
+    n.skin = node->skin ? static_cast<i32>(node->skin - data->skins) : -1;
     out.nodes.push_back(n);
     const i32 self = static_cast<i32>(out.nodes.size() - 1);
+    out.nodeRemap[static_cast<usize>(node - data->nodes)] = self;
     for (cgltf_size c = 0; c < node->children_count; ++c) {
         appendNode(data, node->children[c], self, out);
     }
@@ -238,6 +240,7 @@ bool importGltf(const char* path, ImportedScene& out) {
         }
     }
     // nodes: tu scene mac dinh (hoac scene 0), DFS cha truoc con
+    out.nodeRemap.assign(data->nodes_count, -1);
     const cgltf_scene* scene = data->scene ? data->scene : (data->scenes_count ? &data->scenes[0] : nullptr);
     if (scene) {
         for (cgltf_size i = 0; i < scene->nodes_count; ++i) {
@@ -248,6 +251,68 @@ bool importGltf(const char* path, ImportedScene& out) {
             if (!data->nodes[i].parent) {
                 appendNode(data, &data->nodes[i], -1, out);
             }
+        }
+    }
+    // skins: joints -> index node trong out.nodes, inverse bind
+    out.skins.resize(data->skins_count);
+    for (cgltf_size i = 0; i < data->skins_count; ++i) {
+        const cgltf_skin& sk = data->skins[i];
+        ImportedSkin& o = out.skins[i];
+        o.name = sk.name ? sk.name : "";
+        o.joints.resize(sk.joints_count);
+        o.inverseBind.assign(sk.joints_count, float3x4::identity());
+        for (cgltf_size j = 0; j < sk.joints_count; ++j) {
+            o.joints[j] = sk.joints[j] ? out.nodeRemap[static_cast<usize>(sk.joints[j] - data->nodes)] : -1;
+            if (sk.inverse_bind_matrices && j < sk.inverse_bind_matrices->count) {
+                f32 m[16];
+                if (cgltf_accessor_read_float(sk.inverse_bind_matrices, j, m, 16)) {
+                    const float4x4 m44{{m[0], m[1], m[2], m[3]}, {m[4], m[5], m[6], m[7]}, {m[8], m[9], m[10], m[11]},
+                                       {m[12], m[13], m[14], m[15]}};
+                    o.inverseBind[j] = float3x4::fromFloat4x4(m44);
+                }
+            }
+        }
+        if (o.name.empty()) {
+            // ten theo node mesh dung skin nay (de dat duong dan asset)
+            for (const ImportedNode& n : out.nodes) {
+                if (n.skin == static_cast<i32>(i)) {
+                    o.name = n.name;
+                    break;
+                }
+            }
+            if (o.name.empty()) o.name = "skin_" + std::to_string(i);
+        }
+    }
+    // animations: kenh T/R/S theo node
+    out.animations.resize(data->animations_count);
+    for (cgltf_size i = 0; i < data->animations_count; ++i) {
+        const cgltf_animation& an = data->animations[i];
+        ImportedAnimation& o = out.animations[i];
+        o.name = an.name ? an.name : ("anim_" + std::to_string(i));
+        for (cgltf_size c = 0; c < an.channels_count; ++c) {
+            const cgltf_animation_channel& ch = an.channels[c];
+            if (!ch.target_node || !ch.sampler || !ch.sampler->input || !ch.sampler->output) continue;
+            ImportedChannel ic;
+            switch (ch.target_path) {
+            case cgltf_animation_path_type_translation: ic.path = AnimPath::Translation; break;
+            case cgltf_animation_path_type_rotation: ic.path = AnimPath::Rotation; break;
+            case cgltf_animation_path_type_scale: ic.path = AnimPath::Scale; break;
+            default: continue; // weights (morph) bo qua
+            }
+            ic.interp = ch.sampler->interpolation == cgltf_interpolation_type_step          ? AnimInterp::Step
+                        : ch.sampler->interpolation == cgltf_interpolation_type_cubic_spline ? AnimInterp::CubicSpline
+                                                                                             : AnimInterp::Linear;
+            ic.node = out.nodeRemap[static_cast<usize>(ch.target_node - data->nodes)];
+            if (ic.node < 0) continue;
+            const usize comps = ic.path == AnimPath::Rotation ? 4u : 3u;
+            if (!readAccessorFloats(ch.sampler->input, 1, ic.times)) continue;
+            const usize perKey = ic.interp == AnimInterp::CubicSpline ? comps * 3 : comps;
+            if (ch.sampler->output->count != ic.times.size() * (perKey / comps)) continue;
+            if (!readAccessorFloats(ch.sampler->output, comps, ic.values)) continue;
+            for (f32 t : ic.times) {
+                if (t > o.duration) o.duration = t;
+            }
+            o.channels.push_back(std::move(ic));
         }
     }
     cgltf_free(data);
