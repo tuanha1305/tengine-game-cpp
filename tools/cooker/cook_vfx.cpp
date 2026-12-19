@@ -12,6 +12,8 @@
 #include <pugixml.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -249,8 +251,9 @@ bool parseEmitter(Ctx& ctx, const pugi::xml_node& n, VfxEmitterData& e, const ch
         else if (!std::strcmp(m, "stretched")) e.renderMode = static_cast<u8>(VfxRenderMode::Stretched);
         else if (!std::strcmp(m, "mesh")) e.renderMode = static_cast<u8>(VfxRenderMode::Mesh);
         else if (!std::strcmp(m, "trail")) e.renderMode = static_cast<u8>(VfxRenderMode::Trail);
+        else if (!std::strcmp(m, "ring")) e.renderMode = static_cast<u8>(VfxRenderMode::Ring);
         else {
-            TE_LOG_ERROR("cooker", "  vfx '%s'/%s: mode '%s' khong hop le (billboard|stretched|mesh|trail)", effectName, ename, m);
+            TE_LOG_ERROR("cooker", "  vfx '%s'/%s: mode '%s' khong hop le (billboard|stretched|mesh|trail|ring)", effectName, ename, m);
             ok = false;
         }
     }
@@ -288,7 +291,8 @@ bool parseEmitter(Ctx& ctx, const pugi::xml_node& n, VfxEmitterData& e, const ch
     e.rate = num("rate", 10.0f);
     e.burstCount = static_cast<u32>(std::max(0.0f, num("burst", 0.0f)));
     e.burstTime = num("burstTime", 0.0f);
-    parseRange(attr("life"), e.lifeMin, e.lifeMax, 1.0f, 1.0f);
+    if (attr("life") && !std::strcmp(attr("life"), "inf")) e.lifeMin = e.lifeMax = 1.0f; // node: VfxNode_RemoveOnLife tat (parseNode)
+    else parseRange(attr("life"), e.lifeMin, e.lifeMax, 1.0f, 1.0f);
     parseRange(attr("speed"), e.speedMin, e.speedMax, 1.0f, 1.0f);
     parseRange(attr("size"), e.sizeMin, e.sizeMax, 0.5f, 0.5f);
     e.sizeEndScale = num("sizeEnd", 1.0f);
@@ -344,6 +348,362 @@ bool parseEmitter(Ctx& ctx, const pugi::xml_node& n, VfxEmitterData& e, const ch
     return ok;
 }
 
+
+// ----- v13: node kieu Effekseer -----
+// "x,y,z" hoac "x,y,z~x,y,z" (ngau nhien trong khoang). Tra false neu co attr ma sai cu phap.
+bool parseVec3Range(const char* s, float3& a, float3& b, float3 def) {
+    a = b = def;
+    if (!s || !*s) return true;
+    float ax, ay, az, bx, by, bz;
+    const int n = std::sscanf(s, "%f,%f,%f~%f,%f,%f", &ax, &ay, &az, &bx, &by, &bz);
+    if (n == 3) {
+        a = b = float3(ax, ay, az);
+        return true;
+    }
+    if (n == 6) {
+        a = float3(ax, ay, az);
+        b = float3(bx, by, bz);
+        return true;
+    }
+    float v;
+    if (std::sscanf(s, "%f", &v) == 1 && !std::strchr(s, ',')) { // 1 so -> ca 3 truc
+        a = b = float3(v, v, v);
+        return true;
+    }
+    return false;
+}
+bool parseEase(const char* s, u8& out) {
+    static const char* const names[] = {"linear",  "inQuad",  "outQuad",  "inOutQuad", "inCubic", "outCubic", "inOutCubic", "inQuart",
+                                        "outQuart", "inOutQuart", "inBack", "outBack", "inOutBack", "outBounce", "inOutSine"};
+    static_assert(sizeof(names) / sizeof(names[0]) == static_cast<usize>(VfxEase::Count));
+    if (!s) return true;
+    for (u32 i = 0; i < static_cast<u32>(VfxEase::Count); ++i) {
+        if (!std::strcmp(s, names[i])) {
+            out = static_cast<u8>(i);
+            return true;
+        }
+    }
+    return false;
+}
+bool parseBind(const char* s, u8& out) {
+    if (!s) return true;
+    if (!std::strcmp(s, "none")) out = static_cast<u8>(VfxBind::NotBind);
+    else if (!std::strcmp(s, "create")) out = static_cast<u8>(VfxBind::WhenCreating);
+    else if (!std::strcmp(s, "always")) out = static_cast<u8>(VfxBind::Always);
+    else return false;
+    return true;
+}
+bool parseTrigger(const char* s, u8& out) {
+    if (!s) return true;
+    if (!std::strcmp(s, "none")) out = static_cast<u8>(VfxTrigger::None);
+    else if (!std::strcmp(s, "parentDie")) out = static_cast<u8>(VfxTrigger::ParentRemoved);
+    else if (!std::strncmp(s, "trigger", 7) && s[7] >= '1' && s[7] <= '4' && !s[8]) out = static_cast<u8>(s[7] - '0');
+    else return false;
+    return true;
+}
+// Duong cong "t:x,y,z;t:x,y,z;..." (t trong [0,1], tang dan) -> 3 bang 16 mau (x, y, z) noi suy tuyen tinh
+bool parseCurve(const char* s, std::vector<f32>& curves, u16& index) {
+    index = kVfxNoCurve;
+    if (!s || !*s) return true;
+    struct Key {
+        f32 t;
+        float3 v;
+    };
+    std::vector<Key> keys;
+    const char* p = s;
+    while (*p) {
+        while (*p == ' ' || *p == ';') ++p;
+        if (!*p) break;
+        Key k;
+        int used = 0;
+        if (std::sscanf(p, "%f:%f,%f,%f%n", &k.t, &k.v.x, &k.v.y, &k.v.z, &used) != 4) return false;
+        if (!keys.empty() && k.t < keys.back().t) return false;
+        keys.push_back(k);
+        p += used;
+    }
+    if (keys.size() < 2) return false;
+    if (curves.size() / kVfxCurveSamples + 3 > 0xFFFE) return false;
+    index = static_cast<u16>(curves.size() / kVfxCurveSamples);
+    f32 tab[3][kVfxCurveSamples];
+    for (u32 i = 0; i < kVfxCurveSamples; ++i) {
+        const f32 t = static_cast<f32>(i) / static_cast<f32>(kVfxCurveSamples - 1);
+        usize k = 0;
+        while (k + 2 < keys.size() && keys[k + 1].t < t) ++k;
+        const Key& a = keys[k];
+        const Key& b = keys[k + 1];
+        const f32 u = b.t > a.t ? clamp((t - a.t) / (b.t - a.t), 0.0f, 1.0f) : (t >= b.t ? 1.0f : 0.0f);
+        const float3 v = a.v + (b.v - a.v) * u;
+        tab[0][i] = v.x;
+        tab[1][i] = v.y;
+        tab[2][i] = v.z;
+    }
+    for (u32 c = 0; c < 3; ++c)
+        for (u32 i = 0; i < kVfxCurveSamples; ++i) curves.push_back(tab[c][i]);
+    return true;
+}
+// Tham so 3 truc (pos/rot/scale): <prefix>="a~b" (gia tri), <prefix>Vel, <prefix>Acc -> PVA; <prefix>End (+ <prefix>Ease) -> Easing;
+// <prefix>Curve -> Curve. Khong co attr nao -> None (legacy).
+bool parseVec3Param(const pugi::xml_node& n, const char* prefix, VfxVec3Param& out, std::vector<f32>& curves, float3 defA,
+                    const char* effectName, const char* ename) {
+    char key[32];
+    auto at = [&](const char* suffix) -> const char* {
+        std::snprintf(key, sizeof(key), "%s%s", prefix, suffix);
+        const pugi::xml_attribute a = n.attribute(key);
+        return a ? a.as_string() : nullptr;
+    };
+    const char* v = at("");
+    const char* vel = at("Vel");
+    const char* acc = at("Acc");
+    const char* end = at("End");
+    const char* ease = at("Ease");
+    const char* curve = at("Curve");
+    if (!v && !vel && !acc && !end && !curve) return true;
+    bool ok = parseVec3Range(v, out.aMin, out.aMax, defA);
+    if (curve) {
+        out.type = static_cast<u8>(VfxParamType::Curve);
+        if (!parseCurve(curve, curves, out.curve)) {
+            TE_LOG_ERROR("cooker", "  vfx '%s'/%s: %sCurve '%s' (dang t:x,y,z;t:x,y,z..., >= 2 moc, t tang)", effectName, ename, prefix, curve);
+            ok = false;
+        }
+    } else if (end) {
+        out.type = static_cast<u8>(VfxParamType::Easing);
+        ok = parseVec3Range(end, out.bMin, out.bMax, defA) && ok;
+        if (!parseEase(ease, out.ease)) {
+            TE_LOG_ERROR("cooker", "  vfx '%s'/%s: %sEase '%s' khong hop le", effectName, ename, prefix, ease);
+            ok = false;
+        }
+    } else {
+        out.type = static_cast<u8>(VfxParamType::PVA);
+        ok = parseVec3Range(vel, out.bMin, out.bMax, float3()) && ok;
+        ok = parseVec3Range(acc, out.cMin, out.cMax, float3()) && ok;
+    }
+    if (!ok) TE_LOG_ERROR("cooker", "  vfx '%s'/%s: tham so '%s*' sai cu phap (x,y,z hoac x,y,z~x,y,z)", effectName, ename, prefix);
+    return ok;
+}
+
+// Cac thuoc tinh node (v13) tren cung <Emitter>/<Node>; e da parse xong (legacy)
+bool parseNode(Ctx& ctx, const pugi::xml_node& n, const VfxEmitterData& e, VfxNodeData& nd, std::vector<f32>& curves, const char* effectName) {
+    (void)ctx;
+    auto attr = [&](const char* name) -> const char* {
+        const pugi::xml_attribute a = n.attribute(name);
+        return a ? a.as_string() : nullptr;
+    };
+    auto num = [&](const char* name, f32 def) {
+        const pugi::xml_attribute a = n.attribute(name);
+        return a ? a.as_float(def) : def;
+    };
+    const char* ename = attr("name") ? attr("name") : "?";
+    bool ok = true;
+    u32 flags = VfxNode_RemoveOnLife | VfxNode_LegacyRate;
+    // bam cha: mac dinh theo local (cu): local -> always, khong -> create
+    const u8 defBind = static_cast<u8>((e.flags & VfxFlag_Local) ? VfxBind::Always : VfxBind::WhenCreating);
+    nd.bindPos = nd.bindRot = nd.bindScale = defBind;
+    if (!parseBind(attr("bind"), nd.bindPos)) ok = false;
+    nd.bindRot = nd.bindScale = nd.bindPos;
+    if (!parseBind(attr("bindPos"), nd.bindPos) || !parseBind(attr("bindRot"), nd.bindRot) || !parseBind(attr("bindScale"), nd.bindScale)) {
+        TE_LOG_ERROR("cooker", "  vfx '%s'/%s: bind* phai la none|create|always", effectName, ename);
+        ok = false;
+    }
+    // sinh kieu Effekseer: interval/offset/maxGen/count
+    if (attr("interval") || attr("maxGen") || attr("offset") || attr("count")) {
+        flags &= ~static_cast<u32>(VfxNode_LegacyRate);
+        parseRange(attr("interval"), nd.genIntervalMin, nd.genIntervalMax, 0.0f, 0.0f);
+        parseRange(attr("offset"), nd.genOffsetMin, nd.genOffsetMax, 0.0f, 0.0f);
+        nd.maxGeneration = static_cast<u32>(std::max(0.0f, num("maxGen", 0.0f)));
+        f32 c0, c1;
+        parseRange(attr("count"), c0, c1, 1.0f, 1.0f);
+        nd.genBurstMin = static_cast<u16>(clamp(c0, 1.0f, 65535.0f));
+        nd.genBurstMax = static_cast<u16>(clamp(std::max(c0, c1), 1.0f, 65535.0f));
+        if (nd.genIntervalMax <= 0.0f && nd.maxGeneration != 1 && nd.maxGeneration != 0) {
+            TE_LOG_WARN("cooker", "  vfx '%s'/%s: interval 0 -> chi sinh 1 lan (maxGen bo qua)", effectName, ename);
+        }
+    }
+    if (attr("life") && !std::strcmp(attr("life"), "inf")) flags &= ~static_cast<u32>(VfxNode_RemoveOnLife);
+    if (parseBool(attr("removeOnParent"), false)) flags |= VfxNode_RemoveOnParent;
+    if (parseBool(attr("removeOnChildren"), false)) flags |= VfxNode_RemoveOnChildren;
+    if (parseBool(attr("uniformScale"), false)) flags |= VfxNode_UniformScale;
+    if (parseBool(attr("noDepth"), false)) flags |= VfxNode_NoDepth;
+    if (parseBool(attr("aim"), false)) flags |= VfxNode_Aim;
+    if (parseBool(attr("ringUvRadial"), false)) flags |= VfxNode_RingUvRadial;
+    if (parseBool(attr("soundOnce"), false)) flags |= VfxNode_SoundOnce;
+    // tham so chuyen dong
+    ok = parseVec3Param(n, "pos", nd.pos, curves, float3(), effectName, ename) && ok;
+    ok = parseVec3Param(n, "rot", nd.rot, curves, float3(), effectName, ename) && ok;
+    ok = parseVec3Param(n, "scale", nd.scale, curves, float3(1.0f, 1.0f, 1.0f), effectName, ename) && ok;
+    // billboard
+    if (const char* b = attr("billboard")) {
+        if (!std::strcmp(b, "billboard")) nd.billboard = static_cast<u8>(VfxBillboard::Billboard);
+        else if (!std::strcmp(b, "y")) nd.billboard = static_cast<u8>(VfxBillboard::YAxis);
+        else if (!std::strcmp(b, "fixed")) nd.billboard = static_cast<u8>(VfxBillboard::Fixed);
+        else {
+            TE_LOG_ERROR("cooker", "  vfx '%s'/%s: billboard '%s' (billboard|y|fixed)", effectName, ename, b);
+            ok = false;
+        }
+    }
+    // ring
+    nd.ringSegments = static_cast<u8>(clamp(num("ringSegments", 24.0f), 3.0f, 64.0f));
+    nd.ringInner = clamp(num("ringInner", 0.0f), 0.0f, 1.0f);
+    nd.ringCenter = clamp(num("ringCenter", 0.5f), 0.0f, 1.0f);
+    parseRange(attr("ringAngle"), nd.ringAngleStart, nd.ringAngleEnd, 0.0f, 360.0f);
+    if (attr("ringAngle") && !std::strchr(attr("ringAngle"), ',')) { // 1 so = goc quat tu 0
+        nd.ringAngleStart = 0.0f;
+        nd.ringAngleEnd = num("ringAngle", 360.0f);
+    }
+    if (const char* rc = attr("ringColors")) { // "#in > #mid > #out" (1..3 mau)
+        u32 lut[8];
+        if (!parseGradient(rc, lut)) {
+            TE_LOG_ERROR("cooker", "  vfx '%s'/%s: ringColors '%s' (dang #in > #mid > #out)", effectName, ename, rc);
+            ok = false;
+        } else {
+            nd.ringColorInner = lut[0];
+            nd.ringColorCenter = lut[3];
+            nd.ringColorOuter = lut[7];
+        }
+    }
+    // trail width
+    if (const char* tw = attr("trailWidth")) {
+        float a = 1.0f, b = 1.0f, c = 0.0f;
+        const int k = std::sscanf(tw, "%f,%f,%f", &a, &b, &c);
+        if (k < 1) {
+            TE_LOG_ERROR("cooker", "  vfx '%s'/%s: trailWidth '%s' (front[,mid[,back]])", effectName, ename, tw);
+            ok = false;
+        } else {
+            nd.trailWidthFront = a;
+            nd.trailWidthMid = k >= 2 ? b : a;
+            nd.trailWidthBack = k >= 3 ? c : 0.0f;
+        }
+    }
+    // uv / flipbook
+    if (const char* r = attr("uvRect")) {
+        float x, y, w, h;
+        if (std::sscanf(r, "%f,%f,%f,%f", &x, &y, &w, &h) == 4) nd.uvRect = float4(x, y, w, h);
+        else {
+            TE_LOG_ERROR("cooker", "  vfx '%s'/%s: uvRect '%s' (x,y,w,h)", effectName, ename, r);
+            ok = false;
+        }
+    }
+    if (const char* fl = attr("flipLoop")) {
+        if (!std::strcmp(fl, "once")) nd.flipLoop = 0;
+        else if (!std::strcmp(fl, "loop")) nd.flipLoop = 1;
+        else if (!std::strcmp(fl, "pingpong")) nd.flipLoop = 2;
+        else {
+            TE_LOG_ERROR("cooker", "  vfx '%s'/%s: flipLoop '%s' (once|loop|pingpong)", effectName, ename, fl);
+            ok = false;
+        }
+    }
+    nd.fadeIn = std::max(0.0f, num("fadeIn", 0.0f));
+    nd.fadeOut = std::max(0.0f, num("fadeOut", 0.0f));
+    nd.depthOffset = num("depthOffset", 0.0f);
+    nd.pivot = parseVec2(attr("pivot"), float2(0.0f, 0.0f));
+    if (const char* lod = attr("lod")) { // "low,mid,high" / "mid,high" / "high"
+        u8 mask = 0;
+        if (std::strstr(lod, "low")) mask |= 1;
+        if (std::strstr(lod, "mid")) mask |= 2;
+        if (std::strstr(lod, "high")) mask |= 4;
+        if (!mask) {
+            TE_LOG_ERROR("cooker", "  vfx '%s'/%s: lod '%s' (low,mid,high)", effectName, ename, lod);
+            ok = false;
+        }
+        nd.lodMask = mask;
+    }
+    // trigger
+    if (!parseTrigger(attr("start"), nd.startTrigger) || !parseTrigger(attr("stopOn"), nd.stopTrigger) || !parseTrigger(attr("killOn"), nd.killTrigger)) {
+        TE_LOG_ERROR("cooker", "  vfx '%s'/%s: start/stopOn/killOn phai la trigger1..4|parentDie|none", effectName, ename);
+        ok = false;
+    }
+    // tham so dong "scale:0,speed:1,life:2,rate:3,alpha:0,length:3"
+    if (const char* dyn = attr("dyn")) {
+        u32 nb = 0;
+        const char* p = dyn;
+        while (*p && ok) {
+            while (*p == ' ' || *p == ',') ++p;
+            if (!*p) break;
+            char tname[16];
+            int idx = -1, used = 0;
+            if (std::sscanf(p, "%15[a-zA-Z]:%d%n", tname, &idx, &used) != 2 || idx < 0 || idx >= static_cast<int>(kVfxDynParams)) {
+                TE_LOG_ERROR("cooker", "  vfx '%s'/%s: dyn '%s' (dang target:param, param 0..3)", effectName, ename, dyn);
+                ok = false;
+                break;
+            }
+            p += used;
+            VfxDynTarget t = VfxDynTarget::None;
+            if (!std::strcmp(tname, "scale")) t = VfxDynTarget::Scale;
+            else if (!std::strcmp(tname, "speed")) t = VfxDynTarget::Speed;
+            else if (!std::strcmp(tname, "life")) t = VfxDynTarget::Life;
+            else if (!std::strcmp(tname, "rate")) t = VfxDynTarget::Rate;
+            else if (!std::strcmp(tname, "alpha")) t = VfxDynTarget::Alpha;
+            else if (!std::strcmp(tname, "length")) t = VfxDynTarget::Length;
+            else {
+                TE_LOG_ERROR("cooker", "  vfx '%s'/%s: dyn target '%s' (scale|speed|life|rate|alpha|length)", effectName, ename, tname);
+                ok = false;
+                break;
+            }
+            if (nb >= kVfxDynParams) {
+                TE_LOG_ERROR("cooker", "  vfx '%s'/%s: dyn qua %u gan", effectName, ename, kVfxDynParams);
+                ok = false;
+                break;
+            }
+            nd.dynBind[nb++] = static_cast<u8>((static_cast<u8>(t) << 4) | static_cast<u8>(idx + 1));
+        }
+    }
+    // am thanh
+    if (const char* snd = attr("sound")) {
+        nd.sound = makeAssetId(snd);
+        parseRange(attr("soundVolume"), nd.soundVolumeMin, nd.soundVolumeMax, 1.0f, 1.0f);
+        parseRange(attr("soundPitch"), nd.soundPitchMin, nd.soundPitchMax, 1.0f, 1.0f);
+    }
+    // luc truong (<= 2)
+    u32 nf = 0;
+    for (pugi::xml_node f = n.child("Force"); f; f = f.next_sibling("Force")) {
+        if (nf >= 2) {
+            TE_LOG_WARN("cooker", "  vfx '%s'/%s: qua 2 <Force>, bo phan con lai", effectName, ename);
+            break;
+        }
+        VfxForce& ff = nd.force[nf++];
+        const char* t = f.attribute("type").as_string();
+        if (!std::strcmp(t, "gravity")) ff.type = static_cast<u8>(VfxForceType::Gravity);
+        else if (!std::strcmp(t, "drag")) ff.type = static_cast<u8>(VfxForceType::Drag);
+        else if (!std::strcmp(t, "vortex")) ff.type = static_cast<u8>(VfxForceType::Vortex);
+        else if (!std::strcmp(t, "turbulence")) ff.type = static_cast<u8>(VfxForceType::Turbulence);
+        else if (!std::strcmp(t, "attract")) ff.type = static_cast<u8>(VfxForceType::Attract);
+        else if (!std::strcmp(t, "wind")) ff.type = static_cast<u8>(VfxForceType::Wind);
+        else {
+            TE_LOG_ERROR("cooker", "  vfx '%s'/%s: <Force type=\"%s\"> (gravity|drag|vortex|turbulence|attract|wind)", effectName, ename, t);
+            ok = false;
+        }
+        ff.power = f.attribute("power").as_float(1.0f);
+        ff.center = parseVec3(f.attribute("center").as_string(nullptr), float3());
+        const char* axisAttr = f.attribute("axis") ? f.attribute("axis").as_string() : f.attribute("dir").as_string(nullptr);
+        ff.axis = parseVec3(axisAttr, ff.type == static_cast<u8>(VfxForceType::Gravity) ? float3(0.0f, -1.0f, 0.0f) : float3(0.0f, 1.0f, 0.0f));
+        ff.minDist = f.attribute("min").as_float(0.0f);
+        ff.maxDist = f.attribute("max").as_float(0.0f);
+        ff.falloff = ff.maxDist > ff.minDist ? 1u : 0u;
+        ff.extra = f.attribute("freq") ? f.attribute("freq").as_float(1.0f) : f.attribute("control").as_float(0.0f);
+    }
+    // kill rule
+    if (const pugi::xml_node k = n.child("Kill")) {
+        const char* t = k.attribute("type").as_string();
+        if (!std::strcmp(t, "plane")) {
+            nd.killType = static_cast<u8>(VfxKillType::Plane);
+            nd.killMin = float3(0.0f, k.attribute("y").as_float(0.0f), 0.0f);
+        } else if (!std::strcmp(t, "box")) {
+            nd.killType = static_cast<u8>(VfxKillType::Box);
+            nd.killMin = parseVec3(k.attribute("min").as_string(nullptr), float3(-1.0f, -1.0f, -1.0f));
+            nd.killMax = parseVec3(k.attribute("max").as_string(nullptr), float3(1.0f, 1.0f, 1.0f));
+        } else if (!std::strcmp(t, "sphere")) {
+            nd.killType = static_cast<u8>(VfxKillType::Sphere);
+            nd.killMin = parseVec3(k.attribute("center").as_string(nullptr), float3());
+            nd.killMax = float3(k.attribute("radius").as_float(1.0f), 0.0f, 0.0f);
+        } else {
+            TE_LOG_ERROR("cooker", "  vfx '%s'/%s: <Kill type=\"%s\"> (plane|box|sphere)", effectName, ename, t);
+            ok = false;
+        }
+        if (parseBool(k.attribute("inside").as_string(nullptr), false)) flags |= VfxNode_KillInside;
+    }
+    nd.flags = flags;
+    return ok;
+}
+
 bool cookEffect(Ctx& ctx, const fs::path& file, VfxCookStats& stats) {
     pugi::xml_document doc;
     const pugi::xml_parse_result pr = doc.load_file(file.string().c_str());
@@ -362,16 +722,46 @@ bool cookEffect(Ctx& ctx, const fs::path& file, VfxCookStats& stats) {
     const char* nameAttr = root.attribute("name").as_string();
     const std::string name = nameAttr && *nameAttr ? nameAttr : stem;
     std::vector<VfxEmitterData> emitters;
+    std::vector<VfxNodeData> nodes;
+    std::vector<std::string> names;
+    std::vector<f32> curves;
     bool ok = true;
-    for (pugi::xml_node n = root.child("Emitter"); n; n = n.next_sibling("Emitter")) {
-        if (emitters.size() >= kMaxEmitters) {
-            TE_LOG_WARN("cooker", "  vfx '%s': qua %u emitter, bo phan con lai", name.c_str(), kMaxEmitters);
-            break;
+    bool overflow = false;
+    u32 childCount = 0;
+    // cay node: <Emitter>/<Node> long nhau (con nam trong cha) hoac parent="ten" (cha phai khai bao truoc)
+    auto isNodeElem = [](const pugi::xml_node& n) { return !std::strcmp(n.name(), "Emitter") || !std::strcmp(n.name(), "Node"); };
+    auto collect = [&](auto& self, const pugi::xml_node& parentElem, u8 parentIdx) -> void {
+        for (pugi::xml_node n = parentElem.first_child(); n; n = n.next_sibling()) {
+            if (!isNodeElem(n)) continue;
+            if (emitters.size() >= kMaxEmitters) {
+                overflow = true;
+                return;
+            }
+            VfxEmitterData e;
+            VfxNodeData nd;
+            ok = parseEmitter(ctx, n, e, name.c_str()) && ok;
+            ok = parseNode(ctx, n, e, nd, curves, name.c_str()) && ok;
+            nd.parent = parentIdx;
+            if (const char* pn = n.attribute("parent").as_string(nullptr)) {
+                u8 found = kVfxNoParent;
+                for (u32 i = 0; i < names.size(); ++i)
+                    if (names[i] == pn) found = static_cast<u8>(i);
+                if (found == kVfxNoParent) {
+                    TE_LOG_ERROR("cooker", "  vfx '%s'/%s: parent=\"%s\" khong tim thay (cha phai khai bao truoc)", name.c_str(),
+                                 n.attribute("name").as_string("?"), pn);
+                    ok = false;
+                } else nd.parent = found;
+            }
+            if (nd.parent != kVfxNoParent) ++childCount;
+            const u8 idx = static_cast<u8>(emitters.size());
+            emitters.push_back(e);
+            nodes.push_back(nd);
+            names.push_back(n.attribute("name").as_string(""));
+            self(self, n, idx);
         }
-        VfxEmitterData e;
-        ok = parseEmitter(ctx, n, e, name.c_str()) && ok;
-        emitters.push_back(e);
-    }
+    };
+    collect(collect, root, kVfxNoParent);
+    if (overflow) TE_LOG_WARN("cooker", "  vfx '%s': qua %u node, bo phan con lai", name.c_str(), kMaxEmitters);
     if (emitters.empty()) {
         TE_LOG_ERROR("cooker", "  vfx '%s': khong co <Emitter>", name.c_str());
         ++stats.errors;
@@ -384,18 +774,33 @@ bool cookEffect(Ctx& ctx, const fs::path& file, VfxCookStats& stats) {
     // bounds: max(radius hinh + speedMax*lifeMax + size) ; duration: lon nhat emitter khong lap (0 neu co lap)
     f32 radius = 0.5f, duration = 0.0f;
     bool loops = false;
-    for (const VfxEmitterData& e : emitters) {
+    for (usize i = 0; i < emitters.size(); ++i) {
+        const VfxEmitterData& e = emitters[i];
+        const VfxNodeData& nd = nodes[i];
         const f32 shape = std::max({e.shapeRadius, e.shapeExtents.x, e.shapeExtents.y, e.shapeExtents.z});
         const f32 g = length(e.gravity) * 0.5f * e.lifeMax * e.lifeMax;
-        radius = std::max(radius, shape + e.speedMax * e.lifeMax + g + e.sizeMax * std::max(1.0f, e.sizeEndScale));
-        if (e.flags & VfxFlag_Loop) loops = true;
-        else duration = std::max(duration, e.delay + e.duration + e.lifeMax);
+        const f32 life = (nd.flags & VfxNode_RemoveOnLife) ? e.lifeMax : 3.0f;
+        auto mx = [](float3 a, float3 b) { return std::max({std::abs(a.x), std::abs(a.y), std::abs(a.z), std::abs(b.x), std::abs(b.y), std::abs(b.z)}); };
+        f32 extra = mx(nd.pos.aMin, nd.pos.aMax);
+        if (nd.pos.type == static_cast<u8>(VfxParamType::PVA)) extra += mx(nd.pos.bMin, nd.pos.bMax) * life + mx(nd.pos.cMin, nd.pos.cMax) * 0.5f * life * life;
+        else if (nd.pos.type == static_cast<u8>(VfxParamType::Easing)) extra = std::max(extra, mx(nd.pos.bMin, nd.pos.bMax));
+        const f32 sc = nd.scale.type == static_cast<u8>(VfxParamType::None) ? std::max(1.0f, e.sizeEndScale)
+                                                                            : std::max(1.0f, std::max(mx(nd.scale.aMin, nd.scale.aMax), mx(nd.scale.bMin, nd.scale.bMax)));
+        radius = std::max(radius, shape + extra + e.speedMax * life + g + e.sizeMax * sc);
+        const bool legacy = (nd.flags & VfxNode_LegacyRate) != 0;
+        if (legacy && (e.flags & VfxFlag_Loop)) loops = true;
+        else if (!legacy && nd.maxGeneration == 0 && nd.genIntervalMax > 0.0f && nd.parent == kVfxNoParent) loops = true;
+        else duration = std::max(duration, e.delay + (legacy ? e.duration : nd.genOffsetMax + nd.genIntervalMax * static_cast<f32>(nd.maxGeneration)) + life);
     }
+    if (childCount) radius *= 1.5f; // con sinh tu hat cha dang bay
     VfxEffectHeader h;
     h.header.type = static_cast<u16>(AssetType::VfxEffect);
     h.emitterCount = static_cast<u32>(emitters.size());
     h.emittersOffset = alignUp(static_cast<u32>(sizeof(VfxEffectHeader)), 16u);
-    h.nameOffset = h.emittersOffset + h.emitterCount * static_cast<u32>(sizeof(VfxEmitterData));
+    h.nodesOffset = alignUp(h.emittersOffset + h.emitterCount * static_cast<u32>(sizeof(VfxEmitterData)), 16u);
+    h.curvesOffset = alignUp(h.nodesOffset + h.emitterCount * static_cast<u32>(sizeof(VfxNodeData)), 16u);
+    h.curveCount = static_cast<u32>(curves.size() / kVfxCurveSamples);
+    h.nameOffset = alignUp(h.curvesOffset + static_cast<u32>(curves.size() * sizeof(f32)), 16u);
     h.nameSize = static_cast<u32>(name.size() + 1);
     h.boundsRadius = radius;
     h.duration = loops ? 0.0f : duration;
@@ -404,6 +809,8 @@ bool cookEffect(Ctx& ctx, const fs::path& file, VfxCookStats& stats) {
     blob.resize(h.header.size, 0);
     std::memcpy(blob.data(), &h, sizeof(h));
     std::memcpy(blob.data() + h.emittersOffset, emitters.data(), emitters.size() * sizeof(VfxEmitterData));
+    std::memcpy(blob.data() + h.nodesOffset, nodes.data(), nodes.size() * sizeof(VfxNodeData));
+    if (!curves.empty()) std::memcpy(blob.data() + h.curvesOffset, curves.data(), curves.size() * sizeof(f32));
     std::memcpy(blob.data() + h.nameOffset, name.c_str(), name.size() + 1);
     const std::string logical = "vfx/" + stem;
     if (!ctx.pak->add(logical.c_str(), AssetType::VfxEffect, blob.span())) {
@@ -416,8 +823,8 @@ bool cookEffect(Ctx& ctx, const fs::path& file, VfxCookStats& stats) {
     stats.bytes += blob.size();
     f32 cost = 0.0f;
     for (const VfxEmitterData& e : emitters) cost += e.fillCost;
-    TE_LOG_INFO("cooker", "  vfx '%s': %u emitter, ban kinh %.1f m, %s, chi phi fill ~%.2f m^2", logical.c_str(), h.emitterCount,
-                static_cast<f64>(radius), loops ? "lap" : "mot lan", static_cast<f64>(cost));
+    TE_LOG_INFO("cooker", "  vfx '%s': %u node (%u con, %u curve), ban kinh %.1f m, %s, chi phi fill ~%.2f m^2", logical.c_str(), h.emitterCount,
+                childCount, h.curveCount, static_cast<f64>(radius), loops ? "lap" : "mot lan", static_cast<f64>(cost));
     return true;
 }
 

@@ -71,7 +71,7 @@ if(TARGET te_cooker)
             --output ${CMAKE_BINARY_DIR}/cooked_test/ground_spawns --name ground --source-class production --platform desktop
             --texture-format rgba8 --no-hlod --no-pvs)
   set_tests_properties(te_cooker_ground_spawns PROPERTIES FIXTURES_SETUP ground_pak
-                       PASS_REGULAR_EXPRESSION "spawn 'spawns/ground': 4 NPC .* \\(1 theo nhiem vu\\); do nen 3 \\(1 tren san\\), 0 khong do, 6 tam giac.*audio: 1 bank, 1 clip \\(0.0 MB\\), 2 nguon dat, 0 thieu.*script: 1 module, .* 0 loi.*ui: 1 man hinh, 1[0-9] node, [0-9]+ binding, 1 template, 2 texture, 1 font, 0 thieu, 0 loi.*vfx: 1 hieu ung, 5 emitter, 1 texture, 1 mesh, 0 thieu, 0 loi.*light: 1 zone; bong [0-9]+x[0-9]+ .*, 25 probe \\(25 co dat")
+                       PASS_REGULAR_EXPRESSION "spawn 'spawns/ground': 4 NPC .* \\(1 theo nhiem vu\\); do nen 3 \\(1 tren san\\), 0 khong do, 6 tam giac.*audio: 1 bank, 1 clip \\(0.0 MB\\), 2 nguon dat, 0 thieu.*script: 1 module, .* 0 loi.*ui: 1 man hinh, 1[0-9] node, [0-9]+ binding, 1 template, 2 texture, 1 font, 0 thieu, 0 loi.*vfx: 2 hieu ung, 11 emitter, 1 texture, 1 mesh, 0 thieu, 0 loi.*light: 1 zone; bong [0-9]+x[0-9]+ .*, 25 probe \\(25 co dat")
   # cung lan cook: collision/ground (1 shape 6 tam giac) + navmesh/ground (Recast: dat 40 m + san + mai -> >= 10 poly);
   # te_tests (test_physics.cpp) doc pak nay qua fixture ground_pak
   add_test(NAME te_cooker_ground_physics

@@ -18,6 +18,8 @@ TE_API const char* qualityTierName(QualityTier t) noexcept;
 TE_API bool parseQualityTier(const char* s, QualityTier& out) noexcept;
 // Ghi preset vao CVar; tra ve so CVar da doi.
 TE_API u32 applyQualityTier(QualityTier t);
+// Tier da apply lan cuoi (mac dinh High khi chua goi applyQualityTier): module khac (vfx lodMask) doc.
+TE_API QualityTier appliedQualityTier() noexcept;
 // Goi y: RAM <= 4.5 GiB (may 4 GB) hoac backend GLES3 -> Low; <= 6.5 GiB (may 6 GB) -> Mid; con lai High. 0 = khong biet -> Mid.
 // caps.gpuName (neu co): GPU yeu da biet (Adreno 5xx/61x, Mali-G5x/T8xx, PowerVR GE8xxx) -> Low du RAM nhieu.
 TE_API QualityTier suggestQualityTier(u64 totalRamBytes, const rhi::DeviceCaps& caps) noexcept;

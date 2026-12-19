@@ -208,6 +208,13 @@ private:
     te::u32 m_scriptModuleCount = 0;
     te::i32 m_uiPointerId = -1; // ngon cham dang lam con tro UI (Android)
     te::vfx::VfxSystem m_vfx;
+    struct VfxClip {
+        te::resource::AssetId id;
+        te::audio::ClipHandle clip;
+    };
+    te::Vector<VfxClip> m_vfxClips; // cache clip am thanh cua node VFX (AssetId -> ClipHandle)
+    static void vfxSoundThunk(const te::vfx::VfxSoundEvent& e, void* user);
+    void vfxSound(const te::vfx::VfxSoundEvent& e);
     bool m_vfxOn = true;
     te::u8 m_vfxHalf = 0;
     te::f32 m_vfxBudget = 2.0f;

@@ -67,8 +67,14 @@ bool parseQualityTier(const char* s, QualityTier& out) noexcept {
     return true;
 }
 
+namespace {
+QualityTier g_appliedTier = QualityTier::High;
+}
+QualityTier appliedQualityTier() noexcept { return g_appliedTier; }
+
 u32 applyQualityTier(QualityTier t) {
     const u32 col = static_cast<u32>(t) > 2u ? 2u : static_cast<u32>(t);
+    g_appliedTier = static_cast<QualityTier>(col);
     u32 changed = 0;
     for (const TierValue& tv : kTable) {
         CVar* cv = CVarRegistry::find(tv.name);

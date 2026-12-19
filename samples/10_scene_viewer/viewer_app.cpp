@@ -253,8 +253,11 @@ bool ViewerApp::initScene(const char* sceneName) {
         vc.framesInFlight = cfg.framesInFlight;
         vc.halfRes = m_vfxHalf;
         vc.fillBudgetScreens = m_vfxBudget;
+        vc.qualityTier = static_cast<u8>(renderer::appliedQualityTier()); // node lod="low,mid,high"
         if (!m_vfx.init(dev, &m_res, vc)) {
             TE_LOG_WARN("sample", "vfx: khong khoi tao duoc -> tat VFX");
+        } else {
+            m_vfx.setSoundCallback(&ViewerApp::vfxSoundThunk, this); // node sound="audio/..." -> AudioSystem (sau khi audio init)
         }
     }
     if (!m_world.init(world::WorldConfig{})) {
@@ -529,6 +532,35 @@ void ViewerApp::playClip(u32 index) {
                 m_clipCursor + 1, static_cast<u32>(m_clips.size()));
 }
 
+// Am thanh cua node VFX: clip nap 1 lan theo AssetId (cache), phat spatial tai vi tri hat.
+void ViewerApp::vfxSoundThunk(const vfx::VfxSoundEvent& e, void* user) { static_cast<ViewerApp*>(user)->vfxSound(e); }
+void ViewerApp::vfxSound(const vfx::VfxSoundEvent& e) {
+    if (!m_audio.isInitialized() || e.clip == resource::kInvalidAssetId) return;
+    audio::ClipHandle clip;
+    bool found = false;
+    for (const VfxClip& c : m_vfxClips) {
+        if (c.id == e.clip) {
+            clip = c.clip;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        Vector<u8> blob;
+        if (m_res.hasAsset(e.clip) && m_res.loadBlob(e.clip, blob, resource::AssetType::AudioClip)) clip = m_audio.loadClip(blob.span(), "vfx");
+        else TE_LOG_WARN("sample", "vfx: clip am thanh %016llx khong co trong pak", static_cast<unsigned long long>(e.clip));
+        m_vfxClips.pushBack(VfxClip{e.clip, clip}); // ghi nho ca that bai (khong warn lai)
+    }
+    if (!m_audio.clipValid(clip)) return;
+    audio::PlayDesc pd;
+    pd.volume = e.volume;
+    pd.pitch = e.pitch;
+    pd.spatial = true;
+    pd.position = e.position;
+    pd.priority = 100;
+    m_audio.play(clip, pd);
+}
+
 void ViewerApp::shutdown() {
     if (!m_dev) {
         return;
@@ -543,6 +575,9 @@ void ViewerApp::shutdown() {
     m_vfx.shutdown();
     m_ui.shutdown();
     m_world.shutdown(); // go NPC + scene entity khoi renderer (+ dung am thanh zone)
+    if (m_audio.isInitialized())
+        for (const VfxClip& c : m_vfxClips) m_audio.unloadClip(c.clip);
+    m_vfxClips.clear();
     m_audio.shutdown();
     m_debug.shutdown();
     m_renderer.shutdown();
@@ -1090,8 +1125,8 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
     if (m_vfx.isInitialized()) {
         const vfx::VfxStats& vs = m_vfx.stats();
         std::snprintf(lines[n++], sizeof(lines[0]),
-                      "vfx %u instance (%u cull), %u emitter, %u/%u hat ve, %u quad, %u mesh, %u draw, fill %.2fx man (throttle %.2f, %u emitter tat), sim %.2f + dung %.2f ms%s",
-                      vs.instances, vs.culled, vs.emitters, vs.particlesDrawn, vs.particles, vs.quads, vs.meshInstances, vs.draws,
+                      "vfx %u instance (%u cull), %u node, %u/%u hat ve (%u con), %u quad, %u mesh, %u draw, fill %.2fx man (throttle %.2f, %u node tat), sim %.2f + dung %.2f ms%s",
+                      vs.instances, vs.culled, vs.emitters, vs.particlesDrawn, vs.particles, vs.children, vs.quads, vs.meshInstances, vs.draws,
                       static_cast<f64>(vs.fillScreens), static_cast<f64>(vs.throttle), vs.throttledEmitters, static_cast<f64>(vs.simMs),
                       static_cast<f64>(vs.buildMs), vs.halfResActive ? " | half-res" : "");
     }

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vong xung kich (cay node v13): vanh khuyen nam ngang no ra (scale easing outCubic, mo dan) + con tia lua sinh tu vong
+     theo nhip (interval/count/maxGen), roi theo trong luc va chet khi cham dat (Kill plane); them loe sang 1 nhip. -->
+<Effect name="shockwave">
+  <Emitter name="ring" mode="ring" blend="additive" max="1" interval="0" count="1" life="0.55" size="0.6"
+           scaleEnd="4.5,4.5,4.5" scaleEase="outCubic" ringSegments="24" ringInner="0.62" ringCenter="0.5"
+           ringColors="#FFE08000 > #FFF0C0FF > #FFA04000" billboard="fixed" rot="90,0,0" fadeOut="0.25" priority="200"
+           color="#FFFFFFFF > #FFFFFF00">
+    <Emitter name="sparks" mode="stretched" blend="additive" texture="@tex/spark" max="48" interval="0.04" count="4,6" maxGen="5"
+             life="0.7,1.1" shape="circle" radius="0.5" shell="true" direction="0,1,0" angle="35" speed="2.5,4" stretch="0.08"
+             size="0.08,0.12" gravity="0,-9.8,0" drag="0.5" bindPos="create" priority="120"
+             color="#FFF0A0FF > #FF8030C0 > #80200000">
+      <Kill type="plane" y="0.02" />
+    </Emitter>
+  </Emitter>
+  <Emitter name="flash" mode="billboard" blend="additive" texture="@tex/glow" max="1" interval="0" count="1" life="0.25"
+           size="1.2" scaleEnd="3,3,3" scaleEase="outQuad" pos="0,0.3,0" fadeOut="0.15" priority="200" color="#FFFFFFFF > #FFC06000" />
+</Effect>

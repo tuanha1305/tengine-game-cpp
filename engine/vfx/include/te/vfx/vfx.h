@@ -1,10 +1,15 @@
 #pragma once
-// Module vfx (docs/02 §4.9, docs/03 §8): particle CPU sim SoA (job theo emitter), asset VfxEffect cook tu XML
+// Module vfx (docs/02 §4.9, docs/03 §8): particle CPU sim SoA (job theo instance), asset VfxEffect cook tu XML
 // (tools/cooker --vfx), ubershader 1 pipeline quad + 1 pipeline mesh (flag qua vertex: additive/soft), billboard /
-// stretched / mesh instanced / trail, mau LUT theo doi song, flipbook, uv scroll. Ngan sach fill: uoc luong tong dien
-// tich chieu len man (so lan man hinh) -> vuot thi giam rate (throttle), tat emitter uu tien thap. Half-res: ve hat vao
+// stretched / mesh instanced / trail / ring, mau LUT theo doi song, flipbook, uv scroll. Ngan sach fill: uoc luong tong
+// dien tich chieu len man (so lan man hinh) -> vuot thi giam rate (throttle), tat node uu tien thap. Half-res: ve hat vao
 // RT 1/2 canh (doc depth scene, soft particle) roi ghep len swapchain; full-res: ve trong pass chinh cua SceneRenderer
 // (SceneRenderTarget::overlay) de depth test voi depth Transient.
+// Mo hinh du lieu theo Effekseer (v13, VfxNodeData): hieu ung = cay node; moi hat cua node cha la "cha" cua cac hat node
+// con (sinh theo interval/offset/burst/maxGeneration, bam cha NotBind/WhenCreating/Always, xoa theo cha/con); vi tri /
+// xoay / scale moi hat theo PVA (gia tri + van toc + gia toc ngau nhien), Easing (dau -> cuoi, ham ease) hoac Curve
+// (16 mau); luc truong (vortex/turbulence/hut/gio), kill rule, trigger ngoai/cha chet, tham so dong (4 f32/instance,
+// gan vao scale/speed/life/rate/alpha/length), muc tieu (Aim/Attract), fade in/out, depth offset, am thanh khi sinh.
 #include <te/core/core.h>
 #include <te/renderer/scene_renderer.h>
 #include <te/resource/resource.h>
@@ -21,7 +26,8 @@ struct VfxConfig {
     u8 halfRes = 0;               // 0 tat; 1 luon; 2 tu dong (bat khi fill > halfResOn, tat khi < halfResOff)
     f32 halfResOn = 0.6f, halfResOff = 0.3f;
     u32 seed = 1;
-    u32 reserved = 0;
+    u8 qualityTier = 2;           // 0 Low 1 Mid 2 High: node chi sinh khi VfxNodeData::lodMask co bit tier
+    u8 reserved[3] = {};
 };
 
 struct VfxStats {
@@ -29,7 +35,10 @@ struct VfxStats {
     u32 effects = 0, instances = 0, emitters = 0, particles = 0, particlesDrawn = 0;
     u32 quads = 0, meshInstances = 0, draws = 0, textures = 0, meshes = 0;
     u32 culled = 0;            // instance ngoai frustum (van sim, khong ve)
-    u32 throttledEmitters = 0; // emitter bi tat vi vuot ngan sach fill (uu tien thap)
+    u32 throttledEmitters = 0; // node bi tat vi vuot ngan sach fill (uu tien thap)
+    u32 children = 0;          // hat cua node con (co cha la hat khac)
+    u32 soundEvents = 0;       // su kien am thanh phat ra (tong)
+    u32 killed = 0;            // hat bi kill rule / trigger giet (tong)
     u32 quadsDropped = 0;      // hat khong ve vi het maxQuads
     f32 fillScreens = 0.0f;    // uoc luong fill frame nay (so lan man hinh)
     f32 throttle = 1.0f;       // he so nhan rate (1 = khong giam)
@@ -46,6 +55,13 @@ struct VfxInstance {
     u32 value = 0;
     bool isValid() const noexcept { return value != 0; }
 };
+// Am thanh node (VfxNodeData::sound): module vfx khong phu thuoc audio -> app nhan callback va phat (viewer: AudioSystem).
+struct VfxSoundEvent {
+    resource::AssetId clip = resource::kInvalidAssetId;
+    float3 position;
+    f32 volume = 1.0f, pitch = 1.0f;
+};
+using VfxSoundFn = void (*)(const VfxSoundEvent& e, void* user);
 
 class VfxSystem {
 public:
@@ -69,11 +85,25 @@ public:
     TE_API const char* effectName(EffectHandle h) const noexcept;
     TE_API u32 effectEmitterCount(EffectHandle h) const noexcept;
 
+    TE_API u32 effectNodeCount(EffectHandle h) const noexcept { return effectEmitterCount(h); }
+    TE_API void setSoundCallback(VfxSoundFn fn, void* user); // goi trong update() (main thread) cho moi su kien
+    TE_API void setQualityTier(u8 tier);                     // 0 Low 1 Mid 2 High (lodMask cua node)
+
     // --- Instance ---
     TE_API VfxInstance spawn(EffectHandle effect, float3 position, f32 yawRad = 0.0f, f32 scale = 1.0f);
+    TE_API VfxInstance spawn(EffectHandle effect, float3 position, quat rotation, f32 scale = 1.0f);
     TE_API VfxInstance spawnAsset(const char* logicalPath, float3 position, f32 yawRad = 0.0f, f32 scale = 1.0f);
     TE_API bool setTransform(VfxInstance h, float3 position, f32 yawRad);
+    TE_API bool setTransform(VfxInstance h, float3 position, quat rotation); // xoay day du (chum kiem khi nghieng)
     TE_API bool setScale(VfxInstance h, f32 scale);
+    // Tham so dong 0..3 (Effekseer dynamic parameter): node gan vao scale/speed/life/rate/alpha/length (VfxNodeData::dynBind).
+    TE_API bool setParam(VfxInstance h, u32 index, f32 value);
+    TE_API f32 param(VfxInstance h, u32 index) const noexcept;
+    // Muc tieu world: node co VfxNode_Aim phat ve phia muc tieu (param 3 = khoang cach), luc Attract hut ve muc tieu.
+    TE_API bool setTarget(VfxInstance h, float3 worldPos);
+    TE_API bool clearTarget(VfxInstance h);
+    // Trigger ngoai 1..4 (dinh): node co startTrigger/stopTrigger/killTrigger = External k phan ung.
+    TE_API bool trigger(VfxInstance h, u32 index);
     // stop: ngung sinh, hat con lai song het doi roi instance tu giai phong; immediate: xoa ngay.
     TE_API bool stop(VfxInstance h, bool immediate = false);
     TE_API void stopAll(bool immediate = false);

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hoa cau (cay node v13): qua cau lua bay toi muc tieu (aim="true" xoay truc phat ve te.vfx.target; dyn speed = tham so 3 =
+     khoang cach toi muc tieu nen 0,5 s x 2 x d = vua cham dich), duoi lua bam theo (con sinh moi 0,02 s, giu lai khi cha chet),
+     khi cau het doi song (start="parentDie") no thanh tia lua + vong lua. Khong co target: bay thang theo yaw instance. -->
+<Effect name="hoacau">
+  <Emitter name="orb" mode="billboard" blend="additive" texture="@tex/glow" max="1" interval="0" count="1" life="0.5" size="0.9"
+           direction="0,0,1" speed="2" aim="true" dyn="speed:3" priority="220" color="#FFF0C0FF > #FF9040FF">
+    <Emitter name="core" mode="billboard" blend="additive" texture="@tex/dot" max="1" interval="0" count="1" life="inf" size="0.35"
+             bindPos="always" bindRot="always" removeOnParent="true" priority="220" color="#FFFFFFFF" />
+    <Emitter name="tail" mode="billboard" blend="additive" texture="@tex/smoke" max="48" interval="0.02" count="1,2" life="0.35,0.5"
+             shape="sphere" radius="0.15" speed="0.2,0.5" size="0.45,0.6" sizeEnd="0.2" randomRotation="true" bindPos="create"
+             rot="0,0,0~0,0,360" rotVel="0,0,-90~0,0,90" priority="150" color="#FFE080FF > #FF6020A0 > #40100000">
+      <Force type="drag" power="2" />
+    </Emitter>
+    <Emitter name="burst" mode="stretched" blend="additive" texture="@tex/spark" max="24" count="14,18" start="parentDie"
+             life="0.4,0.7" shape="sphere" radius="0.1" speed="3,6" stretch="0.06" size="0.07,0.1" gravity="0,-6,0" drag="1.5"
+             bindPos="create" priority="180" color="#FFFFFFFF > #FFA040C0 > #80200000" />
+    <Emitter name="ring" mode="ring" blend="additive" max="1" count="1" start="parentDie" life="0.4" size="0.4"
+             scaleEnd="2.6,2.6,2.6" scaleEase="outCubic" ringSegments="20" ringInner="0.55" ringColors="#FF802000 > #FFE0A0FF > #FF802000"
+             billboard="fixed" rot="90,0,0" bindPos="create" fadeOut="0.2" priority="200" color="#FFFFFFFF > #FFFFFF00" />
+    <Emitter name="smoke" mode="billboard" blend="alpha" texture="@tex/smoke" max="6" count="4,6" start="parentDie" life="0.8,1.2"
+             shape="sphere" radius="0.2" speed="0.6,1.2" direction="0,1,0" angle="60" size="0.6,0.9" sizeEnd="2.2" randomRotation="true"
+             bindPos="create" lod="mid,high" fadeIn="0.1" fadeOut="0.5" priority="80" color="#60504080 > #30282000">
+      <Force type="turbulence" power="1.5" freq="0.8" />
+    </Emitter>
+  </Emitter>
+</Effect>

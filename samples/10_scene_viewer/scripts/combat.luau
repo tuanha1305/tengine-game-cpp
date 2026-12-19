@@ -6,8 +6,8 @@
 
 local skills = {
     { id = 1, name = "Kiem Khi", cooldownMs = 1000, range = 15, castMs = 0,   baseDamage = 10, vfxCast = "vfx/swordqi", vfxHit = "vfx/swordqi" },
-    { id = 2, name = "Hoa Cau",  cooldownMs = 3000, range = 15, castMs = 300, baseDamage = 10, vfxCast = "vfx/lingqi",  vfxHit = "vfx/campfire" },
-    { id = 3, name = "Loi Kich", cooldownMs = 6000, range = 12, castMs = 500, baseDamage = 10, vfxCast = "vfx/lingqi",  vfxHit = "vfx/swordqi" },
+    { id = 2, name = "Hoa Cau",  cooldownMs = 3000, range = 15, castMs = 300, baseDamage = 10, vfxCast = "vfx/hoacau",  vfxHit = "vfx/shockwave" },
+    { id = 3, name = "Loi Kich", cooldownMs = 6000, range = 12, castMs = 500, baseDamage = 10, vfxCast = "vfx/lingqi",  vfxHit = "vfx/shockwave" },
 }
 local byId = {}
 for _, s in ipairs(skills) do byId[s.id] = s end
@@ -34,7 +34,16 @@ te.on("combat:cast", function(skillId, targetId)
     local pos = p and te.world.position(p) or (te.net and te.net.position(me))
     if s and pos then
         if castFx[skillId] then te.vfx.stop(castFx[skillId]) end
-        castFx[skillId] = spawnAt(s.vfxCast, pos + vector.create(0, 0.1, 0), p and te.world.yaw(p) or 0, 0.8, 0.6)
+        local yaw = p and te.world.yaw(p) or 0
+        if s.vfxCast == "vfx/hoacau" then
+            -- qua cau bay tu nguc nguoi cast toi muc tieu (node aim + dyn speed theo khoang cach; xem vfx/hoacau.xml)
+            local id = spawnAt(s.vfxCast, pos + vector.create(0, 1.2, 0), yaw, 1.0)
+            local tp = targetId and te.net and te.net.position(targetId)
+            if id and tp then te.vfx.target(id, tp + vector.create(0, 1.0, 0)) end
+            castFx[skillId] = nil -- tu ket thuc (khong lap)
+        else
+            castFx[skillId] = spawnAt(s.vfxCast, pos + vector.create(0, 0.1, 0), yaw, 0.8, 0.6)
+        end
     end
 end)
 

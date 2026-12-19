@@ -542,12 +542,30 @@ struct VfxEffectView {
             h->nameSize == 0 || static_cast<u64>(h->nameOffset) + h->nameSize > b.size() || b[h->nameOffset + h->nameSize - 1] != 0) {
             return v;
         }
+        if (h->nodesOffset && static_cast<u64>(h->nodesOffset) + static_cast<u64>(h->emitterCount) * sizeof(VfxNodeData) > b.size()) return v;
+        if (h->curveCount && static_cast<u64>(h->curvesOffset) + static_cast<u64>(h->curveCount) * kVfxCurveSamples * sizeof(f32) > b.size()) return v;
+        if (h->nodesOffset) { // cha phai co chi so nho hon con (cooker xuat theo thu tu cay)
+            const auto* nd = reinterpret_cast<const VfxNodeData*>(b.data() + h->nodesOffset);
+            for (u32 i = 0; i < h->emitterCount; ++i) {
+                if (nd[i].parent != kVfxNoParent && nd[i].parent >= i) return v;
+            }
+        }
         v.header = h;
         v.blob = b;
         return v;
     }
     Span<const VfxEmitterData> emitters() const noexcept {
         return Span<const VfxEmitterData>(reinterpret_cast<const VfxEmitterData*>(blob.data() + header->emittersOffset), header->emitterCount);
+    }
+    bool hasNodes() const noexcept { return header->nodesOffset != 0; }
+    Span<const VfxNodeData> nodes() const noexcept { // rong neu asset khong co (runtime dung VfxNodeData{} mac dinh)
+        if (!header->nodesOffset) return {};
+        return Span<const VfxNodeData>(reinterpret_cast<const VfxNodeData*>(blob.data() + header->nodesOffset), header->emitterCount);
+    }
+    u32 curveCount() const noexcept { return header->curveCount; }
+    const f32* curve(u32 i) const noexcept { // kVfxCurveSamples mau; nullptr neu ngoai bang
+        if (i >= header->curveCount) return nullptr;
+        return reinterpret_cast<const f32*>(blob.data() + header->curvesOffset) + static_cast<usize>(i) * kVfxCurveSamples;
     }
     const char* name() const noexcept { return reinterpret_cast<const char*>(blob.data() + header->nameOffset); }
 };

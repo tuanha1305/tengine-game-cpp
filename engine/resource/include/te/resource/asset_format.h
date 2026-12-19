@@ -27,11 +27,12 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 12; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+inline constexpr u16 kAssetVersion = 13; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
                                          //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable; 6: SpawnEntry 64 B
                                          //    (dieu kien nhiem vu); 7: Collision + NavMesh; 8: AudioClip + AudioBank; 9: Script (bytecode Luau)
                                          //    10: Font (TTF) + UiLayout (.uib tu XML); 11: VfxEffect (emitter particle tu XML)
                                          //    12: LightBake (bong tinh mat troi + probe SH L1), SceneHeader::lightBake
+                                         //    13: VfxEffect cay node kieu Effekseer (VfxNodeData, curve) + VfxEffectHeader::nodesOffset
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -583,7 +584,7 @@ static_assert(sizeof(ScriptHeader) == 48);
 // (shape, rate/burst, doi song, toc do), chuyen dong (gravity/drag), hinh ve (billboard/stretched/mesh/trail), mau theo
 // doi song = LUT 8 mau RGBA8 (cooker lay mau gradient), flipbook, uv scroll. Runtime (te::vfx) sim CPU SoA, khong parse.
 // ---------------------------------------------------------------------------
-enum class VfxRenderMode : u8 { Billboard = 0, Stretched = 1, Mesh = 2, Trail = 3 };
+enum class VfxRenderMode : u8 { Billboard = 0, Stretched = 1, Mesh = 2, Trail = 3, Ring = 4 }; // Ring: vanh khuyen/quat trong mat phang XY cua node (v13)
 enum class VfxBlend : u8 { Additive = 0, Alpha = 1 };
 enum class VfxShape : u8 { Point = 0, Sphere = 1, Cone = 2, Box = 3, Circle = 4 };
 enum VfxEmitterFlags : u32 {
@@ -636,6 +637,102 @@ struct VfxEmitterData {
 };
 static_assert(sizeof(VfxEmitterData) == 208);
 
+// --- v13: cay node kieu Effekseer (docs/02 §4.9). Moi emitter i co them VfxNodeData i: cha (node khac trong cung
+// hieu ung hoac goc = instance), cach bam cha (vi tri/xoay/scale), sinh con theo cha (interval/offset/burst/maxGeneration),
+// quy tac xoa, vi tri/xoay/scale theo PVA (gia tri + van toc + gia toc ngau nhien) / Easing (dau -> cuoi) / Curve
+// (bang 16 mau theo t = tuoi/doi song), luc truong (vortex/turbulence/hut/gio), kill rule, trigger, tham so dong,
+// fade in/out, ring, billboard co dinh, am thanh khi sinh. Phan VfxEmitterData cu van la "sinh hat co ban".
+// ---------------------------------------------------------------------------
+enum class VfxBind : u8 { NotBind = 0, WhenCreating = 1, Always = 2 }; // khong bam cha (theo goc instance) / lay khung cha luc sinh / bam cha lien tuc
+enum class VfxParamType : u8 { None = 0, PVA = 1, Easing = 2, Curve = 3 };
+enum class VfxEase : u8 {
+    Linear = 0, InQuad = 1, OutQuad = 2, InOutQuad = 3, InCubic = 4, OutCubic = 5, InOutCubic = 6, InQuart = 7, OutQuart = 8,
+    InOutQuart = 9, InBack = 10, OutBack = 11, InOutBack = 12, OutBounce = 13, InOutSine = 14, Count
+};
+enum class VfxBillboard : u8 { Billboard = 0, YAxis = 1, Fixed = 2 }; // luon nhin camera / dung thang theo +Y / mat phang XY cua node (xoay theo rot)
+enum class VfxForceType : u8 { None = 0, Gravity = 1, Drag = 2, Vortex = 3, Turbulence = 4, Attract = 5, Wind = 6 };
+enum class VfxKillType : u8 { None = 0, Plane = 1, Box = 2, Sphere = 3 };
+enum class VfxTrigger : u8 { None = 0, External1 = 1, External2 = 2, External3 = 3, External4 = 4, ParentRemoved = 5 };
+enum class VfxDynTarget : u8 { None = 0, Scale = 1, Speed = 2, Life = 3, Rate = 4, Alpha = 5, Length = 6 };
+enum VfxNodeFlags : u32 {
+    VfxNode_RemoveOnLife = 1u << 0,     // het doi song thi xoa (tat = song den khi cha xoa / het con / stop)
+    VfxNode_RemoveOnParent = 1u << 1,   // cha bi xoa -> xoa theo
+    VfxNode_RemoveOnChildren = 1u << 2, // xoa khi moi con da xoa va khong sinh them duoc
+    VfxNode_UniformScale = 1u << 3,     // scale PVA: 1 so ngau nhien cho ca 3 truc
+    VfxNode_NoDepth = 1u << 4,          // khong depth test (ve xuyen tuong: UI the gioi, chi dan)
+    VfxNode_Aim = 1u << 5,              // truc phat huong ve muc tieu instance (setTarget); param 3 = khoang cach
+    VfxNode_KillInside = 1u << 6,       // kill rule: giet ben trong (mac dinh: ben ngoai)
+    VfxNode_LegacyRate = 1u << 7,       // sinh theo rate/burst/duration/loop/delay cua VfxEmitterData (XML cu); tat = interval/offset/burst
+    VfxNode_RingUvRadial = 1u << 8,     // ring: v theo ban kinh (mac dinh u theo goc, v theo ban kinh)
+    VfxNode_SoundOnce = 1u << 9,        // am thanh 1 lan khi node bat dau (mac dinh: moi hat sinh ra)
+};
+inline constexpr u32 kVfxCurveSamples = 16;
+inline constexpr u16 kVfxNoCurve = 0xFFFFu;
+inline constexpr u8 kVfxNoParent = 0xFFu;
+inline constexpr u32 kVfxDynParams = 4;
+
+struct VfxVec3Param {
+    u8 type = 0;          // 0: VfxParamType
+    u8 ease = 0;          // 1: VfxEase (Easing)
+    u16 curve = 0xFFFFu;  // 2: Curve: chi so curve dau trong bang (x, y, z = 3 curve lien tiep)
+    u32 pad = 0;          // 4
+    float3 aMin, aMax;    // 8: PVA gia tri dau / Easing dau / Curve: cong them (ngau nhien trong [min, max] tung truc)
+    float3 bMin, bMax;    // 32: PVA van toc / Easing cuoi
+    float3 cMin, cMax;    // 56: PVA gia toc
+};
+static_assert(sizeof(VfxVec3Param) == 80);
+
+struct VfxForce {
+    u8 type = 0;          // 0: VfxForceType
+    u8 falloff = 0;       // 1: 0 khong; 1 sphere: manh trong minDist, giam ve 0 tai maxDist
+    u16 pad = 0;
+    f32 power = 0.0f;     // 4: gravity/wind: m/s^2; drag: 1/s; vortex: rad/s (ConstantAngle); turbulence: m/s^2; attract: m/s^2
+    f32 minDist = 0.0f;   // 8
+    f32 maxDist = 0.0f;   // 12
+    float3 center;        // 16: khong gian instance (goc hieu ung); attract + VfxNode_Aim: muc tieu instance thay center
+    float3 axis{0.0f, 1.0f, 0.0f}; // 28: vortex truc; wind/gravity huong
+    f32 extra = 0.0f;     // 40: turbulence tan so (1/m); attract control (0..1: 1 = lai han huong ve tam)
+    u32 reserved = 0;     // 44
+};
+static_assert(sizeof(VfxForce) == 48);
+
+struct VfxNodeData {
+    u32 flags = VfxNode_RemoveOnLife | VfxNode_LegacyRate; // 0: VfxNodeFlags
+    u8 parent = kVfxNoParent;    // 4: chi so emitter cha (< chi so minh) hoac 0xFF = goc (cha = instance)
+    u8 bindPos = 1, bindRot = 1, bindScale = 1; // 5: VfxBind
+    u8 billboard = 0;            // 8: VfxBillboard
+    u8 lodMask = 7;              // 9: bit tier duoc sinh (1 Low, 2 Mid, 4 High)
+    u8 startTrigger = 0;         // 10: VfxTrigger: bat dau sinh khi
+    u8 stopTrigger = 0;          // 11: ngung sinh khi
+    u8 killTrigger = 0;          // 12: giet het hat khi
+    u8 killType = 0;             // 13: VfxKillType
+    u8 ringSegments = 24;        // 14
+    u8 flipLoop = 1;             // 15: flipbook theo flipFps: 0 mot lan (dung o frame cuoi), 1 lap, 2 di-ve
+    u32 maxGeneration = 0;       // 16: so lan sinh toi da cho moi cha (0 = vo han); khong LegacyRate
+    f32 genIntervalMin = 0.0f, genIntervalMax = 0.0f; // 20: s giua 2 lan sinh (0 = chi sinh 1 lan tai offset)
+    f32 genOffsetMin = 0.0f, genOffsetMax = 0.0f;     // 28: s tu khi cha sinh toi lan sinh dau
+    u16 genBurstMin = 1, genBurstMax = 1;             // 36: so hat moi lan sinh
+    u8 dynBind[kVfxDynParams] = {};                   // 40: (VfxDynTarget << 4) | (chi so param + 1); 0 = khong
+    f32 fadeIn = 0.0f, fadeOut = 0.0f;                // 44: s: alpha tang dan luc sinh / giam dan truoc khi chet
+    f32 depthOffset = 0.0f;      // 52: m: dich ve phia camera khi ve (tranh z-fight voi mat dat)
+    f32 ringInner = 0.0f;        // 56: ban kinh trong = ringInner * (scale.x/2); ngoai = scale.x/2
+    f32 ringCenter = 0.5f;       // 60: vi tri vong giua (0 = trong, 1 = ngoai)
+    f32 ringAngleStart = 0.0f, ringAngleEnd = 360.0f; // 64: do (quat < 360 = hinh quat)
+    u32 ringColorInner = 0xFFFFFFFFu, ringColorCenter = 0xFFFFFFFFu, ringColorOuter = 0xFFFFFFFFu; // 72: RGBA8 nhan voi LUT
+    f32 trailWidthFront = 1.0f, trailWidthMid = 1.0f, trailWidthBack = 0.0f; // 84: he so rong duoi (dau/giua/cuoi) x scale.x
+    float4 uvRect{0.0f, 0.0f, 1.0f, 1.0f}; // 96: vung UV (x, y, w, h); flipbook/scroll ap trong vung nay
+    float3 killMin, killMax;     // 112: Plane: y = killMin.y; Box: min/max; Sphere: tam = killMin, ban kinh = killMax.x (khong gian instance)
+    AssetId sound = kInvalidAssetId;              // 136: AudioClip phat khi sinh hat (hoac SoundOnce)
+    f32 soundVolumeMin = 1.0f, soundVolumeMax = 1.0f, soundPitchMin = 1.0f, soundPitchMax = 1.0f; // 144
+    VfxVec3Param pos;            // 160: m, trong khung cha (None = chi van toc phat tu VfxEmitterData)
+    VfxVec3Param rot;            // 240: do (Euler YXZ); None = roll theo rotMin/rotMax cu
+    VfxVec3Param scale;          // 320: he so (quad: x rong, y cao; mesh: xyz); None = size/sizeEnd cu
+    VfxForce force[2];           // 400
+    float2 pivot{0.0f, 0.0f};    // 496: tam quad theo don vi scale (0,0 giua; 0,-0.5 = day quad tai hat: chum tia tu goc)
+    u32 reserved[2] = {};        // 504
+};
+static_assert(sizeof(VfxNodeData) == 512);
+
 struct VfxEffectHeader {
     AssetHeader header;
     u32 emitterCount = 0;
@@ -644,7 +741,10 @@ struct VfxEffectHeader {
     u32 nameSize = 0;       // ke ca NUL
     f32 boundsRadius = 1.0f; // ban kinh uoc luong quanh goc instance (cull)
     f32 duration = 0.0f;     // lon nhat trong emitter khong Loop; 0 = co emitter lap (song den khi stop)
-    u32 reserved[6] = {};
+    u32 nodesOffset = 0;     // VfxNodeData[emitterCount], align 16 (v13; 0 = khong co -> mac dinh)
+    u32 curvesOffset = 0;    // f32[curveCount * kVfxCurveSamples], align 16
+    u32 curveCount = 0;
+    u32 reserved[3] = {};
 };
 static_assert(sizeof(VfxEffectHeader) == 64);
 

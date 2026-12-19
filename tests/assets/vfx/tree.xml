@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fixture test_vfx (v13, cay node kieu Effekseer): vong xung kich ring + con tia lua (interval/count/maxGen, kill plane),
+     dan bay easing + con "no" khi cha chet (start=parentDie), tia beam theo trigger + aim + dyn length, khoi theo curve + luc truong. -->
+<Effect name="tree">
+  <Emitter name="shock" mode="ring" blend="additive" texture="@tex/dot" max="2" interval="0" count="1" life="0.6"
+           size="1" scaleEnd="3,3,3" scaleEase="outCubic" ringSegments="16" ringInner="0.6"
+           ringColors="#FFFFFF00 > #FFFFFFFF > #FFFFFF00" billboard="fixed" rot="90,0,0" fadeOut="0.2">
+    <Emitter name="sparks" mode="billboard" blend="additive" texture="@tex/dot" max="64" interval="0.05" count="3,5" maxGen="6"
+             life="1.5" shape="circle" radius="0.5" speed="2,3" direction="0,1,0" angle="30" size="0.1" gravity="0,-9.8,0"
+             bindPos="create" color="#FFCC66FF > #FF330000">
+      <Kill type="plane" y="0" />
+    </Emitter>
+  </Emitter>
+  <Emitter name="bolt" mode="billboard" blend="additive" texture="@tex/dot" max="4" interval="0" count="1" life="0.5"
+           pos="0,1,0" posEnd="0,1,4" posEase="inQuad" size="0.3" color="#66CCFFFF">
+    <Emitter name="impact" mode="billboard" blend="additive" texture="@tex/dot" max="16" count="8" start="parentDie" life="0.4"
+             shape="sphere" radius="0.1" speed="3" size="0.15" bindPos="create" color="#FFFFFFFF > #66CCFF00" />
+  </Emitter>
+  <Emitter name="beam" mode="billboard" blend="additive" texture="@tex/dot" max="1" interval="0.1" count="1" life="inf"
+           start="trigger1" stopOn="trigger2" killOn="trigger2" aim="true" direction="0,1,0" size="0.3" dyn="length:3"
+           billboard="fixed" pivot="0,-0.5" color="#FFFFFFFF" />
+  <Emitter name="smoke" mode="billboard" blend="alpha" max="32" rate="10" life="2" size="0.5" sizeEnd="2" lod="mid,high"
+           posCurve="0:0,0,0;0.5:0.3,1,0;1:0,2,0" rot="0,0,0~0,0,360" fadeIn="0.3" fadeOut="0.5" color="#888888AA > #88888800">
+    <Force type="turbulence" power="2" freq="0.5" />
+    <Force type="drag" power="1" />
+  </Emitter>
+</Effect>

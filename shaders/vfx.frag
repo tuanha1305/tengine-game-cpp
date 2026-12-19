@@ -20,7 +20,7 @@ void main() {
     vec4 c = vColor * t;
     float soft = vSoftDepth.x;
     float fade = 1.0;
-    if (frame.params.y > 0.5) {
+    if (frame.params.y > 0.5 && abs(soft) < 1e5) { // |soft| >= 1e5: node NoDepth (khong depth test, khong soft)
         vec2 uv = gl_FragCoord.xy * frame.params.zw;
         float d = texture(sampler2D(uDepth, uDepthSampler), uv).r; // reverse-Z: 0 = vo cuc
         float sceneZ = d > 1e-7 ? frame.params.x / d : 1e9;

@@ -267,8 +267,9 @@ fixture `tests/assets/ui/` trong ctest `te_cooker_ground_spawns`, `test_ui.cpp` 
 
 ## VFX XML → `VfxEffect` (`--vfx`, `cook_vfx.cpp`)
 
-`--vfx <file.xml | thư mục>` (lặp lại được) → asset `VfxEffect` `vfx/<stem>` (v11: header 64 B + mảng `VfxEmitterData`
-208 B, ≤ 16 emitter/XML). `<Effect name>` chứa `<Emitter>` với: `mode` (billboard|stretched|mesh|trail), `blend`
+`--vfx <file.xml | thư mục>` (lặp lại được) → asset `VfxEffect` `vfx/<stem>` (v13: header 64 B + mảng `VfxEmitterData`
+208 B + mảng `VfxNodeData` 512 B (cây node kiểu Effekseer, `nodesOffset`) + bảng curve 16 mẫu (`curvesOffset`), ≤ 16 node/XML).
+`<Effect name>` chứa `<Emitter>` (hoặc `<Node>`) với: `mode` (billboard|stretched|mesh|trail|ring), `blend`
 (additive|alpha), `shape` (point|sphere|cone|box|circle) + `radius`/`extents`/`shell`, `texture="@tex/<ảnh>"` → Texture
 `vfx/<ảnh>` RGBA8 đủ mip, `mesh="<file.glb>"` (tương đối thư mục XML, primitive đầu, không skin) → Mesh `vfx/mesh/<stem>`,
 `max`, `rate`, `burst`, `burstTime`, `duration`, `delay`, `life="a,b"`, `speed`, `size`, `sizeEnd`, `rotation`, `direction`,
@@ -276,7 +277,40 @@ fixture `tests/assets/ui/` trong ctest `te_cooker_ground_spawns`, `test_ui.cpp` 
 `color="#RRGGBB[AA] > ..."` (≤ 8 mốc → LUT 8 nấc), cờ `loop`/`local`/`upright`/`randomRotation`/`prewarm`, `priority` (0–255,
 < 128 bị tắt trước khi vượt ngân sách fill). Cooker tính `boundsRadius` (shape + speed·life + gravity + size), `duration` (0 nếu
 có emitter lặp) và `fillCost` ước lượng. Không gắn zone → pak chung. Sample 10: `samples/10_scene_viewer/vfx/` (campfire,
-lingqi, swordqi + dot/glow/smoke/spark.png + ring.glb); fixture `tests/assets/vfx/` trong ctest `te_cooker_ground_spawns`.
+lingqi, swordqi, shockwave, hoacau + dot/glow/smoke/spark.png + ring.glb); fixture `tests/assets/vfx/` (`test.xml` kiểu cũ,
+`tree.xml` cây node) trong ctest `te_cooker_ground_spawns`.
+
+**Cây node (v13, tham khảo Effekseer, `parseNode`)** — mọi thuộc tính dưới đây tuỳ chọn trên cùng `<Emitter>`; XML cũ không
+đổi gì vẫn cook ra cùng hành vi (node gốc, sinh theo `rate`/`burst`, bám `local`):
+- **Cha–con**: `<Emitter>` lồng trong `<Emitter>` (hoặc `parent="tên"` đã khai báo trước) → node con, mỗi *hạt* cha là một
+  "emitter" riêng cho node con (Effekseer). `bind`/`bindPos`/`bindRot`/`bindScale` = `none` (theo gốc instance) | `create`
+  (lấy khung cha lúc sinh; mặc định) | `always` (bám cha liên tục; mặc định khi `local="true"`). `removeOnParent` (chết theo
+  cha), `removeOnChildren` (cha sống tới khi con sinh xong và chết hết). Tối đa 8 con/node, 16 node/hiệu ứng.
+- **Sinh kiểu Effekseer** (thay `rate`/`burst` khi có một trong các attr): `interval="a[,b]"` (giây giữa 2 lần, 0 = 1 lần),
+  `offset="a[,b]"` (trễ lần đầu), `count="a[,b]"` (hạt mỗi lần), `maxGen` (số lần, 0 = vô hạn). `life="inf"` = hạt sống tới
+  khi bị kill/stop.
+- **Vị trí/xoay/scale** (`pos*`, `rot*` độ, `scale*` hệ số nhân `size`): giá trị `pos="x,y,z"` hoặc ngẫu nhiên
+  `"x,y,z~x,y,z"`; `posVel`/`posAcc` → PVA (tích phân); `posEnd` + `posEase` (linear|inQuad|outQuad|inOutQuad|inCubic|
+  outCubic|inOutCubic|inQuart|outQuart|inOutQuart|inBack|outBack|inOutBack|outBounce|inOutSine) → easing đầu→cuối;
+  `posCurve="t:x,y,z;t:x,y,z;..."` → bảng 16 mẫu (nội suy tuyến tính, cộng vào gốc). `uniformScale="true"` = 1 số ngẫu nhiên
+  cho cả 3 trục. Không có attr → kiểu cũ (`speed`/`direction`, `rotation`, `size`→`sizeEnd`).
+- **Vẽ**: `billboard="billboard|y|fixed"` (fixed = mặt phẳng XY của node, xoay theo `rot`); `mode="ring"` + `ringSegments`
+  (3–64), `ringInner` (0–1 bán kính trong), `ringCenter` (vị trí vòng giữa 0–1), `ringAngle="a,b"` (độ), `ringColors="#trong >
+  #giữa > #ngoài"`, `ringUvRadial`; `trailWidth="đầu,giữa,đuôi"`; `uvRect="x,y,w,h"`; `flipLoop="once|loop|pingpong"`;
+  `fadeIn`/`fadeOut` (giây); `depthOffset` (m về phía camera); `noDepth` (không depth test); `pivot="x,y"` (−0,5..0,5);
+  `lod="low,mid,high"` (node chỉ sinh ở tier liệt kê).
+- **Lực trường** (≤ 2 `<Force>` con): `type="gravity|wind|drag|vortex|turbulence|attract"`, `power`, `center`, `axis`/`dir`,
+  `min`/`max` (suy giảm theo khoảng cách tới `center`, instance space), `freq` (turbulence), `control` (attract lái vận tốc);
+  attract dùng `te.vfx.target` của instance nếu có.
+- **Kill rule** (`<Kill type="plane" y=.../>`, `type="box" min max`, `type="sphere" center radius`, `inside="true"` giết bên
+  trong thay vì ngoài; instance space).
+- **Trigger**: `start="trigger1..4|parentDie"` (chờ `te.vfx.trigger(id, k)` / sinh 1 lượt `count` hạt tại khung cha đúng lúc
+  cha chết), `stopOn`, `killOn`.
+- **Tham số động** `dyn="target:param,..."` (target = scale|speed|life|rate|alpha|length; param 0–3 của instance, đặt bằng
+  `te.vfx.param`); `aim="true"` xoay trục phát (`direction`) về `te.vfx.target` và ghi khoảng cách tới mục tiêu vào param 3.
+- **Âm thanh**: `sound="audio/<zone>/<tên>"` (+ `soundVolume="a,b"`, `soundPitch="a,b"`, `soundOnce`) → `VfxSoundEvent`
+  cho app (viewer phát qua `AudioSystem`, spatial tại hạt).
+Cooker in `N node (M con, K curve)`; `boundsRadius` cộng thêm quãng PVA/easing và ×1,5 khi có node con.
 
 ## Cache cook tăng dần + song song (`--cache`, `--no-cache`, `--threads`)
 

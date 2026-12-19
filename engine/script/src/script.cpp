@@ -162,6 +162,10 @@ struct ScriptSystem::Impl {
     static int l_vfxMove(lua_State* L);
     static int l_vfxAlive(lua_State* L);
     static int l_vfxCount(lua_State* L);
+    static int l_vfxParam(lua_State* L);
+    static int l_vfxTarget(lua_State* L);
+    static int l_vfxTrigger(lua_State* L);
+    static int l_vfxScale(lua_State* L);
     static ui::ScreenHandle screenArg(lua_State* L, int idx) { return ui::ScreenHandle{luaL_checkunsigned(L, idx)}; }
     static world::Entity entityArg(lua_State* L, int idx) { return static_cast<world::Entity>(luaL_checkunsigned(L, idx)); }
     static int addTimer(lua_State* L, bool repeat);
@@ -1044,6 +1048,42 @@ int ScriptSystem::Impl::l_vfxCount(lua_State* L) {
     lua_pushunsigned(L, v ? v->stats().instances : 0u);
     return 1;
 }
+// te.vfx.param(id, index 0..3 [, value]) -> gia tri: tham so dong (node dyn="scale:0,...") ; te.vfx.target(id, pos | nil) -> ok
+// te.vfx.trigger(id, 1..4) -> ok ; te.vfx.scale(id, s) -> ok
+int ScriptSystem::Impl::l_vfxParam(lua_State* L) {
+    vfx::VfxSystem* v = self(L)->m_vfx;
+    const vfx::VfxInstance h{luaL_checkunsigned(L, 1)};
+    const u32 idx = luaL_checkunsigned(L, 2);
+    if (v && lua_isnumber(L, 3)) v->setParam(h, idx, static_cast<f32>(lua_tonumber(L, 3)));
+    lua_pushnumber(L, v ? static_cast<double>(v->param(h, idx)) : 0.0);
+    return 1;
+}
+int ScriptSystem::Impl::l_vfxTarget(lua_State* L) {
+    vfx::VfxSystem* v = self(L)->m_vfx;
+    const vfx::VfxInstance h{luaL_checkunsigned(L, 1)};
+    bool ok = false;
+    if (v) {
+        if (lua_isnoneornil(L, 2)) ok = v->clearTarget(h);
+        else {
+            const float* p = luaL_checkvector(L, 2);
+            ok = v->setTarget(h, float3(p[0], p[1], p[2]));
+        }
+    }
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+int ScriptSystem::Impl::l_vfxTrigger(lua_State* L) {
+    vfx::VfxSystem* v = self(L)->m_vfx;
+    const bool ok = v && v->trigger(vfx::VfxInstance{luaL_checkunsigned(L, 1)}, luaL_checkunsigned(L, 2));
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+int ScriptSystem::Impl::l_vfxScale(lua_State* L) {
+    vfx::VfxSystem* v = self(L)->m_vfx;
+    const bool ok = v && v->setScale(vfx::VfxInstance{luaL_checkunsigned(L, 1)}, static_cast<f32>(luaL_checknumber(L, 2)));
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
 
 void ScriptSystem::registerBindings(lua_State* L) {
     static const luaL_Reg teLib[] = {{"log", &Impl::l_log},           {"warn", &Impl::l_warn},     {"time", &Impl::l_time},
@@ -1061,8 +1101,10 @@ void ScriptSystem::registerBindings(lua_State* L) {
                                      {"focus", &Impl::l_uiFocus},     {"blur", &Impl::l_uiBlur},     {"focused", &Impl::l_uiFocused},
                                      {nullptr, nullptr}};
     static const luaL_Reg audioLib[] = {{"setBus", &Impl::l_audioSetBus}, {"bus", &Impl::l_audioBus}, {nullptr, nullptr}};
-    static const luaL_Reg vfxLib[] = {{"spawn", &Impl::l_vfxSpawn}, {"stop", &Impl::l_vfxStop},   {"move", &Impl::l_vfxMove},
-                                      {"alive", &Impl::l_vfxAlive}, {"count", &Impl::l_vfxCount}, {nullptr, nullptr}};
+    static const luaL_Reg vfxLib[] = {{"spawn", &Impl::l_vfxSpawn},   {"stop", &Impl::l_vfxStop},     {"move", &Impl::l_vfxMove},
+                                      {"alive", &Impl::l_vfxAlive},   {"count", &Impl::l_vfxCount},   {"param", &Impl::l_vfxParam},
+                                      {"target", &Impl::l_vfxTarget}, {"trigger", &Impl::l_vfxTrigger}, {"scale", &Impl::l_vfxScale},
+                                      {nullptr, nullptr}};
     luaL_register(L, "te", teLib); // global te
     luaL_register(L, "te.cvar", cvarLib);
     lua_pop(L, 1);
