@@ -111,7 +111,9 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
     resource::AssetId lightBakeId = resource::kInvalidAssetId;
     if (m_opt.bake && scene.skinnedPrimitives == 0 && scene.skins.empty()) {
         LightBakeOptions lo;
-        lo.sunDir = m_opt.sunDir;
+        lo.sunDir = scene.environment.present && lengthSq(scene.environment.header.sunDir) > 1e-6f
+                        ? scene.environment.header.sunDir
+                        : m_opt.sunDir;
         lo.texelSize = m_opt.bakeTexel;
         lo.maxShadowSize = m_opt.bakeMaxSize;
         lo.probeSpacing = m_opt.probeSpacing;
@@ -224,6 +226,15 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         for (i32 li : m.splatLayers) {
             if (imageOf(li)) imgUsed[static_cast<usize>(li)] = 1;
         }
+        for (i32 ei : {m.lightmapImage, m.lightmapMaskImage, m.glowImage}) {
+            if (imageOf(ei)) imgUsed[static_cast<usize>(ei)] = 1;
+        }
+    }
+    for (i32 si : scene.environment.profileSkyImage) {
+        if (imageOf(si)) imgUsed[static_cast<usize>(si)] = 1; // panorama troi cua profile (ZoneEnv)
+    }
+    for (usize i = 0; i < scene.images.size(); ++i) {
+        if (scene.images[i].linear) isDataImage[i] = 1; // lightmap/mask/glow/control/nen troi: linear
     }
     // --- 6. texture: dedupe theo hash pixel, mip + ma hoa ---
     std::vector<TexInfo> texInfo(scene.images.size());
@@ -286,8 +297,15 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
                 layers[k] = texInfo[static_cast<usize>(li)].id;
             }
         }
+        MaterialExtraTextures extra;
+        auto texId = [&](i32 ii) {
+            return ii >= 0 && static_cast<usize>(ii) < texInfo.size() ? texInfo[static_cast<usize>(ii)].id : kInvalidAssetId;
+        };
+        extra.lightmap = texId(m.lightmapImage);
+        extra.mask = texId(m.lightmapMaskImage);
+        extra.glow = texId(m.glowImage);
         buildMaterialBlob(m, cls, ti ? ti->id : kInvalidAssetId, layers, ti && ti->hasAlpha && ti->coverage < 0.995f,
-                          blob);
+                          blob, extra);
         std::string path = "materials/" + scene.name + "/" + m.name;
         AssetId id = makeAssetId(path.c_str());
         // ten trung trong cung file -> them hau to index
@@ -314,6 +332,31 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         Vector<u8> blob;
         buildMaterialBlob(dm, cls, kInvalidAssetId, nullptr, false, blob);
         pak.add(defaultMatPath.c_str(), AssetType::Material, blob.span());
+    }
+    // --- 7b. moi truong zone (ZoneEnv "env/<zone>": profile gio/mua + suong + nen troi; docs/02 §4.10) ---
+    AssetId envId = kInvalidAssetId;
+    if (scene.environment.present) {
+        ZoneEnvHeader eh = scene.environment.header;
+        eh.header.type = static_cast<u16>(AssetType::ZoneEnv);
+        eh.profileCount = static_cast<u32>(scene.environment.profiles.size());
+        eh.profilesOffset = static_cast<u32>(alignUp(sizeof(ZoneEnvHeader), static_cast<usize>(16)));
+        eh.header.size = eh.profilesOffset + eh.profileCount * static_cast<u32>(sizeof(ZoneEnvProfile));
+        Vector<u8> blob;
+        blob.resize(eh.header.size, 0);
+        std::memcpy(blob.data(), &eh, sizeof(eh));
+        for (usize i = 0; i < scene.environment.profiles.size(); ++i) {
+            ZoneEnvProfile p = scene.environment.profiles[i];
+            const i32 si = i < scene.environment.profileSkyImage.size() ? scene.environment.profileSkyImage[i] : -1;
+            p.sky = si >= 0 && static_cast<usize>(si) < texInfo.size() ? texInfo[static_cast<usize>(si)].id : kInvalidAssetId;
+            std::memcpy(blob.data() + eh.profilesOffset + i * sizeof(ZoneEnvProfile), &p, sizeof(p));
+        }
+        const std::string envPath = "env/" + scene.name;
+        envId = makeAssetId(envPath.c_str());
+        pak.add(envPath.c_str(), AssetType::ZoneEnv, blob.span());
+        TE_LOG_INFO("cooker", "  env %s: %u profile, fog mode %.0f d=%.4f, sun (%.2f %.2f %.2f) x%.2f", envPath.c_str(),
+                    eh.profileCount, static_cast<double>(eh.fog.x), static_cast<double>(eh.fog.w),
+                    static_cast<double>(eh.sunDir.x), static_cast<double>(eh.sunDir.y), static_cast<double>(eh.sunDir.z),
+                    static_cast<double>(eh.sunIntensity));
     }
 
     // --- skeleton (1/skin) + animation: world node de gop bind pose; mesh skinned lay jointPositions cua skin ---
@@ -389,6 +432,7 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         u32 tris;
         bool sky;
         f32 skinRadius;
+        bool backdrop; // material lop nen troi (lacmap): SceneRenderableFlag_Backdrop
     };
     // cook song song moi primitive (meshopt + LOD doc lap nhau; cache cook tang dan), roi dedupe + ghi pak tuan tu
     struct PrimJob {
@@ -477,7 +521,9 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
                                       : defaultMatId;
             const bool skyMat = p.material >= 0 && static_cast<usize>(p.material) < matClass.size() &&
                                 matClass[static_cast<usize>(p.material)].sky;
-            meshPrims[mi].push_back({id, matId, r.bounds, r.trianglesLod0, skyMat, r.skinRadius});
+            const bool backdropMat = p.material >= 0 && static_cast<usize>(p.material) < scene.materials.size() &&
+                                     scene.materials[static_cast<usize>(p.material)].backdrop;
+            meshPrims[mi].push_back({id, matId, r.bounds, r.trianglesLod0, skyMat, r.skinRadius, backdropMat});
             if (m_opt.verbose) {
                 TE_LOG_INFO("cooker", "  mesh %-32s v=%u tri=%u lod=%u%s", p.debugName.c_str(), r.vertexCount,
                             r.trianglesLod0, r.lodCount, r.generatedNormals ? " (gen normal)" : "");
@@ -516,6 +562,8 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
                 r.mesh = pr.mesh;
                 r.material = pr.material;
                 r.worldBounds = transform(world[i], pr.bounds);
+                r.lightmapST = n.lightmapST;
+                if (pr.backdrop) r.flags |= SceneRenderableFlag_Backdrop;
                 rec.hlod = i < cells.hlodNodeCell.size() && cells.hlodNodeCell[i] >= 0;
                 rec.cell = rec.hlod ? cells.hlodNodeCell[i] : (i < cells.nodeCell.size() ? cells.nodeCell[i] : -1);
                 if (skel != kInvalidAssetId) {
@@ -599,6 +647,7 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
     SceneHeader sh;
     sh.header.type = static_cast<u16>(AssetType::Scene);
     sh.lightBake = lightBakeId;
+    sh.environment = envId;
     sh.bounds = sceneBounds.isValid() ? sceneBounds : AABB(float3{0, 0, 0}, float3{0, 0, 0});
     sh.nodeCount = static_cast<u32>(nodes.size());
     sh.renderableCount = static_cast<u32>(rends.size());

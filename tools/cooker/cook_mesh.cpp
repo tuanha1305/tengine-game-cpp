@@ -19,6 +19,7 @@ struct FatVertex {
     float3 pos;
     float3 normal;
     float2 uv;
+    float2 uv1;
     float4 color;
     u8 joints[4];
     f32 weights[4];
@@ -56,6 +57,7 @@ bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out,
     }
     const bool hasNormal = !prim.normals.empty();
     const bool hasUv = !prim.uv0.empty();
+    const bool hasUv1 = prim.uv1.size() == vcount; // lightmap (lacmap)
     const bool hasColor = !prim.colors.empty();
     const bool hasSkin = !prim.joints.empty();
 
@@ -66,6 +68,7 @@ bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out,
         f.pos = prim.positions[i];
         f.normal = hasNormal ? prim.normals[i] : float3{0, 0, 0};
         f.uv = hasUv ? prim.uv0[i] : float2{0, 0};
+        f.uv1 = hasUv1 ? prim.uv1[i] : float2{0, 0};
         f.color = hasColor ? prim.colors[i] : float4{1, 1, 1, 1};
         for (usize k = 0; k < 4; ++k) {
             u8 j = hasSkin ? prim.joints[i * 4 + k] : 0;
@@ -186,8 +189,8 @@ bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out,
     ext.x = ext.x > 1e-6f ? ext.x : 1.0f;
     ext.y = ext.y > 1e-6f ? ext.y : 1.0f;
     ext.z = ext.z > 1e-6f ? ext.z : 1.0f;
-    u32 flags = MeshFlag_HasNormal | (hasUv ? MeshFlag_HasUv0 : 0u) | (hasColor ? MeshFlag_HasColor : 0u) |
-                (hasSkin ? MeshFlag_HasSkin : 0u);
+    u32 flags = MeshFlag_HasNormal | (hasUv ? MeshFlag_HasUv0 : 0u) | (hasUv1 ? MeshFlag_HasUv1 : 0u) |
+                (hasColor ? MeshFlag_HasColor : 0u) | (hasSkin ? MeshFlag_HasSkin : 0u);
     const bool index32 = verts.size() > 65535;
     if (index32) {
         flags |= MeshFlag_Index32;
@@ -208,6 +211,11 @@ bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out,
         const u16 uv[2] = {packHalf(v.uv.x), packHalf(v.uv.y)};
         std::memcpy(d + 12, uv, 4);
         u32 off = 16;
+        if (hasUv1) {
+            const u16 uv1[2] = {packHalf(v.uv1.x), packHalf(v.uv1.y)};
+            std::memcpy(d + off, uv1, 4);
+            off += 4;
+        }
         if (hasColor) {
             const u8 c[4] = {packUnorm8(v.color.x), packUnorm8(v.color.y), packUnorm8(v.color.z),
                              packUnorm8(v.color.w)};
@@ -333,6 +341,7 @@ u64 meshCookKey(const ImportedPrimitive& prim, bool makeLods, const SkinCookInfo
     k = hashVec(k, prim.positions);
     k = hashVec(k, prim.normals);
     k = hashVec(k, prim.uv0);
+    k = hashVec(k, prim.uv1);
     k = hashVec(k, prim.colors);
     k = hashVec(k, prim.joints);
     k = hashVec(k, prim.weights);

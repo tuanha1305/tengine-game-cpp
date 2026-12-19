@@ -123,6 +123,7 @@ void ViewerApp::updateZoneSwitch() {
         m_zoneSwitchActive = false;
         const world::ZoneInfo* zi = m_world.zone(m_zone1);
         m_scene1 = zi ? zi->scene : renderer::SceneHandle{};
+        refreshEnvironment();
         const renderer::SceneRenderStats& s = m_renderer.stats();
         TE_LOG_INFO("sample", "doi zone xong: '%s' san sang, zone cu da go; GPU cache %.1f MB, %u mesh %u tex, pak mount %u, RSS %.0f MB",
                     m_zoneName, static_cast<double>(s.gpuVertexBytes + s.gpuIndexBytes + s.gpuTextureBytes) / 1e6, s.meshes,
@@ -301,6 +302,7 @@ bool ViewerApp::initScene(const char* sceneName) {
         return false;
     }
     m_scene1 = zi->scene;
+    refreshEnvironment();
     crash::breadcrumb("zone %s", sceneName);
     {
         const analytics::Field f[] = {analytics::fieldStr("zone", sceneName), analytics::fieldInt("npcs", zi->npcs),
@@ -351,6 +353,15 @@ bool ViewerApp::initScene(const char* sceneName) {
     const f32 radius = length(b.extents());
     // zone: trong canh (gan tuong thanh), khong nhin tu ngoai; nhan vat (pak co clip): nhin tu ngoai
     m_rig.distance = radius * (m_distScale > 0.0f ? m_distScale : (m_clips.empty() ? 0.55f : 2.2f));
+    if (m_hasEyeOverride) { // --eye: orbit = eye -> target (OrbitRig::eye(): toEye = (cos p sin y, sin p, cos p cos y))
+        const float3 d = m_eyeOverride - m_rig.target;
+        const f32 dist = length(d);
+        if (dist > 1e-3f) {
+            m_rig.distance = dist;
+            m_rig.pitch = clamp(std::asin(d.y / dist), m_rig.minPitch, m_rig.maxPitch);
+            m_rig.yaw = std::atan2(d.x, d.z);
+        }
+    }
     m_near = max(0.1f, radius * 0.002f);
     m_rig.minDistance = m_near * 4.0f;
     // collision + navmesh cua zone; nguoi choi tai tam orbit, camera theo sau
@@ -405,7 +416,7 @@ bool ViewerApp::initScene(const char* sceneName) {
         }
     }
     world::CameraComponent cc;
-    cc.fovYRad = radians(55.0f);
+    cc.fovYRad = radians(m_fovDeg);
     cc.nearZ = m_near;
     m_camera = m_world.createCamera("camera", cc);
     m_world.registry().get<world::LocalTransform>(m_camera) = m_rig.transform();
@@ -851,7 +862,18 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     rt.height = offscreen ? m_sceneH : height;
     rt.preRotation = offscreen ? float4x4::identity() : preRot;
     if (m_vfx.isInitialized()) m_vfx.prepare(rt); // full-res: overlay trong pass chinh; half-res: giu depth
-    m_renderer.render(rt, cam, m_renderer.defaultLighting(), timeSec);
+    m_light = m_renderer.defaultLighting();
+    if (m_hasEnv) {
+        if (m_envHourSpeed != 0.0f) m_envHour = std::fmod(m_envHour + dt * m_envHourSpeed + 24.0f, 24.0f);
+        renderer::ZoneEnvInput ei;
+        ei.hour = m_envHour;
+        ei.weather = m_envWeather;
+        ei.qualityTier = static_cast<u32>(renderer::appliedQualityTier());
+        ei.focusDistance = m_rig.distance;
+        ei.sceneSpan = m_scene1.isValid() ? length(m_renderer.sceneBounds(m_scene1).size()) : 100.0f;
+        renderer::evalZoneEnv(m_envBlob.span(), ei, m_light, &m_envResult);
+    }
+    m_renderer.render(rt, cam, m_light, timeSec);
     if (m_vfx.isInitialized()) m_vfx.render(rt); // half-res: pass hat 1/2 + ghep (full-res: khong lam gi)
     renderer::SceneRenderTarget screen = rt; // overlay (debug/UI) o do phan giai that, co pre-rotation
     if (offscreen) {
@@ -1012,6 +1034,28 @@ void ViewerApp::sampleGpuTimes() {
     m_gpuTotalMs = m_gpuTotalMs <= 0.0f ? total : m_gpuTotalMs * 0.9f + total * 0.1f;
 }
 
+void ViewerApp::refreshEnvironment() {
+    m_hasEnv = false;
+    m_envBlob.clear();
+    if (!m_scene1.isValid()) return;
+    const resource::AssetId envId = m_renderer.sceneEnvironment(m_scene1);
+    if (envId == resource::kInvalidAssetId) return;
+    if (!m_res.hasAsset(envId) && m_useManifest) m_res.mountScenePaks(envId);
+    if (!m_res.hasAsset(envId) || !m_res.loadBlob(envId, m_envBlob, resource::AssetType::ZoneEnv)) {
+        TE_LOG_WARN("sample", "env: scene co ZoneEnv %016llx nhung khong nap duoc -> anh sang mac dinh",
+                    static_cast<unsigned long long>(envId));
+        return;
+    }
+    renderer::SceneLighting probe = m_renderer.defaultLighting();
+    renderer::ZoneEnvInput ei;
+    ei.hour = m_envHour;
+    ei.weather = m_envWeather;
+    m_hasEnv = renderer::evalZoneEnv(m_envBlob.span(), ei, probe, &m_envResult);
+    TE_LOG_INFO("sample", "env: zone '%s' co ZoneEnv (%u byte) -> che do env %s, gio %.1f, profile %u->%u", m_zoneName,
+                static_cast<u32>(m_envBlob.size()), m_hasEnv ? "bat" : "loi", static_cast<f64>(m_envHour), m_envResult.slotA,
+                m_envResult.slotB);
+}
+
 void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
     using renderer::DebugDraw;
     const f32 frameMs = dt * 1000.0f;
@@ -1053,6 +1097,16 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
     std::snprintf(lines[n++], sizeof(lines[0]), "ve %u/%u (xa %u, mask %u) | draw %u (skin %u, troi %u, prepass %u) | tri %.0fk | cull %.2f ms record %.2f ms | pso %u",
                   s.visible, s.renderables, s.viewCulled, s.maskCulled, s.drawCalls, s.skinnedDraws, s.skyDraws, s.prepassDraws,
                   static_cast<f64>(s.triangles) / 1e3, static_cast<f64>(s.cullMs), static_cast<f64>(s.recordMs), s.pipelines);
+    if (m_hasEnv) {
+        std::snprintf(lines[n++], sizeof(lines[0]), "env %s | %02d:%02d %s | profile %u->%u t=%.2f dem %.2f | sun (%.2f %.2f %.2f) amb (%.2f %.2f %.2f) haze (%.2f %.2f %.2f) | suong mode %u d=%.4f x%.2f",
+                      m_zoneName, static_cast<int>(m_envHour), static_cast<int>((m_envHour - static_cast<f32>(static_cast<int>(m_envHour))) * 60.0f),
+                      m_envWeather == renderer::ZoneWeather::Rain ? "mua" : "quang", m_envResult.slotA, m_envResult.slotB,
+                      static_cast<f64>(m_envResult.t), static_cast<f64>(m_envResult.night), static_cast<f64>(m_light.envSun.x),
+                      static_cast<f64>(m_light.envSun.y), static_cast<f64>(m_light.envSun.z), static_cast<f64>(m_light.envAmbient.x),
+                      static_cast<f64>(m_light.envAmbient.y), static_cast<f64>(m_light.envAmbient.z), static_cast<f64>(m_light.envHaze.x),
+                      static_cast<f64>(m_light.envHaze.y), static_cast<f64>(m_light.envHaze.z), m_light.envFogMode,
+                      static_cast<f64>(m_light.envFogRate), static_cast<f64>(m_light.envFogScale));
+    }
     if (m_gpuTimed) {
         std::snprintf(lines[n++], sizeof(lines[0]), "GPU %.1f ms: upload+bong %.1f | scene %.1f | vfx+blit %.1f | hud %.1f | ui %.1f",
                       static_cast<f64>(m_gpuTotalMs), static_cast<f64>(m_gpuMs[0]), static_cast<f64>(m_gpuMs[1]),

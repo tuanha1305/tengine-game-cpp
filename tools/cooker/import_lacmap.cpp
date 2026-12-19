@@ -1,0 +1,749 @@
+#include "import_lacmap.h"
+
+#include "json_lite.h"
+
+#include <te/platform/platform.h>
+
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <string>
+
+namespace te::cook {
+
+namespace {
+
+namespace fs = std::filesystem;
+using json::Value;
+
+f32 srgbToLinear(f32 c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+
+bool readText(const fs::path& p, std::string& out) {
+    Vector<u8> bytes;
+    if (!platform::readFile(p.string().c_str(), bytes)) return false;
+    out.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    return true;
+}
+
+bool loadJson(const fs::path& p, Value& out, bool required) {
+    std::string text;
+    if (!readText(p, text)) {
+        if (required) TE_LOG_ERROR("cooker", "lacmap: khong doc duoc '%s'", p.string().c_str());
+        return false;
+    }
+    std::string err;
+    if (!json::parse(text, out, err)) {
+        TE_LOG_ERROR("cooker", "lacmap: '%s' JSON loi: %s", p.string().c_str(), err.c_str());
+        return false;
+    }
+    return true;
+}
+
+std::string lower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// map-render.js: /shu(?!i)|cao|hua(?!ng)|guanmu|ye_|hudie|lanhu|zhu_|luoye|teng|skyshan|qi[z_]|shengzi|pian|^Light$|_wang|
+//                 changlian|chuanglian|_toushi/i
+bool cutByName(const std::string& raw) {
+    const std::string n = lower(raw);
+    auto findNot = [&](const char* word, char notNext) {
+        usize pos = 0;
+        const usize wl = std::strlen(word);
+        while ((pos = n.find(word, pos)) != std::string::npos) {
+            if (pos + wl >= n.size() || n[pos + wl] != notNext) return true;
+            pos += 1;
+        }
+        return false;
+    };
+    auto has = [&](const char* w) { return n.find(w) != std::string::npos; };
+    if (findNot("shu", 'i') || findNot("hua", 'n')) return true; // "hua" khong theo sau boi "ng": xap xi bang 'n'
+    if (has("cao") || has("guanmu") || has("ye_") || has("hudie") || has("lanhu") || has("zhu_") || has("luoye") ||
+        has("teng") || has("skyshan") || has("qiz") || has("qi_") || has("shengzi") || has("pian") || n == "light" ||
+        has("_wang") || has("changlian") || has("chuanglian") || has("_toushi")) {
+        return true;
+    }
+    return false;
+}
+
+// Luoi, phuong chim tu ten ("hua" khong theo "ng"): bu lai truong hop "huang" bi loai o tren
+bool cutHuaExact(const std::string& raw) {
+    const std::string n = lower(raw);
+    usize pos = 0;
+    while ((pos = n.find("hua", pos)) != std::string::npos) {
+        if (n.compare(pos, 5, "huang") != 0) return true;
+        pos += 3;
+    }
+    return false;
+}
+
+float3x4 fromColumnMajor16(const Value& m) {
+    // three.js Matrix4.fromArray (cot truoc): e[0..3] = cot 0 ...; hang r = (e[r], e[4+r], e[8+r], e[12+r])
+    f32 e[16];
+    for (usize i = 0; i < 16; ++i) e[i] = m.at(i).asF(i % 5 == 0 ? 1.0f : 0.0f);
+    return float3x4{{e[0], e[4], e[8], e[12]}, {e[1], e[5], e[9], e[13]}, {e[2], e[6], e[10], e[14]}};
+}
+
+struct Importer {
+    fs::path dir;
+    std::string id;
+    ImportedScene& out;
+    LacMapStats& st;
+    std::vector<u8> bin;
+    Value data, env, backdrops, cutouts, skyJson, envTextures;
+    bool hasEnv = false, hasBackdrops = false, hasCutouts = false, hasSky = false, hasEnvTex = false;
+    std::map<std::string, i32> imageIndex; // ten file -> index anh
+    std::map<std::string, i32> materialIndex; // "<mid>/<page>" -> index material
+    std::map<i32, std::pair<std::string, std::string>> pageTextures; // trang -> (lit, mask)
+
+    Importer(ImportedScene& o, LacMapStats& s) : out(o), st(s) {}
+
+    // --- bin ---
+    bool range(const Value& v, usize elemBytes, usize& off, usize& count) const {
+        if (!v.isArray() || v.size() < 2) return false;
+        off = static_cast<usize>(v.at(0).asI());
+        count = static_cast<usize>(v.at(1).asI());
+        return off + count * elemBytes <= bin.size();
+    }
+    const f32* floats(const Value& v, usize comps, usize& count) const {
+        usize off;
+        if (!range(v, comps * 4, off, count)) {
+            count = 0;
+            return nullptr;
+        }
+        return reinterpret_cast<const f32*>(bin.data() + off);
+    }
+
+    // --- anh ---
+    i32 image(const std::string& file, bool linear, const char* sub = "tex") {
+        if (file.empty()) return -1;
+        const std::string key = std::string(sub) + "/" + file;
+        auto it = imageIndex.find(key);
+        if (it != imageIndex.end()) return it->second;
+        ImportedImage img;
+        img.name = key;
+        img.linear = linear;
+        Vector<u8> bytes;
+        const fs::path p = dir / sub / file;
+        i32 idx = -1;
+        if (platform::readFile(p.string().c_str(), bytes)) {
+            img.encoded.assign(bytes.data(), bytes.data() + bytes.size());
+            idx = static_cast<i32>(out.images.size());
+            out.images.push_back(std::move(img));
+            ++st.images;
+        } else {
+            TE_LOG_WARN("cooker", "lacmap: thieu anh '%s'", p.string().c_str());
+            ++st.missingImages;
+        }
+        imageIndex[key] = idx;
+        return idx;
+    }
+
+    // --- material theo (mid, page) ---
+    i32 material(const std::string& mid, i32 page) {
+        const std::string key = mid + "/" + std::to_string(page);
+        auto it = materialIndex.find(key);
+        if (it != materialIndex.end()) return it->second;
+        const Value& m = data["materials"][mid.c_str()];
+        const std::string kind = m["kind"].asStr();
+        if (kind == "sky" || m.isNull()) {
+            materialIndex[key] = -1;
+            return -1;
+        }
+        ImportedMaterial im;
+        im.name = m["name"].asStr().empty() ? mid : m["name"].asStr();
+        if (page > 0) im.name += "@p" + std::to_string(page);
+        im.forceDoubleSided = 1; // demo: DoubleSide cho moi vat
+        if (kind == "water") {
+            im.forceTemplate = "water";
+            const Value& c = m["color"];
+            if (c.isArray() && c.size() >= 3) {
+                im.baseColor = float4(srgbToLinear(c.at(0).asF()), srgbToLinear(c.at(1).asF()), srgbToLinear(c.at(2).asF()), 0.75f);
+            } else {
+                im.baseColor = float4(0.07f, 0.22f, 0.34f, 0.75f);
+            }
+            im.splatTiling = float4(0.10f, 0.8f, 0.5f, 1.0f);
+            im.hasTiling = true;
+        } else if (kind == "ground") {
+            im.forceTemplate = "opaque";
+            im.forceDoubleSided = 0;
+            im.splat = true;
+            im.twoSidedLit = true;
+            im.baseColorImage = image(m["control"].asStr(), true);
+            const Value& layers = m["layers"];
+            const Value& stv = m["st"];
+            i32 firstLayer = -1;
+            for (usize k = 0; k < 4; ++k) {
+                const std::string f = layers.at(k).asStr();
+                im.splatLayers[k] = f.empty() ? -1 : image(f, false);
+                if (firstLayer < 0 && im.splatLayers[k] >= 0) firstLayer = im.splatLayers[k];
+                const f32 tile = stv.at(k).at(0).asF(1.0f);
+                f32* tilePtr = k == 0 ? &im.splatTiling.x : k == 1 ? &im.splatTiling.y : k == 2 ? &im.splatTiling.z : &im.splatTiling.w;
+                *tilePtr = tile > 0.0f ? tile : 1.0f;
+            }
+            for (i32& l : im.splatLayers) if (l < 0) l = firstLayer;
+            im.hasTiling = true;
+        } else {
+            const std::string mapFile = m["map"].asStr();
+            im.baseColorImage = image(mapFile, false);
+            if (im.baseColorImage >= 0) {
+                im.baseColor = float4(1, 1, 1, 1);
+            } else {
+                const bool ice = lower(im.name).find("bing") != std::string::npos;
+                const u32 hex = ice ? 0x9bc9dcu : 0xb5a98bu;
+                im.baseColor = float4(srgbToLinear(static_cast<f32>((hex >> 16) & 255u) / 255.0f),
+                                      srgbToLinear(static_cast<f32>((hex >> 8) & 255u) / 255.0f),
+                                      srgbToLinear(static_cast<f32>(hex & 255u) / 255.0f), 1.0f);
+            }
+            const std::string shaderRef = m["shaderRef"].asStr();
+            const bool opaqueShader = hasCutouts && cutouts["opaque"].get(shaderRef.c_str()) != nullptr;
+            const Value* cutoffV = hasCutouts ? cutouts["values"].get(mid.c_str()) : nullptr;
+            const bool wind = m["wind"].asBool(false);
+            const bool cut = !opaqueShader && (cutoffV != nullptr || wind || cutByName(im.name) || cutHuaExact(im.name));
+            if (cut) {
+                im.forceTemplate = "alpha_test";
+                im.alphaMode = AlphaMode::Mask;
+                im.alphaCutoff = cutoffV && cutoffV->isNumber() ? cutoffV->asF() : 0.36f;
+                ++st.cut;
+            } else {
+                im.forceTemplate = "opaque";
+            }
+            im.wind = wind;
+            if (wind) ++st.wind;
+            const std::string glow = m["mask"].asStr();
+            if (!glow.empty()) {
+                im.glowImage = image(glow, true);
+                if (im.glowImage >= 0) ++st.glow;
+            }
+        }
+        if (page >= 0 && kind != "water") {
+            auto pt = pageTextures.find(page);
+            if (pt != pageTextures.end()) {
+                im.lightmapImage = image(pt->second.first, true);
+                if (!pt->second.second.empty()) im.lightmapMaskImage = image(pt->second.second, true);
+                if (im.lightmapImage >= 0) ++st.lightmapped;
+            }
+            // map-render.js: background.specular[mid] -> LIGHTMAP_SPECULAR (gach lat san)
+            const Value* sp = hasBackdrops && im.lightmapImage >= 0 ? backdrops["specular"].get(mid.c_str()) : nullptr;
+            if (sp) {
+                const Value& keyDir = (*sp)["key"];
+                const Value& hl = (*sp)["spec"];
+                const Value& params = (*sp)["params"];
+                float3 k(keyDir.at(0).asF(0), keyDir.at(1).asF(1), keyDir.at(2).asF(0));
+                im.specular = true;
+                im.specKey = lengthSq(k) > 1e-8f ? normalize(k) : float3(0, 1, 0);
+                im.specHighlight = float3(hl.at(0).asF(0), hl.at(1).asF(0), hl.at(2).asF(0));
+                im.specGloss = max(1.0f, params.at(2).asF(16.0f));
+                im.specFill = (*sp)["strength"].asF(0.0f);
+                const Value& main = (*sp)["main"];
+                if (main.isArray() && (std::fabs(main.at(0).asF(1) - 1.0f) > 1e-3f || std::fabs(main.at(1).asF(1) - 1.0f) > 1e-3f ||
+                                       std::fabs(main.at(2).asF(1) - 1.0f) > 1e-3f)) {
+                    TE_LOG_WARN("cooker", "lacmap: specular '%s' mainTint khac 1 -> bo qua (chua ho tro)", im.name.c_str());
+                }
+                if (im.specFill > 0.0f) TE_LOG_WARN("cooker", "lacmap: specular '%s' co den phu (strength %.2f) -> chua ho tro", im.name.c_str(), static_cast<double>(im.specFill));
+                ++st.specular;
+            }
+        }
+        const i32 idx = static_cast<i32>(out.materials.size());
+        out.materials.push_back(std::move(im));
+        materialIndex[key] = idx;
+        ++st.materials;
+        return idx;
+    }
+
+    void addNode(const std::string& name, const float3x4& local, i32 mesh, const float4& st4) {
+        ImportedNode n;
+        n.name = name;
+        n.local = local;
+        n.parent = -1;
+        n.mesh = mesh;
+        n.lightmapST = st4;
+        out.nodes.push_back(std::move(n));
+    }
+
+    // --- draw -> mesh + node theo instance ---
+    void draws() {
+        const Value& dr = data["draws"];
+        const Value& attrs = data["attributes"];
+        for (usize di = 0; di < dr.size(); ++di) {
+            const Value& d = dr.at(di);
+            const i64 ai = d.at(0).asI(-1);
+            const std::string mid = d.at(2).asStr();
+            const i32 page = static_cast<i32>(d.at(3).asI(-1));
+            const Value& inst = d.at(4);
+            if (ai < 0 || static_cast<usize>(ai) >= attrs.size()) continue;
+            const i32 mat = material(mid, page);
+            if (mat < 0) {
+                ++st.skySkipped;
+                continue;
+            }
+            const Value& a = attrs.at(static_cast<usize>(ai));
+            usize vcount = 0, ncount = 0, ucount = 0, u2count = 0, icount = 0;
+            const f32* pos = floats(a.at(0), 3, vcount);
+            const f32* nrm = floats(a.at(1), 3, ncount);
+            const f32* uv = floats(a.at(2), 2, ucount);
+            const f32* uv2 = floats(a.at(3), 2, u2count);
+            usize ioff = 0;
+            if (!pos || vcount == 0 || !range(d.at(1), 4, ioff, icount) || icount < 3) continue;
+            const ImportedMaterial& im = out.materials[static_cast<usize>(mat)];
+            const Value& m = data["materials"][mid.c_str()];
+            const Value& stv = m["st"];
+            float4 st4(1, 1, 0, 0);
+            if (!im.splat && im.forceTemplate != "water" && stv.isArray() && stv.size() >= 4 && stv.at(0).isNumber()) {
+                st4 = float4(stv.at(0).asF(1), stv.at(1).asF(1), stv.at(2).asF(0), stv.at(3).asF(0));
+            }
+            ImportedPrimitive p;
+            p.material = mat;
+            p.debugName = im.name + "/" + std::to_string(di);
+            p.positions.resize(vcount);
+            for (usize i = 0; i < vcount; ++i) p.positions[i] = float3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+            if (nrm && ncount == vcount) {
+                p.normals.resize(vcount);
+                for (usize i = 0; i < vcount; ++i) p.normals[i] = float3(nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2]);
+            }
+            if (uv && ucount == vcount) {
+                p.uv0.resize(vcount);
+                const bool solid = !im.splat && im.forceTemplate != "water";
+                for (usize i = 0; i < vcount; ++i) {
+                    const f32 u = uv[i * 2], v = uv[i * 2 + 1];
+                    if (solid) {
+                        // map-render.js: tc = (u, 1-v); tile(tc, st) = (tc*xy+zw) roi lat y; texture flipY=false
+                        // -> toa do mau = (u*sx+sz, 1 - ((1-v)*sy + sw))
+                        p.uv0[i] = float2(u * st4.x + st4.z, 1.0f - ((1.0f - v) * st4.y + st4.w));
+                    } else {
+                        // ground: control lay tai (tc.x, 1-tc.y) = (u, v); lop tile(tc, s) = (u*s, v*s) mod 1 -> uv0 = (u, v)
+                        p.uv0[i] = float2(u, v);
+                    }
+                }
+            }
+            if (uv2 && u2count == vcount && im.lightmapImage >= 0) {
+                p.uv1.resize(vcount);
+                for (usize i = 0; i < vcount; ++i) p.uv1[i] = float2(uv2[i * 2], uv2[i * 2 + 1]);
+            }
+            const u32* idx = reinterpret_cast<const u32*>(bin.data() + ioff);
+            p.indices.assign(idx, idx + icount);
+            bool bad = false;
+            for (u32 x : p.indices) bad = bad || x >= vcount;
+            if (bad) {
+                TE_LOG_WARN("cooker", "lacmap: draw %zu index ngoai pham vi", di);
+                continue;
+            }
+            ImportedMesh mesh;
+            mesh.name = p.debugName;
+            mesh.primitives.push_back(std::move(p));
+            out.meshes.push_back(std::move(mesh));
+            const i32 meshIdx = static_cast<i32>(out.meshes.size() - 1);
+            ++st.meshes;
+            ++st.draws;
+            for (usize ii = 0; ii < inst.size(); ++ii) {
+                const Value& row = inst.at(ii);
+                if (!row.isArray() || row.size() < 16) continue;
+                const float3x4 local = fromColumnMajor16(row);
+                float4 lst(1, 1, 0, 0);
+                if (row.size() >= 20 && im.lightmapImage >= 0) {
+                    lst = float4(row.at(16).asF(1), row.at(17).asF(1), row.at(18).asF(0), row.at(19).asF(0));
+                }
+                addNode(im.name + "#" + std::to_string(di) + "_" + std::to_string(ii), local, meshIdx, lst);
+                ++st.instances;
+            }
+        }
+    }
+
+    // --- apron: luoi mo rong terrain ngoai bien (pipeline/map_edges.py), albedo = lop dat dau tien, UV phang XZ ---
+    void apron() {
+        const Value& edge = data["edge"];
+        if (!edge.isObject()) return;
+        // material dat chinh (ground dau tien)
+        const Value& mats = data["materials"];
+        std::string ground;
+        for (const auto& kv : mats.obj) {
+            if (kv.second["kind"].asStr() == "ground") {
+                ground = kv.first;
+                break;
+            }
+        }
+        if (ground.empty()) return;
+        usize vcount = 0, ioff = 0, icount = 0;
+        const f32* pos = floats(edge["position"], 3, vcount);
+        if (!pos || vcount < 3 || !range(edge["index"], 4, ioff, icount) || icount < 3) return;
+        const std::string layer0 = mats[ground.c_str()]["layers"].at(0).asStr();
+        ImportedMaterial im;
+        im.name = "apron";
+        im.forceTemplate = "opaque";
+        im.forceDoubleSided = 1;
+        im.twoSidedLit = true;
+        im.baseColorImage = image(layer0, false);
+        im.baseColor = float4(0.92f, 0.92f, 0.92f, 1.0f);
+        const i32 mat = static_cast<i32>(out.materials.size());
+        out.materials.push_back(im);
+        ++st.materials;
+        ImportedPrimitive p;
+        p.material = mat;
+        p.debugName = "apron";
+        p.positions.resize(vcount);
+        p.uv0.resize(vcount);
+        for (usize i = 0; i < vcount; ++i) {
+            p.positions[i] = float3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+            p.uv0[i] = float2(pos[i * 3] * 0.18f, pos[i * 3 + 2] * 0.18f);
+        }
+        const u32* idx = reinterpret_cast<const u32*>(bin.data() + ioff);
+        p.indices.assign(idx, idx + icount);
+        for (u32& x : p.indices) if (x >= vcount) x = 0;
+        // phap tuyen theo dien tich (computeVertexNormals)
+        p.normals.assign(vcount, float3(0, 0, 0));
+        for (usize i = 0; i + 2 < p.indices.size(); i += 3) {
+            const float3 a = p.positions[p.indices[i]], b = p.positions[p.indices[i + 1]], c = p.positions[p.indices[i + 2]];
+            const float3 n = cross(b - a, c - a);
+            p.normals[p.indices[i]] += n;
+            p.normals[p.indices[i + 1]] += n;
+            p.normals[p.indices[i + 2]] += n;
+        }
+        for (float3& n : p.normals) {
+            const f32 l = length(n);
+            n = l > 1e-12f ? n / l : float3(0, 1, 0);
+        }
+        ImportedMesh mesh;
+        mesh.name = "apron";
+        mesh.primitives.push_back(std::move(p));
+        out.meshes.push_back(std::move(mesh));
+        addNode("apron", float3x4::identity(), static_cast<i32>(out.meshes.size() - 1), float4(1, 1, 0, 0));
+        ++st.apron;
+        ++st.meshes;
+    }
+
+    // --- lop nen troi (map-backdrop.js): nui + (bo qua lop may cuon) ---
+    void backdrop() {
+        if (!hasBackdrops) return;
+        const Value& scene = backdrops["scenes"][id.c_str()];
+        const Value& layers = scene["layers"];
+        for (usize li = 0; li < layers.size(); ++li) {
+            const Value& layer = layers.at(li);
+            const std::string meshRef = layer["mesh"].asStr();
+            const Value& mesh = backdrops["meshes"][meshRef.c_str()];
+            const Value& materials = layer["materials"];
+            if (!mesh.isObject()) continue;
+            const Value& xyz = mesh["xyz"];
+            const Value& uv = mesh["uv"];
+            const Value& rgba = mesh["rgba"];
+            const Value& parts = mesh["parts"];
+            const usize vcount = xyz.size() / 3;
+            if (vcount == 0) continue;
+            for (usize slot = 0; slot < materials.size(); ++slot) {
+                const std::string ref = materials.at(slot).asStr();
+                if (ref.empty()) continue;
+                const Value& bm = backdrops["materials"][ref.c_str()];
+                if (bm["kind"].asStr() != "mountains") {
+                    continue; // lop may cuon/cap: chua ho tro
+                }
+                const Value& part = parts.at(slot);
+                if (part.size() < 3) continue;
+                ImportedMaterial im;
+                im.name = bm["name"].asStr().empty() ? ("backdrop" + std::to_string(li)) : bm["name"].asStr();
+                im.forceTemplate = "alpha_blend";
+                im.forceSky = 1;
+                im.backdrop = true;
+                im.forceDoubleSided = 1;
+                im.forceDepthWrite = 0;
+                const Value& tint = bm["tint"];
+                im.baseColor = float4(tint.at(0).asF(1), tint.at(1).asF(1), tint.at(2).asF(1), tint.at(3).asF(1));
+                const Value& main = bm["main"];
+                im.baseColorImage = main.isObject() ? image(main["file"].asStr(), true) : -1;
+                const i32 mat = static_cast<i32>(out.materials.size());
+                out.materials.push_back(im);
+                ++st.materials;
+                ImportedPrimitive p;
+                p.material = mat;
+                p.debugName = "backdrop/" + im.name;
+                p.positions.resize(vcount);
+                for (usize i = 0; i < vcount; ++i) {
+                    p.positions[i] = float3(xyz.at(i * 3).asF(), xyz.at(i * 3 + 1).asF(), xyz.at(i * 3 + 2).asF());
+                }
+                if (uv.size() >= vcount * 2) {
+                    p.uv0.resize(vcount);
+                    const float4 mst = main.isObject() && main["st"].isArray()
+                                           ? float4(main["st"].at(0).asF(1), main["st"].at(1).asF(1), main["st"].at(2).asF(0), main["st"].at(3).asF(0))
+                                           : float4(1, 1, 0, 0);
+                    for (usize i = 0; i < vcount; ++i) {
+                        // st = (u, 1-v); p = st*xy+zw; lay (p.x, 1-p.y)
+                        const f32 sx = uv.at(i * 2).asF(), sy = 1.0f - uv.at(i * 2 + 1).asF();
+                        p.uv0[i] = float2(sx * mst.x + mst.z, 1.0f - (sy * mst.y + mst.w));
+                    }
+                }
+                if (rgba.size() >= vcount * 4) {
+                    p.colors.resize(vcount);
+                    for (usize i = 0; i < vcount; ++i) {
+                        p.colors[i] = float4(rgba.at(i * 4).asF() / 255.0f, rgba.at(i * 4 + 1).asF() / 255.0f,
+                                             rgba.at(i * 4 + 2).asF() / 255.0f, rgba.at(i * 4 + 3).asF() / 255.0f);
+                    }
+                }
+                p.indices.resize(part.size());
+                for (usize i = 0; i < part.size(); ++i) {
+                    const i64 x = part.at(i).asI();
+                    p.indices[i] = x >= 0 && static_cast<usize>(x) < vcount ? static_cast<u32>(x) : 0u;
+                }
+                const std::string meshName = p.debugName;
+                ImportedMesh m;
+                m.name = meshName;
+                m.primitives.push_back(std::move(p));
+                out.meshes.push_back(std::move(m));
+                addNode(meshName, fromColumnMajor16(layer["matrix"]), static_cast<i32>(out.meshes.size() - 1), float4(1, 1, 0, 0));
+                ++st.backdropLayers;
+                ++st.meshes;
+            }
+        }
+    }
+
+    // --- panorama troi (map-sky.js / atmosphere.js makeSky): SkyCube cua sky.json + anh profile ban ngay ---
+    void skybox(i32 skyImage) {
+        if (!hasSky || skyImage < 0) return;
+        const Value& cube = skyJson["SkyCube"];
+        if (!cube.isArray() || cube.size() < 3) return;
+        const Value& xyz = cube.at(0);
+        const Value& uv = cube.at(1);
+        const Value& idx = cube.at(2);
+        const usize vcount = xyz.size() / 3;
+        if (vcount == 0 || idx.size() < 3) return;
+        ImportedMaterial im;
+        im.name = "skybox";
+        im.forceTemplate = "unlit";
+        im.forceSky = 1;
+        im.skybox = true;
+        im.forceDoubleSided = 1;
+        im.baseColorImage = skyImage;
+        const i32 mat = static_cast<i32>(out.materials.size());
+        out.materials.push_back(im);
+        ++st.materials;
+        ImportedPrimitive p;
+        p.material = mat;
+        p.debugName = "skybox";
+        p.positions.resize(vcount);
+        p.uv0.resize(vcount);
+        for (usize i = 0; i < vcount; ++i) {
+            p.positions[i] = float3(xyz.at(i * 3).asF(), xyz.at(i * 3 + 1).asF(), xyz.at(i * 3 + 2).asF());
+            // uv = (a, clamp(.88 + (v - .5) * 4.5)); three Texture flipY -> TEngine lat y
+            const f32 a = uv.at(i * 2).asF(), v = uv.at(i * 2 + 1).asF();
+            const f32 ty = clamp(0.88f + (v - 0.5f) * 4.5f, 0.0f, 1.0f);
+            p.uv0[i] = float2(a, 1.0f - ty);
+        }
+        p.indices.resize(idx.size());
+        for (usize i = 0; i < idx.size(); ++i) {
+            const i64 x = idx.at(i).asI();
+            p.indices[i] = x >= 0 && static_cast<usize>(x) < vcount ? static_cast<u32>(x) : 0u;
+        }
+        ImportedMesh m;
+        m.name = "skybox";
+        m.primitives.push_back(std::move(p));
+        out.meshes.push_back(std::move(m));
+        // mesh goc nho (quanh camera) -> phong to de khong bi cat near plane; huong khong doi
+        const f32 s = 1000.0f;
+        addNode("skybox", float3x4{{s, 0, 0, 0}, {0, s, 0, 0}, {0, 0, s, 0}}, static_cast<i32>(out.meshes.size() - 1), float4(1, 1, 0, 0));
+        st.skybox = true;
+        ++st.meshes;
+    }
+
+    // --- moi truong (environment/<id>.json + backdrops.scenes[id].settings/slots + profiles) ---
+    i32 environment() {
+        using namespace resource;
+        ImportedEnvironment& e = out.environment;
+        e = ImportedEnvironment{};
+        ZoneEnvHeader& h = e.header;
+        h.header.type = static_cast<u16>(AssetType::ZoneEnv);
+        static const Value kNoScene;
+        const Value& scene = hasBackdrops ? backdrops["scenes"][id.c_str()] : kNoScene;
+        const Value& settings = scene["settings"];
+        // RenderSettings
+        h.fog = float4(settings["mode"].asF(3.0f), settings["start"].asF(30.0f), settings["end"].asF(50.0f), settings["density"].asF(0.01f));
+        const Value& fc = settings["color"];
+        h.fogColor = float4(fc.at(0).asF(0.39f), fc.at(1).asF(0.55f), fc.at(2).asF(1.0f), 1.0f);
+        const Value& am = settings["ambient"];
+        h.ambient = float4(am.at(0).asF(0.63f), am.at(1).asF(0.76f), am.at(2).asF(0.93f), settings["intensity"].asF(1.0f));
+        if (settings["fog"].asBool(true)) h.header.flags |= ZoneEnvFlag_Fog;
+        // mat troi: Directional light manh nhat
+        h.sunDir = float3(0.527f, 0.600f, -0.602f);
+        h.sunIntensity = 1.2f;
+        h.sunColor = float4(1.0f, 0.886f, 0.741f, 0.0f);
+        f32 bestI = -1.0f;
+        if (hasEnv) {
+            const Value& lights = env["lights"];
+            for (usize i = 0; i < lights.size(); ++i) {
+                const Value& l = lights.at(i);
+                if (l["kind"].asI() != 1) continue;
+                const f32 in = l["intensity"].asF(1.0f);
+                if (in <= bestI) continue;
+                bestI = in;
+                const Value& f = l["forward"];
+                const float3 fwd(f.at(0).asF(), f.at(1).asF(), f.at(2).asF());
+                if (lengthSq(fwd) > 1e-8f) h.sunDir = normalize(float3(0, 0, 0) - fwd);
+                h.sunIntensity = in;
+                const Value& c = l["rgb"];
+                h.sunColor = float4(c.at(0).asF(1), c.at(1).asF(1), c.at(2).asF(1), 0.0f);
+            }
+        }
+        // lich
+        h.schedule = float4(4, 8, 16, 20);
+        h.scheduleSlot[0] = 1;
+        h.scheduleSlot[1] = 2;
+        h.scheduleSlot[2] = 3;
+        h.scheduleSlot[3] = 0;
+        const std::string mode = hasEnv ? env["mode"].asStr() : "";
+        if (mode == "cycle") {
+            h.header.flags |= ZoneEnvFlag_Cycle;
+            const Value& sch = env["schedule"];
+            if (sch.size() == 4) {
+                for (usize i = 0; i < 4; ++i) {
+                    f32* hourPtr = i == 0 ? &h.schedule.x : i == 1 ? &h.schedule.y : i == 2 ? &h.schedule.z : &h.schedule.w;
+                    *hourPtr = sch.at(i).at(0).asF();
+                    h.scheduleSlot[i] = static_cast<u32>(sch.at(i).at(1).asI()) & 3u;
+                }
+            }
+        }
+        if (hasEnv) {
+            const Value& sup = env["supported"];
+            for (usize i = 0; i < sup.size(); ++i) {
+                if (sup.at(i).asStr() == "rain") h.header.flags |= ZoneEnvFlag_RainSupported;
+            }
+        }
+        // profile
+        static const f32 kNights[4] = {1.0f, 0.31f, 0.0f, 0.16f};
+        i32 daySky = -1;
+        auto addProfile = [&](u32 slot, const Value& prof) {
+            ZoneEnvProfile p;
+            p.slot = slot;
+            p.night = kNights[slot & 3u];
+            const std::string name = lower(prof["name"].asStr());
+            if (name.find("night") != std::string::npos) p.flags |= ZoneEnvProfileFlag_Night;
+            const Value& sun = prof["sun"];
+            if (sun.size() >= 4) {
+                p.sun = float4(sun.at(1).asF(1), sun.at(2).asF(1), sun.at(3).asF(1), sun.at(0).asF(1));
+            } else {
+                p.sun = float4(1.0f, 0.886f, 0.741f, 0.8f);
+            }
+            // khi hau: backdrops.profiles[slots[slot]]
+            const Value* climate = nullptr;
+            if (hasBackdrops) {
+                const Value& slots = scene["slots"];
+                const std::string ref = slots[std::to_string(slot).c_str()].asStr();
+                if (!ref.empty()) climate = backdrops["profiles"].get(ref.c_str());
+                if (!climate && !prof["ref"].asStr().empty()) climate = backdrops["profiles"].get(prof["ref"].asStr().c_str());
+            }
+            float4 color = h.fogColor;
+            float4 mountains(1, 1, 1, 1);
+            float4 fogHigh(h.fog.w, h.fog.y, h.fog.z, 0.0f), fogLow(h.fog.w, h.fog.y, h.fog.z, 0.0f);
+            if (climate) {
+                const Value& c = (*climate)["color"];
+                if (c.size() >= 3) color = float4(c.at(0).asF(), c.at(1).asF(), c.at(2).asF(), 1.0f);
+                const Value& mt = (*climate)["mountains"];
+                if (mt.size() >= 3) mountains = float4(mt.at(0).asF(1), mt.at(1).asF(1), mt.at(2).asF(1), mt.at(3).asF(1));
+                const Value& fog = (*climate)["fog"];
+                const Value& fh = fog["High"];
+                const Value& fl = fog["Low"];
+                if (fh.isObject()) fogHigh = float4(fh["density"].asF(h.fog.w), fh["start"].asF(h.fog.y), fh["end"].asF(h.fog.z), 0.0f);
+                if (fl.isObject()) fogLow = float4(fl["density"].asF(fogHigh.x), fl["start"].asF(fogHigh.y), fl["end"].asF(fogHigh.z), 0.0f);
+            }
+            p.haze = float4(srgbToLinear(color.x), srgbToLinear(color.y), srgbToLinear(color.z), 1.0f);
+            p.mountains = mountains;
+            p.fogHigh = fogHigh;
+            p.fogLow = fogLow;
+            p.ambient = float4(0, 0, 0, 0); // palette co dinh trong evalZoneEnv
+            // anh troi
+            i32 skyImg = -1;
+            const i64 skyId = prof["sky"].asI(-1);
+            if (skyId > 0 && hasEnvTex) {
+                const Value* t = envTextures.get(std::to_string(skyId).c_str());
+                std::string file = std::to_string(skyId) + ".png";
+                if (t) {
+                    const std::string url = (*t)["url"].asStr(); // "maps/environment/<id>.png"
+                    const usize sl = url.find_last_of('/');
+                    if (sl != std::string::npos) file = url.substr(sl + 1);
+                }
+                skyImg = image(file, false, "environment");
+            }
+            if (slot == 2 && skyImg >= 0) daySky = skyImg;
+            e.profiles.push_back(p);
+            e.profileSkyImage.push_back(skyImg);
+        };
+        if (hasEnv && env["profiles"].isObject()) {
+            for (const auto& kv : env["profiles"].obj) {
+                const u32 slot = static_cast<u32>(std::atoi(kv.first.c_str()));
+                if (slot > 15) continue;
+                addProfile(slot, kv.second);
+            }
+        }
+        if (e.profiles.empty()) {
+            // khong co bang moi truong: 1 profile ban ngay tu RenderSettings (de lightmap van duoc ap dung)
+            Value none;
+            addProfile(2, none);
+            h.header.flags &= ~static_cast<u32>(ZoneEnvFlag_Cycle);
+        }
+        e.present = true;
+        st.environment = true;
+        return daySky;
+    }
+
+    bool run() {
+        // lightmap theo trang: environment.groups[0].pages uu tien, roi data.lights
+        const Value& lights = data["lights"];
+        for (usize i = 0; i < lights.size(); ++i) {
+            pageTextures[static_cast<i32>(i)] = {lights.at(i).at(0).asStr(), lights.at(i).at(1).asStr()};
+        }
+        if (hasEnv) {
+            const Value& groups = env["groups"];
+            const Value& pages = groups.at(0)["pages"];
+            for (usize i = 0; i < pages.size(); ++i) {
+                if (!pages.at(i).at(0).asStr().empty()) {
+                    pageTextures[static_cast<i32>(i)] = {pages.at(i).at(0).asStr(), pages.at(i).at(1).asStr()};
+                }
+            }
+        }
+        draws();
+        apron();
+        backdrop();
+        const i32 daySky = environment();
+        skybox(daySky);
+        return st.meshes > 0;
+    }
+};
+
+} // namespace
+
+bool isLacMapInput(const char* path) {
+    const fs::path p(path);
+    if (p.extension() != ".json") return false;
+    std::error_code ec;
+    return fs::exists(p.parent_path() / (p.stem().string() + ".bin"), ec);
+}
+
+bool importLacMap(const char* jsonPath, ImportedScene& out, LacMapStats& stats) {
+    Importer im(out, stats);
+    const fs::path jp(jsonPath);
+    im.dir = jp.parent_path();
+    im.id = jp.stem().string();
+    out.name = im.id;
+    if (!loadJson(jp, im.data, true)) return false;
+    {
+        Vector<u8> bytes;
+        const fs::path bp = im.dir / (im.id + ".bin");
+        if (!platform::readFile(bp.string().c_str(), bytes)) {
+            TE_LOG_ERROR("cooker", "lacmap: khong doc duoc '%s'", bp.string().c_str());
+            return false;
+        }
+        im.bin.assign(bytes.data(), bytes.data() + bytes.size());
+    }
+    im.hasEnv = loadJson(im.dir / "environment" / (im.id + ".json"), im.env, false);
+    im.hasBackdrops = loadJson(im.dir / "environment" / "backdrops.json", im.backdrops, false);
+    im.hasCutouts = loadJson(im.dir / "cutouts.json", im.cutouts, false);
+    im.hasSky = loadJson(im.dir / "sky.json", im.skyJson, false);
+    im.hasEnvTex = loadJson(im.dir / "environment" / "textures.json", im.envTextures, false);
+    if (!im.hasEnv) TE_LOG_WARN("cooker", "lacmap: khong co environment/%s.json -> profile ban ngay mac dinh", im.id.c_str());
+    if (!im.run()) {
+        TE_LOG_ERROR("cooker", "lacmap: '%s' khong co draw nao", jsonPath);
+        return false;
+    }
+    return true;
+}
+
+} // namespace te::cook

@@ -47,6 +47,7 @@ MaterialClass classifyMaterial(const ImportedMaterial& m, bool textureHasAlpha, 
         }
         if (m.forceDoubleSided >= 0) c.doubleSided = m.forceDoubleSided != 0;
         if (m.forceDepthWrite >= 0) c.depthWrite = m.forceDepthWrite != 0;
+        if (m.forceSky >= 0) c.sky = m.forceSky != 0;
         return c;
     }
     // Bang tien to/tu khoa tieng Trung pinyin cua base tham chieu (docs/06 §5) + ten tieng Anh thong dung.
@@ -126,7 +127,8 @@ MaterialClass classifyMaterial(const ImportedMaterial& m, bool textureHasAlpha, 
 }
 
 void buildMaterialBlob(const ImportedMaterial& m, const MaterialClass& cls, resource::AssetId baseColorTexture,
-                       const resource::AssetId* layerTextures, bool textureHasAlpha, Vector<u8>& outBlob) {
+                       const resource::AssetId* layerTextures, bool textureHasAlpha, Vector<u8>& outBlob,
+                       const MaterialExtraTextures& extra) {
     using namespace resource;
     MaterialHeader h;
     h.header.type = static_cast<u16>(AssetType::Material);
@@ -147,6 +149,28 @@ void buildMaterialBlob(const ImportedMaterial& m, const MaterialClass& cls, reso
         // tiling.x = chu ky song/m, .y = toc do, .z = bien do m (override tiling=x,y,z); chua dat -> 0,12 / 0,8 / 0,6
         h.layerTiling = m.hasTiling ? m.splatTiling : float4(0.12f, 0.8f, 0.6f, 1.0f);
     }
+    // lacmap: lightmap Unity + co shader game goc (docs/02 §4.10)
+    if (extra.lightmap != kInvalidAssetId) {
+        h.header.flags |= MaterialFlag_Lightmap;
+        h.lightmapTexture = extra.lightmap;
+        if (extra.mask != kInvalidAssetId) {
+            h.header.flags |= MaterialFlag_LightmapMask;
+            h.maskTexture = extra.mask;
+        }
+    }
+    if (extra.glow != kInvalidAssetId) {
+        h.header.flags |= MaterialFlag_Glow;
+        h.glowTexture = extra.glow;
+    }
+    if (m.specular && extra.lightmap != kInvalidAssetId && !m.splat && cls.tmpl != MaterialTemplate::Water) {
+        h.header.flags |= MaterialFlag_LightmapSpecular;
+        h.layerTiling = float4(m.specKey.x, m.specKey.y, m.specKey.z, m.specGloss);
+        h.extra = float4(m.specHighlight.x, m.specHighlight.y, m.specHighlight.z, m.specFill);
+    }
+    if (m.wind) h.header.flags |= MaterialFlag_Wind;
+    if (m.backdrop) h.header.flags |= MaterialFlag_Backdrop;
+    if (m.skybox) h.header.flags |= MaterialFlag_Skybox;
+    if (m.twoSidedLit) h.header.flags |= MaterialFlag_TwoSidedLit;
     h.baseColorTexture = baseColorTexture;
     h.baseColor = m.baseColor;
     h.alphaCutoff = m.alphaMode == AlphaMode::Mask ? m.alphaCutoff : 0.5f;

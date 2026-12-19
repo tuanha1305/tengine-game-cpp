@@ -17,6 +17,12 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 frameMisc;       // x = MSAA alpha-to-coverage (1), y = terrain 2 tap chong lap (1), z = mat do suong, w = suong bat dau (m)
     vec4 fogColor;        // rgb = mau suong (linear), w = exposure tonemap ACES (0 = khong tonemap)
     vec4 quality;         // x = bong tinh 1 tap (1; 0 = PCF 2x2 4 tap), y = terrain xa chi lop troi (m, 0 = tat), zw = du phong
+    vec4 env0;            // che do env (ZoneEnv): x = bat (1), y = night 0..1, z = che do suong Unity (1 linear, 2 exp, 3 exp2), w = he so aerial
+    vec4 env1;            // x = suong bat dau (m, linear), y = ket thuc, z = mat do, w = aerial bat (1)
+    vec4 envSun;          // rgb mat troi (linear, da nhan cuong do), w = 0
+    vec4 envAmbient;      // rgb ambient (linear)
+    vec4 envHaze;         // rgb haze = nen troi + suong (linear)
+    vec4 envTint;         // rgba tint lop nui nen (gia tri Unity, nhan trong gamma)
 } frame;
 layout(set = 0, binding = 1) uniform texture2D uStaticShadow;     // RG8 hi/lo depth16 (bake); 1x1 (255,255) khi khong co
 layout(set = 0, binding = 2) uniform sampler uStaticSampler;      // nearest, clamp
@@ -29,11 +35,17 @@ layout(set = 1, binding = 2) uniform MaterialData {
     vec4 baseColor;
     vec4 params; // x = alpha cutoff (0 = khong test), y = unlit (1), z = khong co texture (1), w = splat (1) / nuoc (2)
     vec4 tiling; // splat: so lan lap UV moi lop; nuoc: x = chu ky song/m, y = toc do, z = bien do (m)
+    vec4 params2; // x = lightmap (1), y = mask (1), z = glow (1), w = wind (1)
+    vec4 params3; // x = backdrop (1), y = skybox (1), z = chieu sang 2 mat |n.l| (1), w = LightmapSpecular (1): tiling = (key xyz, gloss)
+    vec4 params4; // LightmapSpecular: highlight rgb, w = fillPower
 } material;
 layout(set = 1, binding = 3) uniform texture2D uLayer0;
 layout(set = 1, binding = 4) uniform texture2D uLayer1;
 layout(set = 1, binding = 5) uniform texture2D uLayer2;
 layout(set = 1, binding = 6) uniform texture2D uLayer3;
+layout(set = 1, binding = 7) uniform texture2D uLightmap; // linear (MaterialFlag_Lightmap), white neu khong
+layout(set = 1, binding = 8) uniform texture2D uMask;     // r = mask bong Unity
+layout(set = 1, binding = 9) uniform texture2D uGlow;     // rgb phat sang ban dem
 
 layout(location = 0) in vec3 vNormal;
 layout(location = 1) in vec2 vUv;
@@ -44,6 +56,8 @@ layout(location = 5) in vec3 vShadow0;
 layout(location = 6) in vec3 vShadow1;
 layout(location = 7) flat in vec4 vProbe0;
 layout(location = 8) flat in vec4 vProbe1;
+layout(location = 9) in vec2 vUv1;   // lightmap (da nhan ST, lat y)
+layout(location = 10) in vec4 vColor; // mau dinh (backdrop)
 layout(location = 0) out mediump vec4 outColor;
 
 float staticDepth(vec2 uv) {
@@ -102,11 +116,45 @@ float dynamicShadow(vec3 c0, vec3 c1) {
 
 mediump vec3 ambientOf(mediump vec3 n) {
     mediump float up = n.y * 0.5 + 0.5;
+    if (frame.env0.x > 0.5) { // che do env: ambient phang cua profile, probe chi dieu bien (AO) khi co
+        mediump vec3 a = frame.envAmbient.rgb;
+        if (frame.shadowMisc.w > 0.5 && vProbe1.w > 0.5) a *= mix(vProbe1.rgb, vProbe0.rgb, up);
+        return a;
+    }
     mediump vec3 hemi = mix(frame.groundColor.rgb, frame.skyColor.rgb, up);
     if (frame.shadowMisc.w > 0.5 && vProbe1.w > 0.5) {
         hemi = mix(frame.groundColor.rgb * vProbe1.rgb, frame.skyColor.rgb * vProbe0.rgb, up);
     }
     return hemi * frame.skyColor.w;
+}
+
+// Suong che do env (lacduong map-mist.js sceneVisibility): luat Unity (linear/exp/exp2) theo khoang cach * he so aerial;
+// camera tren cao (aerial): nen d sau 0.55 de tieu diem van ro.
+mediump float envVisibility(float dist) {
+    float depth = dist * frame.env0.w;
+    float d = depth * frame.env1.z;
+    if (frame.env1.w > 0.5 && d > 0.55) d = 0.55 + 0.74 * (1.0 - exp(-1.35135135 * (d - 0.55)));
+    if (frame.env0.z < 1.5) { // linear
+        if (frame.env1.z <= 0.0) return 1.0;
+        return clamp((frame.env1.y - depth) / max(0.001, frame.env1.y - frame.env1.x), 0.0, 1.0);
+    }
+    if (frame.env0.z < 2.5) return exp(-d); // exp
+    return exp(-d * d);                     // exp2
+}
+
+// Suong theo khoang cach: env -> tron haze theo luat Unity; mac dinh -> exp tu fogStart (r.fog tat -> mat do 0)
+mediump vec3 fogMix(mediump vec3 c) {
+    float dist = length(vWorldPos - frame.cameraPos.xyz);
+    if (frame.env0.x > 0.5) {
+        if (frame.frameMisc.z <= 0.0) return c; // r.fog tat
+        return mix(frame.envHaze.rgb, c, envVisibility(dist));
+    }
+    float d = max(dist - frame.frameMisc.w, 0.0);
+    return mix(c, frame.fogColor.rgb, 1.0 - exp(-d * frame.frameMisc.z));
+}
+
+mediump vec3 srgbToLinear(mediump vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
 
 mediump float sunVisibility() {
@@ -155,7 +203,9 @@ float waveHeight(vec2 p, float t) {
 #endif
 
 void main() {
-    mediump vec4 tex = material.params.z > 0.5 ? vec4(1.0) : texture(sampler2D(uBaseColor, uSampler), vUv);
+    vec2 uv0 = vUv;
+    if (material.params3.y > 0.5) uv0.x += frame.params.x * 0.00082; // skybox: cuon panorama cham theo thoi gian
+    mediump vec4 tex = material.params.z > 0.5 ? vec4(1.0) : texture(sampler2D(uBaseColor, uSampler), uv0);
 #ifndef TE_OPAQUE
     if (material.params.w > 1.5) { // nuoc don gian (template water): blend, khong ghi depth
         highp vec2 p = vWorldPos.xz * material.tiling.x;
@@ -172,15 +222,15 @@ void main() {
         mediump float ndv = max(dot(n, v), 0.0);
         mediump float fres = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);                    // Schlick
         mediump float vis = sunVisibility();
-        mediump float spec = pow(max(dot(n, normalize(l + v)), 0.0), 160.0) * frame.lightDir.w * vis;
+        mediump float spec = pow(max(dot(n, normalize(l + v)), 0.0), 160.0) * (frame.env0.x > 0.5 ? 1.0 : frame.lightDir.w) * vis;
         // mau than nuoc: chu yeu anh sang moi truong (khuech tan trong nuoc), mat troi gop it -> khong bac mau
+        mediump vec3 sunW = frame.env0.x > 0.5 ? frame.envSun.rgb : vec3(frame.lightDir.w);
         mediump vec3 deep = tex.rgb * material.baseColor.rgb *
-                            (ambientOf(vec3(0.0, 1.0, 0.0)) + frame.lightDir.w * 0.25 * max(dot(n, l), 0.0) * vis);
-        mediump vec3 skyRefl = frame.skyColor.rgb * frame.skyColor.w;              // mau troi (hemisphere) phan chieu
+                            (ambientOf(vec3(0.0, 1.0, 0.0)) + sunW * 0.25 * max(dot(n, l), 0.0) * vis);
+        mediump vec3 skyRefl = frame.env0.x > 0.5 ? frame.envHaze.rgb : frame.skyColor.rgb * frame.skyColor.w; // mau troi phan chieu
         mediump vec3 color = mix(deep, skyRefl, fres) + spec * 0.6 + 0.04 * h0;   // h0: lap lanh theo song
         mediump float alpha = clamp(material.baseColor.a * tex.a + fres * (1.0 - material.baseColor.a) + spec * 0.5, 0.0, 1.0);
-        float d = max(length(vWorldPos - frame.cameraPos.xyz) - frame.frameMisc.w, 0.0);
-        color = mix(color, frame.fogColor.rgb, 1.0 - exp(-d * frame.frameMisc.z));
+        color = fogMix(color);
         if (frame.params.y > 0.5) { // debug view: nhu vat unlit mau nuoc
             outColor = vec4(n * 0.5 + 0.5, 1.0);
             return;
@@ -235,6 +285,59 @@ void main() {
     mediump vec3 color;
     if (material.params.y > 0.5) {
         color = albedo.rgb;
+        if (material.params3.x > 0.5) {
+            // Lop nen troi (map-backdrop.js): texture (data, gia tri gamma) * tint khi hau * mau dinh, nhan trong gamma
+            // roi giai ma 1 lan; khong suong (tu no la chan troi)
+            mediump vec3 g = tex.rgb * material.baseColor.rgb * frame.envTint.rgb * vColor.rgb;
+            color = srgbToLinear(clamp(g, 0.0, 1.0));
+            albedo.a = tex.a * material.baseColor.a * frame.envTint.a * vColor.a;
+        } else if (material.params3.y > 0.5) {
+            // Panorama troi (atmosphere.js makeSky): tron haze o chan troi
+            mediump vec3 dir = normalize(vWorldPos - frame.cameraPos.xyz);
+            color = mix(frame.envHaze.rgb, color, smoothstep(-0.045, 0.12, dir.y) * 0.94);
+        }
+    } else if (frame.env0.x > 0.5) {
+        // Che do env (ZoneEnv; lacduong map-render.js solid): bake lightmap Unity + anh sang phang theo profile gio.
+        // Khong lat normal mat sau (demo DoubleSide dung normal goc).
+        mediump vec3 n = normalize(vNormal);
+        mediump float ndl = dot(n, normalize(frame.lightDir.xyz));
+        mediump float incidence = material.params3.z > 0.5 ? abs(ndl) : max(ndl, 0.0);
+        mediump vec3 bake = vec3(1.0);
+        mediump vec3 ambient;
+        mediump float vis;
+        if (material.params2.x > 0.5) {
+            bake = 0.60 + texture(sampler2D(uLightmap, uSampler), vUv1).rgb * 0.86;
+            if (material.params2.y > 0.5) bake += 0.115 * texture(sampler2D(uMask, uSampler), vUv1).r;
+            ambient = frame.envAmbient.rgb;          // lightmap da co AO -> khong dieu bien probe
+            vis = dynamicShadow(vShadow0, vShadow1); // bong tinh da nam trong lightmap; chi nhan bong dong (NPC)
+            vis = 1.0 - frame.shadowMisc.x * (1.0 - vis);
+        } else {
+            ambient = ambientOf(n);
+            vis = sunVisibility();
+        }
+        if (material.params3.w > 0.5 && material.params2.x > 0.5) {
+            // Pass LightMapSpecular cua game goc (gach lat san; map-render.js LIGHTMAP_SPECULAR): tinh trong gamma,
+            // lightmap nhan doi, lobe nua vector theo den chinh (key), mask bang alpha texture; suong tron trong gamma.
+            mediump vec3 irr = texture(sampler2D(uLightmap, uSampler), vUv1).rgb * 2.0;
+            mediump vec3 eye = normalize(frame.cameraPos.xyz - vWorldPos);
+            mediump vec3 key = material.tiling.xyz;
+            mediump vec3 base = linearToSrgb(albedo.rgb);
+            mediump vec3 diffuse = base * (irr + max(0.0, dot(n, key)));
+            mediump float spec = pow(max(0.0, dot(normalize(eye + key), n)), material.tiling.w);
+            mediump vec3 g = diffuse + spec * albedo.a * material.params4.rgb * irr;
+            if (material.params2.z > 0.5) {
+                g += linearToSrgb(texture(sampler2D(uGlow, uSampler), vUv).rgb * frame.env0.y * vec3(2.0, 0.83, 0.24));
+            }
+            float dist = length(vWorldPos - frame.cameraPos.xyz);
+            if (frame.frameMisc.z > 0.0) g = mix(linearToSrgb(frame.envHaze.rgb), clamp(g, 0.0, 1.0), envVisibility(dist));
+            color = srgbToLinear(clamp(g, 0.0, 1.0));
+        } else {
+            color = albedo.rgb * bake * (ambient + frame.envSun.rgb * (0.28 + 0.72 * incidence) * vis);
+            if (material.params2.z > 0.5) {
+                color += texture(sampler2D(uGlow, uSampler), vUv).rgb * frame.env0.y * vec3(2.0, 0.83, 0.24);
+            }
+            color = fogMix(color);
+        }
     } else {
         mediump vec3 n = normalize(vNormal);
         if (!gl_FrontFacing) {
@@ -245,9 +348,7 @@ void main() {
         wrap *= wrap;
         color = albedo.rgb * (ambientOf(n) + frame.lightDir.w * wrap * sunVisibility());
         // Suong theo khoang cach (exp), chi vat co anh sang (unlit = troi/emissive giu nguyen)
-        float d = max(length(vWorldPos - frame.cameraPos.xyz) - frame.frameMisc.w, 0.0);
-        mediump float fog = 1.0 - exp(-d * frame.frameMisc.z);
-        color = mix(color, frame.fogColor.rgb, fog);
+        color = fogMix(color);
     }
     if (frame.params.y > 0.5) {
         int view = int(frame.params.y + 0.5);

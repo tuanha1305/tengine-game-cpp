@@ -52,6 +52,7 @@ void simplifyPrimitive(ImportedPrimitive& p, f32 ratio) {
             out.positions.push_back(p.positions[i]);
             out.normals.push_back(p.normals[i]);
             out.uv0.push_back(p.uv0[i]);
+            if (i < p.uv1.size()) out.uv1.push_back(p.uv1[i]);
         }
         i = remap[i];
     }
@@ -124,7 +125,7 @@ void buildCells(ImportedScene& scene, std::vector<DecodedImage>& images, std::ve
                 g.debugName = "hlod/" + std::to_string(key.cx) + "_" + std::to_string(key.cz) + "/" +
                               scene.materials[static_cast<usize>(p.material)].name;
             }
-            appendBakedPrimitive(g, p, world[ni]);
+            appendBakedPrimitive(g, p, world[ni], scene.nodes[ni].lightmapST);
             ++stats.hlodInstances;
         }
     }

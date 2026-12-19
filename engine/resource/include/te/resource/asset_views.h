@@ -570,6 +570,33 @@ struct VfxEffectView {
     const char* name() const noexcept { return reinterpret_cast<const char*>(blob.data() + header->nameOffset); }
 };
 
+struct ZoneEnvView {
+    const ZoneEnvHeader* header = nullptr;
+    Span<const u8> blob;
+    bool valid() const noexcept { return header != nullptr; }
+    static ZoneEnvView parse(Span<const u8> b) noexcept {
+        ZoneEnvView v;
+        if (!detail::checkHeader(b, AssetType::ZoneEnv, sizeof(ZoneEnvHeader))) {
+            return v;
+        }
+        const auto* h = reinterpret_cast<const ZoneEnvHeader*>(b.data());
+        if (h->profileCount > 64 ||
+            (h->profileCount && static_cast<u64>(h->profilesOffset) + static_cast<u64>(h->profileCount) * sizeof(ZoneEnvProfile) > b.size())) {
+            return v;
+        }
+        v.header = h;
+        v.blob = b;
+        return v;
+    }
+    Span<const ZoneEnvProfile> profiles() const noexcept {
+        return Span<const ZoneEnvProfile>(reinterpret_cast<const ZoneEnvProfile*>(blob.data() + header->profilesOffset), header->profileCount);
+    }
+    const ZoneEnvProfile* profile(u32 slot) const noexcept {
+        for (const ZoneEnvProfile& p : profiles()) if (p.slot == slot) return &p;
+        return nullptr;
+    }
+};
+
 struct LightBakeView {
     const LightBakeHeader* header = nullptr;
     Span<const u8> blob;

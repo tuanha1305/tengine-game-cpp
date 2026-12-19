@@ -10,6 +10,7 @@ te_cooker --input <file.glb|thu muc> [--output cooked] [--name <pak>] [--platfor
           [--overrides <file>] [--texture-dir <dir>]
           [--no-atlas] [--atlas-size N] [--merge N] [--merge-cell N]
           [--cell N] [--hlod-dist N] [--hlod-ratio R] [--hlod-tex N] [--no-hlod] [--single-pak]
+          [--lacmap <maps/<zone>.json>]   (zone từ bộ dữ liệu lacduong-threejs, xem mục "Cầu nối lacduong")
 ```
 
 `--input` lặp lại được (file hoặc thư mục). Mỗi file glTF → 1 asset `scenes/<stem>` = 1 zone → `<output>/<stem>.pak`;
@@ -334,7 +335,32 @@ Key không phụ thuộc tên file/node nên đổi override, spawn, bake… v�
 
 Phần còn lại của lần 2 (~9 s) là decode PNG + atlas/merge/HLOD + collision/navmesh/bake (đã song song theo `--threads` ở PVS/bake); cache cho navmesh/bake theo hash tam giác là bước tiếp theo nếu cần.
 
+## Cầu nối lacduong-threejs (`--lacmap`, `import_lacmap.cpp`, `json_lite.cpp`)
+
+GLB xuất từ MuMu không có UV2/lightmap/cờ shader nên zone vẽ khác hẳn game gốc. `--lacmap <…/assets/maps/<zone>.json>`
+(lặp lại được, thay cho `--input` của zone đó) đọc **thẳng bộ dữ liệu đã bóc của trình xem three.js** (`pipeline/maps.py`,
+chỉ đọc, không ghi vào dự án đó): `<zone>.json` + `<zone>.bin` (attribute pos/nor/uv/uv2, index u32, draw = (attribute,
+dải index, material, trang lightmap, instance[16 ma trận cột + 4 lightmap ST])), `tex/`, `environment/<zone>.json`
+(profile giờ/mưa, lịch, Directional light), `environment/backdrops.json` (RenderSettings sương/ambient, lớp núi nền,
+khí hậu theo slot, `specular` của gạch lát sàn), `environment/textures.json` + `environment/<id>.png` (panorama trời),
+`cutouts.json`, `sky.json`. Cùng khung toạ độ với GLB (bảng spawn `--spawns` dùng chung được).
+
+| Dữ liệu demo | Thành asset TEngine |
+|---|---|
+| draw × instance | 1 mesh/draw (uv0 theo `st` + lật v đúng như `tile()`, **uv1 = uv2 thô**), 1 node/instance với `SceneRenderable::lightmapST` (merge/HLOD **nướng ST vào uv1**, mesh dùng nhiều lần giữ instancing + attribute ST theo instance) |
+| material solid | `materials/<zone>/<tên>[@pN]` theo (material, trang lightmap): opaque hoặc alpha_test (`cutouts.opaque[shader]` không có **và** (`cutouts.values[mid]` ∥ `wind` ∥ tên khớp regex cây/cỏ/hoa/dây… của demo) → cutoff `values[mid]` hoặc 0,36), 2 mặt, cờ `Lightmap`/`LightmapMask` (trang `lights[page]`/`groups[0].pages`), `Wind` (VS lắc), `Glow` (`_Mask` phát sáng đêm), `LightmapSpecular` (`backdrops.specular[mid]`: pass gạch sàn của game gốc tính trong gamma, `layerTiling` = hướng đèn chính + gloss, `extra` = màu lobe) |
+| material ground | `Splat` (control linear + 4 lớp, tiling = `st[i].x`, `TwoSidedLit`), uv0 = (u, v) thô |
+| material water | template `water`, `baseColor` = màu sRGB → linear của demo |
+| `edge` (apron) | mesh viền terrain, albedo = lớp đất 0 sampled theo `xz × 0,18`, `TwoSidedLit`, 2 mặt |
+| `backdrops.scenes[zone].layers` (kind mountains) | mesh xyz/uv/rgba(màu đỉnh) × ma trận lớp, material alpha_blend `Backdrop` + sky (độ sâu vô cực, **không** theo camera), texture linear nhân trong gamma rồi EOTF, tint = `mountains` của khí hậu |
+| `sky.json` SkyCube + panorama DAY | material unlit `Skybox` (sky, theo camera, scale 1000, uv.y = clamp(.88 + (v − .5)·4,5), cuộn U theo thời gian, trộn haze ở chân trời) |
+| environment + backdrops | **`env/<zone>`** (`AssetType::ZoneEnv`, header 160 B + `ZoneEnvProfile` 128 B/slot: sun, haze (linear), mountains, sương High/Low, texture trời) ← `SceneHeader::environment`; cờ `Cycle`/`Fog`/`RainSupported`, lịch 4 mốc + slot, `sunDir` = −forward Directional light mạnh nhất (bake bóng tĩnh dùng hướng này) |
+
+Ảnh lightmap/mask/glow/control/nền trời cook **linear** (`ImportedImage::linear`), albedo sRGB. Atlas bỏ material có glow/specular/backdrop/skybox và tách nhóm theo trang lightmap + wind + 2 mặt. Runtime: `renderer::evalZoneEnv` (`te/renderer/zone_env.h`) đánh giá blob theo giờ/thời tiết/tier/khoảng cách camera → `SceneLighting` chế độ env (công thức `map-environment.js`/`map-render.js`: ambient palette 4 khung giờ, sun × 0,57, mặt trời quay theo giờ quanh hướng gốc, sương Unity exp2 với hệ số "aerial" khi camera trên cao, **không tonemap**); shader: `albedo × (0,60 + lightmap·0,86 + 0,115·mask) × (ambient + sun·(0,28 + 0,72·n·l))`, vật không lightmap dùng probe + bóng như cũ. Viewer: `--hour H --hour-speed G --weather clear|rain`, `--eye x,y,z --fov 45` để đặt đúng camera demo.
+
+`008_SZ`: 177 draw / 1 253 instance → 78 material (65 lightmap, 50 cắt alpha, 12 gió, 3 glow, 4 specular), 81 ảnh, 1 lớp núi, apron, skybox, env 8 profile; so với ảnh `.preview/008_SZ-{wide,near,side}.jpg` của demo cùng camera (giờ 10): trung bình màu vùng lệch ≤ 5/255 ở quảng trường, mái, cây, thành phố xa; còn lệch ~10 ở trời/đồi xa (demo có bloom tier High, chưa làm). Fixture tổng hợp `tests/assets/lacmap/` (`make_fixture.py`) → ctest `te_cooker_lacmap` + `test_zone_env.cpp`. Chưa: `LIGHTMAP_SPECULAR` đèn phụ (`strength` > 0), lớp mây cuộn của backdrop, nước có bed depth/phản chiếu cube, event bake/second bake (đêm), mưa/tuyết (hạt), đèn cục bộ (`LOCAL_LIGHTS`), trang lightmap khác DAY cho skybox.
+
 ## Chưa làm (theo docs/06 §7)
 
-ASTC cho texture UI/VFX, lightmap texture (mới có bóng tĩnh + probe), nén clip (ozz) + clip từ UnityFS, instanced skinning, cache cho navmesh/bake, dictionary zstd, patch manifest.
+ASTC cho texture UI/VFX, baker lightmap riêng (zone bắc cầu từ lacduong dùng thẳng lightmap Unity qua `--lacmap`; GLB thường mới có bóng tĩnh + probe), nén clip (ozz) + clip từ UnityFS, instanced skinning, cache cho navmesh/bake, dictionary zstd, patch manifest.
 Đã quyết **không làm**: ETC2 (mọi máy trong min-spec — Adreno 5xx+, Mali-G5x/T8xx, PowerVR GE8 — có ASTC LDR cả Vulkan lẫn GLES3; máy không ASTC dùng pak `--texture-format rgba8`), pad non-pow2 (Vulkan/GLES3 hỗ trợ NPOT + mip đầy đủ; atlas chỉ nhận texture pow2, texture NPOT giữ nguyên với cờ `NonPow2`), primitive Unity mặc định (GLB xuất từ MuMu/lacduong không còn node thiếu mesh — quét 213 level: 0 node — nên không có gì để sinh; nếu editor cần Cube/Sphere sẽ làm trong editor).

@@ -31,6 +31,12 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 frameMisc;       // x = MSAA alpha-to-coverage (1), y = terrain 2 tap chong lap (1), z = mat do suong, w = suong bat dau (m)
     vec4 fogColor;        // rgb = mau suong (linear), w = exposure tonemap ACES (0 = khong tonemap)
     vec4 quality;         // x = bong tinh 1 tap (1; 0 = PCF 2x2 4 tap), y = terrain xa chi lop troi (m, 0 = tat), zw = du phong
+    vec4 env0;            // che do env (ZoneEnv): x = bat (1), y = night, z = che do suong Unity, w = he so aerial
+    vec4 env1;            // x = suong bat dau, y = ket thuc, z = mat do, w = aerial bat (1)
+    vec4 envSun;          // rgb mat troi (linear)
+    vec4 envAmbient;      // rgb ambient (linear)
+    vec4 envHaze;         // rgb haze (linear)
+    vec4 envTint;         // rgba tint lop nui nen
 } frame;
 
 layout(set = 2, binding = 0) uniform SkinData {
@@ -46,6 +52,8 @@ layout(location = 5) out vec3 vShadow0;
 layout(location = 6) out vec3 vShadow1;
 layout(location = 7) flat out vec4 vProbe0;
 layout(location = 8) flat out vec4 vProbe1;
+layout(location = 9) out vec2 vUv1;   // skinned: khong lightmap
+layout(location = 10) out vec4 vColor;
 
 void shadowCoords(vec3 world, vec3 n, out vec3 st, out vec3 c0, out vec3 c1) {
     vec3 nn = normalize(n);
@@ -92,4 +100,6 @@ void main() {
     shadowCoords(world, n, vStatic, vShadow0, vShadow1);
     vProbe0 = inProbe0;
     vProbe1 = inProbe1;
+    vUv1 = vec2(0.0);
+    vColor = vec4(1.0);
 }

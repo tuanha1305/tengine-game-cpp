@@ -15,8 +15,16 @@ struct MaterialClass {
 // textureHasAlpha/alphaCoverage: tu DecodedImage (coverage = ti le pixel alpha >= 128), -1 neu khong co texture.
 MaterialClass classifyMaterial(const ImportedMaterial& m, bool textureHasAlpha, f32 alphaCoverage);
 
+// Texture phu (lacmap): lightmap/mask/glow; kInvalidAssetId = khong co.
+struct MaterialExtraTextures {
+    resource::AssetId lightmap = resource::kInvalidAssetId;
+    resource::AssetId mask = resource::kInvalidAssetId;
+    resource::AssetId glow = resource::kInvalidAssetId;
+};
+
 // Serialize MaterialHeader.
 void buildMaterialBlob(const ImportedMaterial& m, const MaterialClass& cls, resource::AssetId baseColorTexture,
-                       const resource::AssetId* layerTextures, bool textureHasAlpha, Vector<u8>& outBlob);
+                       const resource::AssetId* layerTextures, bool textureHasAlpha, Vector<u8>& outBlob,
+                       const MaterialExtraTextures& extra = {});
 
 } // namespace te::cook

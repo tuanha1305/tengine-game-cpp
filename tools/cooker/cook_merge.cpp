@@ -49,7 +49,7 @@ bool isStaticMergeable(const ImportedPrimitive& p, const std::vector<MaterialCla
            c.tmpl == MaterialTemplate::Unlit;
 }
 
-void appendBakedPrimitive(ImportedPrimitive& g, const ImportedPrimitive& p, const float3x4& w) {
+void appendBakedPrimitive(ImportedPrimitive& g, const ImportedPrimitive& p, const float3x4& w, const float4& lightmapST) {
     const float3x4 nm = normalMatrix(w);
     const bool flip = det3(w) < 0.0f;
     const u32 base = static_cast<u32>(g.positions.size());
@@ -63,6 +63,14 @@ void appendBakedPrimitive(ImportedPrimitive& g, const ImportedPrimitive& p, cons
         g.positions.push_back(transformPoint(w, p.positions[v]));
         g.normals.push_back(normalize(transformVector(nm, (*srcN)[v])));
         g.uv0.push_back(v < p.uv0.size() ? p.uv0[v] : float2{0, 0});
+    }
+    const bool pUv1 = p.uv1.size() == p.positions.size();
+    if (pUv1 || !g.uv1.empty()) {
+        g.uv1.resize(base, float2{0, 0}); // prim truoc khong co uv1 -> 0
+        for (usize v = 0; v < p.positions.size(); ++v) {
+            g.uv1.push_back(pUv1 ? float2{p.uv1[v].x * lightmapST.x + lightmapST.z, p.uv1[v].y * lightmapST.y + lightmapST.w}
+                                 : float2{0, 0});
+        }
     }
     for (usize i = 0; i + 2 < p.indices.size(); i += 3) {
         g.indices.push_back(base + p.indices[i]);
@@ -118,7 +126,7 @@ void mergeStaticMeshes(ImportedScene& scene, const std::vector<MaterialClass>& c
                 g.debugName = "merged/" + scene.materials[static_cast<usize>(p.material)].name + "/" +
                               std::to_string(key.cx) + "_" + std::to_string(key.cz);
             }
-            appendBakedPrimitive(g, p, w);
+            appendBakedPrimitive(g, p, w, n.lightmapST);
             ++stats.instancesMerged;
             stats.verticesMerged += p.positions.size();
         }

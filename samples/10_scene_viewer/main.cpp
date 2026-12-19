@@ -6,8 +6,10 @@
 //      [--hot-reload] (theo doi file pak/manifest; cook lai trong luc chay -> asset doi tu nap lai)
 //      [--anim <clip>|none] [--anim-speed S] (scene skinned: phat clip "animations/<scene>/<clip>"; mac dinh clip dau; F2 doi clip)
 //      [--dist-scale S] (khoang cach orbit ban dau = ban kinh canh x S; mac dinh zone 0.55, nhan vat 2.2)
+//      [--hour H] [--hour-speed G] [--weather clear|rain] (zone co asset env/<zone> (lacmap): gio trong ngay, gio/giay thuc, thoi tiet)
 //      [--no-npc] (khong them NPC tu bang spawn "spawns/<scene>" du pak co)
 //      [--target x,y,z] (tam orbit / cho dung ban dau thay vi tam canh; soi NPC: --target -66,3,52 --dist-scale 0.02)
+//      [--eye x,y,z] [--fov DEG] (vi tri mat ban dau thay cho yaw/pitch/dist-scale; FOV doc, mac dinh 55; demo lacduong 45)
 //      [--quests window|none|all|id=a|c|s[m],...] (trang thai nhiem vu gia lap cho dieu kien hien NPC; mac dinh window)
 //      [--verbose] (log Debug: vi tri moi NPC da them...)
 //      [--player <prefab>|--no-player] (nguoi choi tai tam orbit, camera theo sau, click dat = di toi; mac dinh npc_duanyu1year
@@ -100,6 +102,9 @@ int main(int argc, char** argv) {
     bool npc = true;
     const char* quests = nullptr;
     bool hasTarget = false;
+    bool hasEye = false;
+    float3 eye;
+    f32 fovDeg = 55.0f;
     float3 gotoP;
     bool hud = true, shapes = true, audioOn = true;
     bool crashTest = false;
@@ -126,6 +131,8 @@ int main(int argc, char** argv) {
     const char* animName = nullptr;
     f32 animSpeed = 1.0f;
     f32 distScale = 0.0f;
+    f32 envHour = 12.0f, envHourSpeed = 0.0f;
+    renderer::ZoneWeather envWeather = renderer::ZoneWeather::Clear;
     f32 nearDist = 40.0f;
     const char* sceneName = "008_SZ";
     bool vsync = true;
@@ -161,6 +168,10 @@ int main(int argc, char** argv) {
             quests = argv[++i];
         } else if (std::strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
             hasTarget = std::sscanf(argv[++i], "%f,%f,%f", &target.x, &target.y, &target.z) == 3;
+        } else if (std::strcmp(argv[i], "--eye") == 0 && i + 1 < argc) {
+            hasEye = std::sscanf(argv[++i], "%f,%f,%f", &eye.x, &eye.y, &eye.z) == 3;
+        } else if (std::strcmp(argv[i], "--fov") == 0 && i + 1 < argc) {
+            fovDeg = static_cast<f32>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--goto") == 0 && i + 1 < argc) {
             hasGoto = std::sscanf(argv[++i], "%f,%f,%f", &gotoP.x, &gotoP.y, &gotoP.z) == 3;
         } else if (std::strcmp(argv[i], "--player") == 0 && i + 1 < argc) {
@@ -277,6 +288,12 @@ int main(int argc, char** argv) {
             animSpeed = static_cast<f32>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--dist-scale") == 0 && i + 1 < argc) {
             distScale = static_cast<f32>(std::atof(argv[++i]));
+        } else if (std::strcmp(argv[i], "--hour") == 0 && i + 1 < argc) {
+            envHour = static_cast<f32>(std::atof(argv[++i]));
+        } else if (std::strcmp(argv[i], "--hour-speed") == 0 && i + 1 < argc) {
+            envHourSpeed = static_cast<f32>(std::atof(argv[++i]));
+        } else if (std::strcmp(argv[i], "--weather") == 0 && i + 1 < argc) {
+            envWeather = std::strcmp(argv[++i], "rain") == 0 ? renderer::ZoneWeather::Rain : renderer::ZoneWeather::Clear;
         } else if (std::strcmp(argv[i], "--pak-mode") == 0 && i + 1 < argc) {
             const char* m = argv[++i];
             pakMode = std::strcmp(m, "stream") == 0   ? resource::PakOpenMode::Stream
@@ -319,9 +336,12 @@ int main(int argc, char** argv) {
     app.setHotReload(hotReload);
     app.setAnimation(animName, animSpeed);
     app.setDistanceScale(distScale);
+    app.setEnvironment(envHour, envWeather, envHourSpeed);
     app.setNpc(npc);
     app.setQuests(quests);
     if (hasTarget) app.setTarget(target);
+    if (hasEye) app.setEye(eye);
+    app.setFovDeg(fovDeg);
     app.setPlayer(player);
     if (hasGoto) app.setGoto(gotoP);
     app.setHud(hud, shapes);

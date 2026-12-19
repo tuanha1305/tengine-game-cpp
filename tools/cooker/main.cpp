@@ -9,6 +9,7 @@
 #include "cook_overrides.h"
 #include "cook_scene.h"
 #include "import_gltf.h"
+#include "import_lacmap.h"
 
 #include <te/platform/platform.h>
 
@@ -50,6 +51,7 @@ void usage() {
               "                 [--vfx <file.xml|dir>] (hieu ung particle XML -> asset vfx/<ten> + texture vfx/<anh> + mesh vfx/mesh/<glb>, lap lai duoc)\n"
               "                 [--no-collision] [--no-navmesh] [--nav-cell M] [--nav-agent R,H,CLIMB,SLOPE]  (collision BVH + navmesh Recast/Detour)\n"
               "                 [--no-bake] [--sun X,Y,Z] [--bake-texel M] [--bake-max N] [--probe-spacing M] [--bake-rays N]  (light/<zone>: bong mat troi tinh + probe SH)\n"
+              "                 [--lacmap <maps/<zone>.json>]  (zone tu bo du lieu lacduong-threejs: lightmap Unity + env + backdrop; lap lai duoc)\n"
               "--input lap lai duoc. Moi file .glb/.gltf -> 1 scene (zone) -> <output>/<zone>.pak; asset >= 2 zone dung\n"
               "-> <output>/<name>_shared.pak; kem <output>/<name>.manifest (mac dinh name = ten file/thu muc dau).");
 }
@@ -68,6 +70,15 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName, std::vector<
         if (!std::strcmp(a, "--input")) {
             if (!next(o.input)) return false;
             inputs.push_back(o.input);
+        } else if (!std::strcmp(a, "--lacmap")) {
+            std::string lm;
+            if (!next(lm)) return false;
+            if (!isLacMapInput(lm.c_str())) {
+                TE_LOG_ERROR("cooker", "--lacmap '%s' khong phai <zone>.json co <zone>.bin canh ben", lm.c_str());
+                return false;
+            }
+            o.input = lm;
+            inputs.push_back(lm);
         } else if (!std::strcmp(a, "--single-pak")) {
             o.singlePak = true;
         } else if (!std::strcmp(a, "--output")) {
@@ -326,7 +337,17 @@ int main(int argc, char** argv) {
         const std::string fstr = f.string();
         Stopwatch sw;
         ImportedScene scene;
-        if (!importGltf(fstr.c_str(), scene)) {
+        if (isLacMapInput(fstr.c_str())) {
+            LacMapStats ls;
+            if (!importLacMap(fstr.c_str(), scene, ls)) {
+                return 1;
+            }
+            TE_LOG_INFO("cooker", "lacmap '%s': %u draw, %u instance, %u material (%u lightmap, %u cut, %u wind, %u glow, %u specular), "
+                        "%u anh (%u thieu), %u lop nen troi, apron %u, skybox %d, env %d, bo qua troi %u",
+                        fstr.c_str(), ls.draws, ls.instances, ls.materials, ls.lightmapped, ls.cut, ls.wind, ls.glow, ls.specular,
+                        ls.images, ls.missingImages, ls.backdropLayers, ls.apron, ls.skybox ? 1 : 0, ls.environment ? 1 : 0,
+                        ls.skySkipped);
+        } else if (!importGltf(fstr.c_str(), scene)) {
             return 1;
         }
         TE_LOG_INFO("cooker", "import '%s': %zu node, %zu mesh, %zu material, %zu image, %u skinned prim, %zu skin, %zu "

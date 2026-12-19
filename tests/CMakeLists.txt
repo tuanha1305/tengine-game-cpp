@@ -22,6 +22,7 @@ add_executable(te_tests
   test_ui.cpp
   test_vfx.cpp
   test_light.cpp
+  test_zone_env.cpp
   test_world_core.cpp
   test_world_npc.cpp
   test_world_zone.cpp
@@ -81,7 +82,15 @@ if(TARGET te_cooker)
             --texture-format rgba8 --no-hlod --no-pvs)
   set_tests_properties(te_cooker_ground_physics PROPERTIES
                        PASS_REGULAR_EXPRESSION "physics: 1 zone; collision 1 shape, 1 instance \\(0 bo vi nho\\), 6 tam giac, .*; navmesh [1-9][0-9]* poly")
-  set_tests_properties(te_tests PROPERTIES FIXTURES_REQUIRED ground_pak)
+  # Cau noi lacduong (--lacmap): fixture tong hop tests/assets/lacmap (make_fixture.py) -> te_tests (test_zone_env.cpp) doc
+  # scene + env/mini + material lightmap/specular/wind/glow + mesh uv1
+  add_test(NAME te_cooker_lacmap
+    COMMAND te_cooker --lacmap ${CMAKE_SOURCE_DIR}/tests/assets/lacmap/mini.json
+            --output ${CMAKE_BINARY_DIR}/cooked_test/lacmap --name lacmap --source-class production --platform desktop
+            --texture-format rgba8 --no-hlod --no-pvs --no-navmesh --no-bake)
+  set_tests_properties(te_cooker_lacmap PROPERTIES FIXTURES_SETUP lacmap_pak
+                       PASS_REGULAR_EXPRESSION "lacmap '.*mini.json': 4 draw, 5 instance, [0-9]+ material \\(3 lightmap, 1 cut, 1 wind, 1 glow, 1 specular\\), [0-9]+ anh \\(0 thieu\\), 1 lop nen troi, apron 1, skybox 1, env 1, bo qua troi 1.*env env/mini: 4 profile, fog mode 3 d=0.0282")
+  set_tests_properties(te_tests PROPERTIES FIXTURES_REQUIRED "ground_pak;lacmap_pak")
 endif()
 
 # unity_extract: ghep clip JSON (dinh dang lacduong-threejs) + part vao GLB co skin, roi cooker phai giu node to tien co animation

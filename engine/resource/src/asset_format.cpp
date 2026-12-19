@@ -22,6 +22,7 @@ const char* assetTypeName(AssetType t) {
     case AssetType::UiLayout: return "uilayout";
     case AssetType::VfxEffect: return "vfx";
     case AssetType::LightBake: return "light";
+    case AssetType::ZoneEnv: return "env";
     default: return "unknown";
     }
 }

@@ -61,6 +61,7 @@ struct Options {
 struct ImportedImage {
     std::string name;
     std::vector<u8> encoded; // PNG/JPG bytes (nhung hoac doc tu uri)
+    bool linear = false;     // anh du lieu (lightmap, mask, control, lop nen troi): khong sRGB
 };
 
 enum class AlphaMode : u8 { Opaque, Mask, Blend };
@@ -79,12 +80,27 @@ struct ImportedMaterial {
     float4 splatTiling{1, 1, 1, 1};
     bool hasTiling = false;    // override tiling= (splat: so lan lap moi lop; water: x = chu ky song/m, y = toc do)
     bool splat = false;
+    // Cau noi lacduong (import_lacmap): lightmap Unity + co shader cua game goc (docs/02 §4.10)
+    i32 lightmapImage = -1;     // trang lightmap (linear) -> MaterialFlag_Lightmap (uv1 * node.lightmapST)
+    i32 lightmapMaskImage = -1; // mask bong Unity -> MaterialFlag_LightmapMask
+    i32 glowImage = -1;         // _Mask phat sang ban dem -> MaterialFlag_Glow
+    bool wind = false;          // MaterialFlag_Wind
+    bool backdrop = false;      // lop nen troi (nui): MaterialFlag_Backdrop + SceneRenderableFlag_Backdrop
+    bool skybox = false;        // panorama troi: MaterialFlag_Skybox
+    bool twoSidedLit = false;   // MaterialFlag_TwoSidedLit (terrain/apron: |n.l|)
+    bool specular = false;      // MaterialFlag_LightmapSpecular (backdrops.json specular[mid]: gach lat san cua game goc)
+    float3 specKey{0, 1, 0};    // huong den chinh (world, don vi)
+    float3 specHighlight{0, 0, 0}; // mau lobe phan xa
+    f32 specGloss = 16.0f;      // so mu lobe
+    f32 specFill = 0.0f;        // cuong do den phu (chua dung trong shader; ghi de sau nay)
+    i32 forceSky = -1;          // 1 = MaterialClass::sky (ve theo camera / xa vo cuc, khong tinh bounds)
 };
 
 struct ImportedPrimitive {
     std::vector<float3> positions;
     std::vector<float3> normals;  // rong = thieu
     std::vector<float2> uv0;      // rong = thieu
+    std::vector<float2> uv1;      // rong = thieu (lightmap)
     std::vector<float4> colors;   // rong = thieu
     std::vector<u8> joints;       // 4/dinh, rong = khong skin
     std::vector<f32> weights;     // 4/dinh
@@ -104,6 +120,7 @@ struct ImportedNode {
     i32 parent = -1; // index node (cha truoc con)
     i32 mesh = -1;
     i32 skin = -1;   // index vao skins (node mesh skinned)
+    float4 lightmapST{1, 1, 0, 0}; // uv1 * xy + zw (Unity lightmapScaleOffset cua renderer) -> SceneRenderable::lightmapST
 };
 
 struct ImportedSkin {
@@ -129,8 +146,17 @@ struct ImportedAnimation {
     std::vector<ImportedChannel> channels;
 };
 
+// Moi truong zone (ZoneEnv) truoc khi serialize: anh panorama troi cua profile tro theo index anh (AssetId dien luc cook).
+struct ImportedEnvironment {
+    bool present = false;
+    resource::ZoneEnvHeader header; // profileCount/profilesOffset dien luc cook
+    std::vector<resource::ZoneEnvProfile> profiles;
+    std::vector<i32> profileSkyImage; // cung so voi profiles; -1 = khong
+};
+
 struct ImportedScene {
     std::string name; // stem file
+    ImportedEnvironment environment; // present = co asset env/<zone> + SceneHeader::environment
     std::vector<ImportedImage> images;
     std::vector<ImportedMaterial> materials;
     std::vector<ImportedMesh> meshes;

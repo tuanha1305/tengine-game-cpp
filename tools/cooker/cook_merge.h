@@ -22,6 +22,8 @@ void mergeStaticMeshes(ImportedScene& scene, const std::vector<MaterialClass>& c
 // Prim tinh gop/HLOD duoc: co index, khong skin, material hop le, khong sky/splat, template opaque/alpha_test/unlit.
 bool isStaticMergeable(const ImportedPrimitive& p, const std::vector<MaterialClass>& classes, const ImportedScene& scene);
 // Them prim p (bake world transform w: vi tri, normal, lat winding neu det < 0; uv0 dien 0; bo color) vao g.
-void appendBakedPrimitive(ImportedPrimitive& g, const ImportedPrimitive& p, const float3x4& w);
+// lightmapST: uv1 cua p * xy + zw (lightmapScaleOffset cua node; lacmap) -> uv1 cua g (dien 0 neu p khong co uv1).
+void appendBakedPrimitive(ImportedPrimitive& g, const ImportedPrimitive& p, const float3x4& w,
+                          const float4& lightmapST = float4(1, 1, 0, 0));
 
 } // namespace te::cook

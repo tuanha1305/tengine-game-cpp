@@ -14,6 +14,7 @@
 #include <te/renderer/quality.h>
 #include <te/renderer/scene_renderer.h>
 #include <te/renderer/upscale.h>
+#include <te/renderer/zone_env.h>
 #include <te/resource/resource.h>
 #include <te/rhi/rhi.h>
 #include <te/script/script.h>
@@ -61,6 +62,12 @@ public:
     }
     // Khoang cach orbit ban dau = ban kinh canh x scale (0 = tu chon: zone 0.55, nhan vat 2.2).
     void setDistanceScale(te::f32 scale) { m_distScale = scale; }
+    // Moi truong zone (asset env/<zone>, lacmap): gio trong ngay (0..24) va thoi tiet (clear|rain); hourSpeed = gio/giay thuc.
+    void setEnvironment(te::f32 hour, te::renderer::ZoneWeather weather, te::f32 hourSpeed) {
+        m_envHour = hour;
+        m_envWeather = weather;
+        m_envHourSpeed = hourSpeed;
+    }
     // NPC: bang spawn "spawns/<scene>" (neu co trong pak) -> them scene NPC tai vi tri that, phat idle. false = bo qua.
     void setNpc(bool on) { m_npc = on; }
     // Trang thai nhiem vu gia lap cho dieu kien hien NPC: "window" (mac dinh: da qua quest mo, chua toi quest dong),
@@ -71,6 +78,12 @@ public:
         m_targetOverride = t;
         m_hasTargetOverride = true;
     }
+    // Vi tri mat camera ban dau (yaw/pitch/khoang cach orbit suy tu eye -> target) va FOV doc (do); de so voi demo.
+    void setEye(te::float3 e) {
+        m_eyeOverride = e;
+        m_hasEyeOverride = true;
+    }
+    void setFovDeg(te::f32 deg) { m_fovDeg = deg; }
     // Nguoi choi: prefab "scenes/<prefab>" (mac dinh npc_duanyu1year) dat tai tam orbit, bam nen; camera theo sau;
     // click/cham xuong dat = di toi do (navmesh/<scene>). nullptr = tat. Can collision/navmesh cua zone trong pak.
     void setPlayer(const char* prefab) { m_playerPrefab = prefab; }
@@ -253,6 +266,9 @@ private:
     bool m_npc = true;
     bool m_hasTargetOverride = false;
     te::float3 m_targetOverride;
+    bool m_hasEyeOverride = false;
+    te::float3 m_eyeOverride;
+    te::f32 m_fovDeg = 55.0f;
     te::world::WorldSystem m_world; // registry: entity scene, nhom NPC, camera
     te::world::InputMap m_input;
     te::world::OrbitRig m_rig;
@@ -343,6 +359,14 @@ private:
     te::Vector<te::resource::AssetId> m_clips; // clip cua scene 1 (de F2 doi)
     te::u32 m_clipCursor = 0;
     te::renderer::SceneHandle m_scene1; // scene cua zone chinh (anim/HUD)
+    // moi truong zone (ZoneEnv): blob env/<zone> cua scene 1, danh gia moi frame -> m_light (envMode)
+    te::Vector<te::u8> m_envBlob;
+    bool m_hasEnv = false;
+    te::f32 m_envHour = 12.0f, m_envHourSpeed = 0.0f;
+    te::renderer::ZoneWeather m_envWeather = te::renderer::ZoneWeather::Clear;
+    te::renderer::ZoneEnvResult m_envResult;
+    te::renderer::SceneLighting m_light;
+    void refreshEnvironment();
     te::rhi::TextureHandle m_depth;
     te::rhi::TextureHandle m_msaaColor; // r.msaa > 1
     te::rhi::TextureHandle m_sceneColor; // r.renderScale < 1: scene ve vao day roi ScreenBlit len swapchain

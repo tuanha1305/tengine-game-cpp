@@ -73,6 +73,19 @@ struct SceneLighting {
     f32 fogStart = 30.0f;
     // Tonemap ACES fitted truoc khi ra sRGB (CVar r.tonemap tat/bat); exposure nhan truoc tonemap
     f32 exposure = 1.0f;
+    // Che do env (zone co asset ZoneEnv; evalZoneEnv dien): cong thuc anh sang/suong cua game goc (lacduong-threejs):
+    // lit = albedo * (0.60 + lightmap*0.86 + 0.115*mask) * (envAmbient + envSun*(0.28 + 0.72*n.l)); suong Unity theo
+    // haze; khong tonemap (exposure = 0). lightDir van la huong toi mat troi (quay theo gio).
+    bool envMode = false;
+    float3 envSun{0.46f, 0.40f, 0.34f};     // linear, da nhan cuong do (*0.57 nhu demo)
+    float3 envAmbient{0.74f, 0.82f, 0.96f}; // linear
+    float3 envHaze{0.13f, 0.26f, 1.0f};     // linear: nen troi + mau suong
+    f32 night = 0.0f;                       // 0..1 (glow den, sky)
+    u32 envFogMode = 3;                     // Unity: 1 linear, 2 exp, 3 exp2
+    f32 envFogStart = 30.0f, envFogEnd = 50.0f, envFogRate = 0.0282f;
+    f32 envFogScale = 1.0f;                 // he so aerial (camera tren cao): map-backdrop.js fogScale
+    bool envAerial = true;                  // nen d sau 0.55 (troi quang)
+    float4 envTint{1, 1, 1, 1};             // tint lop nui nen (gia tri Unity)
 };
 
 struct SceneRenderTarget {
@@ -190,6 +203,8 @@ public:
     TE_API bool isSceneReady(SceneHandle h) const noexcept; // scene nay xong (false neu handle sai)
     const AABB& sceneBounds() const noexcept { return m_sceneBounds; } // hop cua moi scene
     TE_API AABB sceneBounds(SceneHandle h) const noexcept;
+    // Asset ZoneEnv cua scene (SceneHeader::environment; kInvalidAssetId = khong co / scene chua nap)
+    TE_API resource::AssetId sceneEnvironment(SceneHandle h) const noexcept;
     TE_API u32 sceneCount() const noexcept { return m_stats.scenes; }
 
     // Ghi lenh cho 1 frame: update() + upload cho (ngoai pass) + render pass chinh. Goi giua beginFrame/endFrame;
@@ -224,6 +239,7 @@ public:
 
 private:
     enum class Kind : u8 { Mesh = 0, Texture, Material, Skeleton, Animation };
+    static constexpr u32 kMaterialTextureSlots = 1 + resource::kMaterialMaxLayers + 3; // base, splat x4, lightmap, mask, glow
     struct CacheEntry { // phan chung cua moi muc cache
         resource::AssetId id = resource::kInvalidAssetId;
         u64 bytes = 0;
@@ -235,6 +251,7 @@ private:
         rhi::BufferHandle vb, ib;
         rhi::IndexFormat indexFormat = rhi::IndexFormat::U16;
         u32 vertexStride = 16;
+        u32 meshFlags = 0; // MeshFlags (uv1/color -> layout attribute)
         u32 lodCount = 1;
         resource::MeshLod lods[resource::kMeshMaxLods];
         float3 posOffset, posScale;
@@ -254,13 +271,17 @@ private:
         rhi::BindGroupHandle group;
         rhi::BufferHandle ubo;
         float4 uboBaseColor{1, 1, 1, 1}, uboParams{0, 0, 0, 0}, uboTiling{1, 1, 1, 1}; // ban sao MaterialUbo (editor sua)
-        u32 textures[1 + resource::kMaterialMaxLayers] = {~0u, ~0u, ~0u, ~0u, ~0u}; // index texture giu ref
+        float4 uboParams2{0, 0, 0, 0}, uboParams3{0, 0, 0, 0}, uboParams4{0, 0, 0, 0};
+        // index texture giu ref: 0 base, 1..4 lop splat, 5 lightmap, 6 mask, 7 glow
+        u32 textures[kMaterialTextureSlots] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
         resource::MaterialTemplate tmpl = resource::MaterialTemplate::Opaque;
         bool doubleSided = false;
         bool depthWrite = true;
         u8 sortClass = 0; // 0 opaque, 1 alpha test, 2 unlit, 3 blend
         bool splat = false; // terrain splat (r.drawMask bit 64)
         bool alphaTest = false; // cutoff > 0 -> scene.frag (discard); nguoc lai scene_opaque.frag
+        bool lightmap = false;  // MaterialFlag_Lightmap (textures[5], uv1)
+        bool backdrop = false;  // MaterialFlag_Backdrop (lop nen troi: xa vo cuc, co dinh)
     };
     struct Unused { // LRU: thu tu thoi diem ve 0 ref
         Kind kind;
@@ -282,7 +303,9 @@ private:
         float3x4 normal;
         AABB bounds;
         bool sky = false; // SceneRenderableFlag_Sky: ve theo camera, depth xa vo cuc, khong ghi depth
+        bool backdrop = false; // SceneRenderableFlag_Backdrop: nhu sky nhung co dinh trong the gioi
         float4 probe0{0, 0, 0, 0}, probe1{0, 0, 0, 0}; // ambient probe (len rgb + skyVis, xuong rgb + co probe)
+        float4 lightmapST{1, 1, 0, 0};
     };
     struct DrawItem {
         u64 key;
@@ -335,6 +358,7 @@ private:
         resource::AssetId skeleton = resource::kInvalidAssetId; // SceneRenderableFlag_Skinned
         AABB bounds;      // world (da nhan root)
         AABB localBounds; // khong gian glTF cua scene
+        float4 lightmapST{1, 1, 0, 0};
         u32 cell = ~0u;
         bool hlod = false;
     };
@@ -398,6 +422,7 @@ private:
         Vector<u8> bake{systemAllocator(), MemTag::Renderer};
         rhi::TextureHandle shadowTex;
         bool hasBake = false;
+        resource::AssetId environment = resource::kInvalidAssetId; // SceneHeader::environment (ZoneEnv)
         bool dynamic = false; // root != identity hoac co skin: caster bong dong (CSM) moi tier
     };
     struct SkinInstance { // 1 bo xuong dang ve: (scene, node) -> pose + palette
@@ -490,8 +515,10 @@ private:
     CacheEntry& entry(Kind k, u32 index) noexcept;
     void evictEntry(Kind k, u32 index);
     void evictToBudget(u64 budget);
-    rhi::PipelineHandle getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky, bool skinned, bool prepassEqual = false);
-    rhi::PipelineHandle getPrepassPipeline(const GpuMaterial& mat, u32 vertexStride, bool skinned); // depth-only alpha test
+    // meshFlags: MeshFlags cua mesh (uv1/color doi offset attribute; stride da gom)
+    rhi::PipelineHandle getPipeline(const GpuMaterial& mat, u32 vertexStride, u32 meshFlags, bool sky, bool skinned,
+                                    bool prepassEqual = false);
+    rhi::PipelineHandle getPrepassPipeline(const GpuMaterial& mat, u32 vertexStride, u32 meshFlags, bool skinned); // depth-only alpha test
     rhi::PipelineHandle getShadowPipeline(const GpuMaterial& mat, u32 vertexStride, bool skinned);
     void cullAndSort(const SceneCamera& cam, const float4x4& viewProj);
     void destroyGpuResources();

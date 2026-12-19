@@ -18,7 +18,8 @@ constexpr u32 fourcc(char a, char b, char c, char d) noexcept {
 
 enum class AssetType : u16 {
     Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Skeleton = 5, Animation = 6, SpawnTable = 7,
-    Collision = 8, NavMesh = 9, AudioClip = 10, AudioBank = 11, Script = 12, Font = 13, UiLayout = 14, VfxEffect = 15, LightBake = 16, Count
+    Collision = 8, NavMesh = 9, AudioClip = 10, AudioBank = 11, Script = 12, Font = 13, UiLayout = 14, VfxEffect = 15, LightBake = 16,
+    ZoneEnv = 17, Count
 };
 TE_API const char* assetTypeName(AssetType t);
 
@@ -27,12 +28,15 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 13; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+inline constexpr u16 kAssetVersion = 14; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
                                          //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable; 6: SpawnEntry 64 B
                                          //    (dieu kien nhiem vu); 7: Collision + NavMesh; 8: AudioClip + AudioBank; 9: Script (bytecode Luau)
                                          //    10: Font (TTF) + UiLayout (.uib tu XML); 11: VfxEffect (emitter particle tu XML)
                                          //    12: LightBake (bong tinh mat troi + probe SH L1), SceneHeader::lightBake
                                          //    13: VfxEffect cay node kieu Effekseer (VfxNodeData, curve) + VfxEffectHeader::nodesOffset
+                                         //    14: Mesh uv1 (MeshFlag_HasUv1), Material lightmap/mask/glow + co wind/backdrop/skybox,
+                                         //        SceneRenderable::lightmapST, SceneHeader::environment, ZoneEnv (moi truong zone bac
+                                         //        tu Unity: profile gio/mua, suong, mat troi, nen troi) - cau noi lacduong-threejs
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -67,6 +71,7 @@ static_assert(sizeof(TextureHeader) == 16 + 8 + 4 + 128);
 //   pos     RGBA16_SNORM  8 B  (xyz snorm trong [-1,1] -> world = posOffset + snorm * posScale; w = 0)
 //   normal  RG16_SNORM    4 B  (oct-encoded)
 //   uv0     RG16_FLOAT    4 B  (f16)
+//   uv1     RG16_FLOAT    4 B  (MeshFlag_HasUv1: lightmap, nhan SceneRenderable::lightmapST, shader lat y)
 //   color   RGBA8_UNORM   4 B  (MeshFlag_HasColor)
 //   joints  RGBA8_UINT    4 B  (MeshFlag_HasSkin)
 //   weights RGBA8_UNORM   4 B  (MeshFlag_HasSkin)
@@ -80,8 +85,12 @@ enum MeshFlags : u32 {
     MeshFlag_HasColor = 1u << 2,
     MeshFlag_HasSkin = 1u << 3,
     MeshFlag_Index32 = 1u << 4,
+    MeshFlag_HasUv1 = 1u << 5,
 };
 inline constexpr u32 kMeshBaseStride = 16; // pos + normal + uv0 (luon co, dien 0 neu nguon thieu)
+// Offset uv1 / color trong vertex (sau pos+normal+uv0); joints/weights luon o cuoi (stride - 8, stride - 4).
+constexpr u32 meshUv1Offset(u32 /*flags*/) noexcept { return 16; }
+constexpr u32 meshColorOffset(u32 flags) noexcept { return 16 + ((flags & MeshFlag_HasUv1) ? 4u : 0u); }
 
 struct MeshLod {
     u32 indexOffset = 0; // tinh bang so index (khong phai byte)
@@ -109,6 +118,7 @@ struct MeshHeader {
 
 constexpr u32 meshVertexStride(u32 flags) noexcept {
     u32 s = kMeshBaseStride;
+    if (flags & MeshFlag_HasUv1) s += 4;
     if (flags & MeshFlag_HasColor) s += 4;
     if (flags & MeshFlag_HasSkin) s += 8;
     return s;
@@ -134,6 +144,19 @@ enum MaterialFlags : u32 {
     MaterialFlag_NoDepthWrite = 1u << 1,
     MaterialFlag_AlphaTest = 1u << 2, // discard < alphaCutoff ke ca khi template khong phai AlphaTest (sky co alpha)
     MaterialFlag_Splat = 1u << 3,     // terrain: baseColorTexture = control map RGBA, layerTextures[4] tiling theo layerTiling
+    // Che do env (zone co ZoneEnv; cong thuc cua game goc qua lacduong-threejs map-render.js):
+    //   lit = albedo * (0.60 + lightmap*0.86 + 0.115*mask) * (ambient + sun*(0.28 + 0.72*n.l))
+    MaterialFlag_Lightmap = 1u << 4,     // lightmapTexture (linear) tai uv1 * lightmapST (y lat)
+    MaterialFlag_LightmapMask = 1u << 5, // maskTexture.r = mask bong Unity (them 0.115*mask)
+    MaterialFlag_Glow = 1u << 6,         // glowTexture rgb * night * (2, .83, .24): den/cua so sang ban dem
+    MaterialFlag_Wind = 1u << 7,         // VS lac theo gio: x += .035*sin(t*1.3 + x*.41 + z*.26) * uv.y
+    MaterialFlag_Backdrop = 1u << 8,     // lop nen troi (nui): albedo(gamma) * mau dinh * tint env; xa vo cuc, khong theo camera
+    MaterialFlag_Skybox = 1u << 9,       // panorama troi: cuon U theo thoi gian, tron haze o chan troi
+    MaterialFlag_TwoSidedLit = 1u << 10, // incidence = |n.l| (terrain, apron)
+    // Pass "LightMapSpecular" cua game goc (gach lat san): tinh trong gamma: diffuse = albedo_gamma * (lightmap*2 + max(0, n.key))
+    // + spec(eye, key)^gloss * alpha * highlight * lightmap*2; suong tron trong gamma. Can MaterialFlag_Lightmap.
+    // layerTiling = (keyLight xyz don vi, gloss), extra = (highlight rgb, fillPower (chua dung))
+    MaterialFlag_LightmapSpecular = 1u << 11,
 };
 
 inline constexpr u32 kMaterialMaxLayers = 4;
@@ -148,7 +171,12 @@ struct MaterialHeader {
     char name[64] = {}; // debug (NUL-terminated, cat ngan)
     AssetId layerTextures[kMaterialMaxLayers] = {}; // MaterialFlag_Splat
     float4 layerTiling{1, 1, 1, 1};                 // so lan lap UV moi lop
+    AssetId lightmapTexture = kInvalidAssetId;      // MaterialFlag_Lightmap
+    AssetId maskTexture = kInvalidAssetId;          // MaterialFlag_LightmapMask
+    AssetId glowTexture = kInvalidAssetId;          // MaterialFlag_Glow
+    float4 extra{0, 0, 0, 0};                       // LightmapSpecular: highlight rgb, w fillPower; con lai du phong
 };
+static_assert(sizeof(MaterialHeader) == 224);
 
 // ---------------------------------------------------------------------------
 // Scene (zone): node phan cap + renderable. Node sap xep cha truoc con (parent < index) de tinh world 1 luot.
@@ -169,6 +197,8 @@ enum SceneRenderableFlags : u32 {
     // Skinned: mesh co joints/weights, skeleton != 0. Theo glTF, transform cua node mesh bi bo qua: dinh (bind pose)
     // nam trong khong gian goc scene, palette[j] = world * model[j] * inverseBind[j]. worldBounds = hop bind pose.
     SceneRenderableFlag_Skinned = 1u << 2,
+    // Lop nen troi (cung voi Sky): depth xa vo cuc nhung KHONG di theo camera (nui nen dat co dinh trong the gioi)
+    SceneRenderableFlag_Backdrop = 1u << 3,
 };
 
 struct SceneRenderable {
@@ -178,8 +208,9 @@ struct SceneRenderable {
     AssetId material = kInvalidAssetId;
     AssetId skeleton = kInvalidAssetId; // SceneRenderableFlag_Skinned
     AABB worldBounds; // da nhan world transform (tinh o cooker)
+    float4 lightmapST{1, 1, 0, 0}; // 64: uv1 * xy + zw (Unity lightmapScaleOffset theo renderer); float4 can 16 -> 80 B
 };
-static_assert(sizeof(SceneRenderable) == 56);
+static_assert(sizeof(SceneRenderable) == 80);
 
 // Cell (o luoi cellSize x cellSize tren XZ) de cull theo khoi, HLOD va streaming chi tiet theo khoang cach:
 // renderable chi tiet [firstRenderable, +renderableCount) va proxy HLOD [firstHlod, +hlodCount) deu nam trong mang
@@ -221,8 +252,9 @@ struct SceneHeader {
     u32 pvsOffset = 0; // 0 = khong PVS; khoi cellCount hang x pvsStride byte (bitset, xem SceneCell)
     u32 pvsStride = 0;
     AssetId lightBake = kInvalidAssetId; // asset LightBake "light/<zone>" (bong tinh + probe); 0 = khong co
+    AssetId environment = kInvalidAssetId; // asset ZoneEnv "env/<zone>" (profile gio/mua, suong, nen troi); 0 = khong co
 };
-static_assert(sizeof(SceneHeader) == 96);
+static_assert(sizeof(SceneHeader) == 104);
 
 // ---------------------------------------------------------------------------
 // Skeleton: joint theo thu tu skin glTF (index trong vertex joints), cha truoc con (parent < index), bind pose cuc bo
@@ -781,6 +813,52 @@ struct LightBakeHeader {
     u32 reserved[5] = {};       // 172 -> 192
 };
 static_assert(sizeof(LightBakeHeader) == 192);
+
+// ---------------------------------------------------------------------------
+// ZoneEnv: moi truong zone bac tu Unity (RenderSettings + WeatherManager) qua bo du lieu lacduong-threejs
+// (assets/maps/environment/<zone>.json + backdrops.json). Profile theo khung gio: slot 0 dem, 1 binh minh, 2 ngay,
+// 3 hoang hon; +12 = troi mua. Lich (schedule) chuyen slot theo gio. Runtime: renderer::evalZoneEnv(hour, weather, tier,
+// khoang cach camera) -> SceneLighting che do env (mat troi quay theo gio, ambient palette, haze, suong Unity exp2 co he so
+// "aerial" cho camera tren cao, tint lop nui nen). Cong thuc giong map-environment.js / map-render.js cua demo.
+// ---------------------------------------------------------------------------
+enum ZoneEnvFlags : u32 {
+    ZoneEnvFlag_Cycle = 1u << 0,         // mode "cycle": blend profile theo lich; tat = co dinh (profile slot 2)
+    ZoneEnvFlag_Fog = 1u << 1,           // RenderSettings.fog bat
+    ZoneEnvFlag_RainSupported = 1u << 2, // co profile mua (slot 12..15)
+};
+enum ZoneEnvProfileFlags : u32 { ZoneEnvProfileFlag_Night = 1u << 0 };
+
+struct ZoneEnvProfile {
+    u32 slot = 0;            // 0..3 troi quang, 12..15 mua
+    u32 flags = 0;           // ZoneEnvProfileFlags
+    f32 night = 0.0f;        // 0..1 theo slot (1, .31, 0, .16)
+    f32 pad = 0.0f;
+    float4 sun;              // rgb mau mat troi (gia tri Unity, dung truc tiep = linear), w = cuong do
+    float4 haze;             // rgb mau suong = nen troi (linear), w = 1
+    float4 ambient;          // rgb palette theo slot (linear; chua nhan (.8 - .36*night)), w = 0
+    float4 mountains;        // rgba tint lop nui nen (gia tri Unity, nhan trong gamma)
+    float4 fogHigh;          // x density, y start (m), z end (m), w = 0 (tier High/Medium)
+    float4 fogLow;           // tier Low
+    AssetId sky = kInvalidAssetId; // texture panorama troi cua profile (0 = khong)
+    u64 pad2 = 0;
+};
+static_assert(sizeof(ZoneEnvProfile) == 128);
+
+struct ZoneEnvHeader {
+    AssetHeader header;      // 0: flags = ZoneEnvFlags
+    float3 sunDir;           // 16: huong TOI mat troi luc trua (world, = -forward cua Directional light)
+    f32 sunIntensity;        // 28
+    float4 sunColor;         // 32: rgb Directional light (dung truc tiep), w = 0
+    float4 fog;              // 48: RenderSettings: x mode (1 linear, 2 exp, 3 exp2), y start, z end, w density
+    float4 fogColor;         // 64: RenderSettings fog color (sRGB), w = 1
+    float4 ambient;          // 80: RenderSettings ambient (sRGB), w = intensity
+    float4 schedule;         // 96: gio ket thuc chuyen tiep, tang dan (vd 4, 8, 16, 20)
+    u32 scheduleSlot[4];     // 112: slot dat toi tai moc tuong ung (vd 1, 2, 3, 0)
+    u32 profileCount = 0;    // 128
+    u32 profilesOffset = 0;  // 132: ZoneEnvProfile[profileCount]
+    u32 reserved[6] = {};    // 136 -> 160
+};
+static_assert(sizeof(ZoneEnvHeader) == 160);
 
 // ---------------------------------------------------------------------------
 // Pak: container nhieu asset, moi entry nen zstd rieng (hoac khong nen). Table + string table o cuoi file.

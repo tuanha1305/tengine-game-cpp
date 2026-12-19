@@ -98,23 +98,44 @@ struct FrameUbo {
     float4 frameMisc;    // x MSAA alpha-to-coverage (1), y terrain 2 tap (1), z mat do suong, w suong bat dau (m)
     float4 fogColor;     // rgb mau suong (linear), w exposure tonemap (0 = tat)
     float4 quality;      // x bong tinh 1 tap (1) / PCF 4 tap (0), y terrain xa chi lop troi (m, 0 = tat), zw du phong
+    float4 env0;         // che do env: x bat, y night, z che do suong Unity, w he so aerial
+    float4 env1;         // x suong bat dau, y ket thuc, z mat do, w aerial bat
+    float4 envSun;       // rgb mat troi (linear)
+    float4 envAmbient;   // rgb ambient (linear)
+    float4 envHaze;      // rgb haze (linear)
+    float4 envTint;      // rgba tint lop nui nen
 };
-static_assert(sizeof(FrameUbo) == 432);
+static_assert(sizeof(FrameUbo) == 528);
 struct ShadowUbo {
     float4x4 viewProj;
 };
 struct MaterialUbo {
     float4 baseColor;
-    float4 params; // x cutoff, y unlit, z noTexture, w splat (1) / nuoc (2)
-    float4 tiling; // splat: so lan lap moi lop
+    float4 params;  // x cutoff, y unlit, z noTexture, w splat (1) / nuoc (2)
+    float4 tiling;  // splat: so lan lap moi lop
+    float4 params2; // x lightmap, y mask, z glow, w wind
+    float4 params3; // x backdrop, y skybox, z chieu sang 2 mat, w LightmapSpecular (1): tiling = (key xyz, gloss)
+    float4 params4; // LightmapSpecular: highlight rgb, w fillPower
 };
+// Duyet moi texture material tham chieu (theo co): base, lop splat, lightmap, mask, glow.
+template <class F>
+void forEachMaterialTexture(const MaterialHeader& mh, F&& fn) {
+    fn(mh.baseColorTexture);
+    if (mh.header.flags & MaterialFlag_Splat) {
+        for (u32 k = 0; k < kMaterialMaxLayers; ++k) fn(mh.layerTextures[k]);
+    }
+    if (mh.header.flags & MaterialFlag_Lightmap) fn(mh.lightmapTexture);
+    if (mh.header.flags & MaterialFlag_LightmapMask) fn(mh.maskTexture);
+    if (mh.header.flags & MaterialFlag_Glow) fn(mh.glowTexture);
+}
 struct InstanceData {
     float4 world[3];
     float4 normal[3];
     float4 probe0; // ambient probe huong len (rgb) + sky visibility
     float4 probe1; // ambient probe huong xuong (rgb) + co probe (1)
+    float4 lightmapST; // uv1 * xy + zw
 };
-static_assert(sizeof(InstanceData) == 128);
+static_assert(sizeof(InstanceData) == 144);
 
 constexpr u8 kVS = static_cast<u8>(1u << static_cast<u8>(ShaderStage::Vertex));
 constexpr u8 kFS = static_cast<u8>(1u << static_cast<u8>(ShaderStage::Fragment));
@@ -243,9 +264,12 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
                                                  {4, BindingType::Sampler, 1, kFS}};       // compare
     const BindGroupLayoutEntry materialEntries[] = {
         {0, BindingType::SampledTexture, 1, kFS}, {1, BindingType::Sampler, 1, kFS},
-        {2, BindingType::UniformBuffer, 1, kFS},  {3, BindingType::SampledTexture, 1, kFS},
+        {2, BindingType::UniformBuffer, 1, static_cast<u8>(kVS | kFS)}, {3, BindingType::SampledTexture, 1, kFS},
         {4, BindingType::SampledTexture, 1, kFS}, {5, BindingType::SampledTexture, 1, kFS},
-        {6, BindingType::SampledTexture, 1, kFS}}; // 3..6: lop splat (terrain), white neu khong dung
+        {6, BindingType::SampledTexture, 1, kFS}, // 3..6: lop splat (terrain), white neu khong dung
+        {7, BindingType::SampledTexture, 1, kFS}, // lightmap
+        {8, BindingType::SampledTexture, 1, kFS}, // mask bong
+        {9, BindingType::SampledTexture, 1, kFS}}; // glow
     BindGroupLayoutDesc ld;
     ld.entries = Span<const BindGroupLayoutEntry>(frameEntries, 5);
     ld.debugName = "scene_set0_frame";
@@ -255,7 +279,7 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
     ld.debugName = "shadow_set0";
     m_shadowLayout = dev->createBindGroupLayout(ld);
     m_shadowUboStride = alignUp(static_cast<u32>(sizeof(ShadowUbo)), caps.uniformBufferAlignment);
-    ld.entries = Span<const BindGroupLayoutEntry>(materialEntries, 7);
+    ld.entries = Span<const BindGroupLayoutEntry>(materialEntries, 10);
     ld.debugName = "scene_set1_material";
     m_materialLayout = dev->createBindGroupLayout(ld);
     const BindGroupLayoutEntry skinEntries[] = {{0, BindingType::UniformBufferDynamic, 1, kVS}};
@@ -560,7 +584,7 @@ void SceneRenderer::evictEntry(Kind k, u32 index) {
         m_dev->destroyBuffer(m.ubo);
         eraseIndexIf(m_materialIndex, m.id, index);
         --m_stats.materials;
-        for (u32 i = 0; i < 1 + kMaterialMaxLayers; ++i) {
+        for (u32 i = 0; i < kMaterialTextureSlots; ++i) {
             if (m.textures[i] != ~0u) {
                 release(Kind::Texture, m.textures[i]);
                 m.textures[i] = ~0u;
@@ -783,6 +807,7 @@ u32 SceneRenderer::createMesh(AssetId id, const MeshView& mv) {
     gm.ib = m_dev->createBuffer(bd, mv.indexData());
     gm.indexFormat = (h.header.flags & MeshFlag_Index32) ? IndexFormat::U32 : IndexFormat::U16;
     gm.vertexStride = h.vertexStride;
+    gm.meshFlags = h.header.flags;
     gm.lodCount = h.lodCount;
     for (u32 l = 0; l < h.lodCount; ++l) {
         gm.lods[l] = h.lods[l];
@@ -847,15 +872,31 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
     }
     const bool alphaTest = gm.tmpl == MaterialTemplate::AlphaTest || (mh.header.flags & MaterialFlag_AlphaTest) != 0;
     gm.alphaTest = alphaTest;
+    // env: lightmap (uv1) / mask / glow; chi bat khi texture co that (thieu -> white, cong thuc van chay)
+    const u32 mf = mh.header.flags;
+    gm.textures[5] = (mf & MaterialFlag_Lightmap) ? textureOrWhite(mh.lightmapTexture) : ~0u;
+    gm.textures[6] = (mf & MaterialFlag_LightmapMask) ? textureOrWhite(mh.maskTexture) : ~0u;
+    gm.textures[7] = (mf & MaterialFlag_Glow) ? textureOrWhite(mh.glowTexture) : ~0u;
+    gm.lightmap = (mf & MaterialFlag_Lightmap) != 0 && gm.textures[5] != ~0u;
+    gm.backdrop = (mf & MaterialFlag_Backdrop) != 0;
     MaterialUbo ubo;
     ubo.baseColor = mh.baseColor;
     ubo.params = float4(alphaTest ? (mh.alphaCutoff > 0.0f ? mh.alphaCutoff : 0.5f) : 0.0f,
                         gm.tmpl == MaterialTemplate::Unlit || gm.tmpl == MaterialTemplate::Additive ? 1.0f : 0.0f,
                         texIdx == ~0u ? 1.0f : 0.0f, gm.tmpl == MaterialTemplate::Water ? 2.0f : splat ? 1.0f : 0.0f);
     ubo.tiling = mh.layerTiling;
+    ubo.params2 = float4(gm.lightmap ? 1.0f : 0.0f, gm.lightmap && gm.textures[6] != ~0u ? 1.0f : 0.0f,
+                         gm.textures[7] != ~0u ? 1.0f : 0.0f, (mf & MaterialFlag_Wind) ? 1.0f : 0.0f);
+    ubo.params3 = float4(gm.backdrop ? 1.0f : 0.0f, (mf & MaterialFlag_Skybox) ? 1.0f : 0.0f,
+                         (mf & MaterialFlag_TwoSidedLit) || splat ? 1.0f : 0.0f,
+                         (mf & MaterialFlag_LightmapSpecular) && gm.lightmap ? 1.0f : 0.0f);
+    ubo.params4 = mh.extra;
     gm.uboBaseColor = ubo.baseColor;
     gm.uboParams = ubo.params;
     gm.uboTiling = ubo.tiling;
+    gm.uboParams2 = ubo.params2;
+    gm.uboParams3 = ubo.params3;
+    gm.uboParams4 = ubo.params4;
     BufferDesc bd;
     bd.size = m_materialUboStride;
     bd.usage = BufferUsage::Uniform | BufferUsage::TransferDst;
@@ -865,15 +906,16 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
         // Warm-up: pipeline cho stride tinh (pos+normal+uv) va skinned; bien the prepass/EQUAL neu alpha test; bong neu
         // r.shadow > 0. Tao luc material len GPU (trai deu qua cac frame nap async) thay vi khung o lan ve dau tien.
         const u32 before = static_cast<u32>(m_pipelines.size());
-        const u32 strideStatic = meshVertexStride(MeshFlag_HasNormal | MeshFlag_HasUv0);
+        const u32 flagsStatic = MeshFlag_HasNormal | MeshFlag_HasUv0 | (gm.lightmap ? MeshFlag_HasUv1 : 0u);
+        const u32 strideStatic = meshVertexStride(flagsStatic);
         const u32 strideSkin = meshVertexStride(MeshFlag_HasNormal | MeshFlag_HasUv0 | MeshFlag_HasSkin);
-        getPipeline(gm, strideStatic, false, false, false);
-        if (gm.tmpl != MaterialTemplate::Water && gm.tmpl != MaterialTemplate::Additive) {
-            getPipeline(gm, strideSkin, false, true, false);
+        getPipeline(gm, strideStatic, flagsStatic, false, false, false);
+        if (gm.tmpl != MaterialTemplate::Water && gm.tmpl != MaterialTemplate::Additive && !gm.lightmap) {
+            getPipeline(gm, strideSkin, MeshFlag_HasSkin, false, true, false);
         }
         if (gm.alphaTest && m_sampleCount == 1) {
-            getPrepassPipeline(gm, strideStatic, false);
-            getPipeline(gm, strideStatic, false, false, true);
+            getPrepassPipeline(gm, strideStatic, flagsStatic, false);
+            getPipeline(gm, strideStatic, flagsStatic, false, false, true);
         }
         if (g_cvShadow.get() > 0 && gm.tmpl != MaterialTemplate::AlphaBlend && gm.tmpl != MaterialTemplate::Additive &&
             gm.tmpl != MaterialTemplate::Water) {
@@ -881,7 +923,7 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
         }
         m_stats.pipelinesWarm += static_cast<u32>(m_pipelines.size()) - before;
     }
-    BindGroupEntry e[7];
+    BindGroupEntry e[10];
     e[0].binding = 0;
     e[0].texture = texIdx == ~0u ? m_whiteTexture : m_textures[texIdx].tex;
     e[1].binding = 1;
@@ -893,9 +935,13 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
         e[3 + k].binding = 3 + k;
         e[3 + k].texture = layerIdx[k] == ~0u ? m_whiteTexture : m_textures[layerIdx[k]].tex;
     }
+    for (u32 k = 0; k < 3; ++k) {
+        e[7 + k].binding = 7 + k;
+        e[7 + k].texture = gm.textures[5 + k] == ~0u ? m_whiteTexture : m_textures[gm.textures[5 + k]].tex;
+    }
     BindGroupDesc gd;
     gd.layout = m_materialLayout;
-    gd.entries = Span<const BindGroupEntry>(e, 7);
+    gd.entries = Span<const BindGroupEntry>(e, 10);
     gd.debugName = mh.name;
     gm.group = m_dev->createBindGroup(gd);
     gm.bytes = 0; // UBO nho, khong tinh ngan sach
@@ -1008,12 +1054,7 @@ void SceneRenderer::updateLoadPriorities() {
     for (usize i = 0; i < m_pendingMaterials.size(); ++i) {
         const PendingMaterial& pm = m_pendingMaterials[i];
         const f32 p = priorityOf(pm.id);
-        bump(pm.header.baseColorTexture, p);
-        if (pm.header.header.flags & MaterialFlag_Splat) {
-            for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
-                bump(pm.header.layerTextures[k], p);
-            }
-        }
+        forEachMaterialTexture(pm.header, [&](AssetId t) { bump(t, p); });
     }
 }
 
@@ -1347,6 +1388,7 @@ bool SceneRenderer::parseScene(Scene& sc) {
         p.localBounds = r.worldBounds;
         p.bounds = r.worldBounds.isValid() ? transform(sc.root, r.worldBounds) : r.worldBounds;
         p.hlod = (r.flags & SceneRenderableFlag_Hlod) != 0;
+        p.lightmapST = r.lightmapST;
     }
     // cell: record thuoc cell nao; scene-level pending = global + HLOD + cell luon chi tiet
     const Span<const SceneCell> cells = sv.cells();
@@ -1361,6 +1403,7 @@ bool SceneRenderer::parseScene(Scene& sc) {
     if (rootIdentity && sv.header->lightBake != kInvalidAssetId) {
         loadLightBake(sc, sv.header->lightBake);
     }
+    sc.environment = sv.header->environment;
     if (sv.hasPvs() && m_cfg.pvs && rootIdentity) { // PVS tinh trong luoi goc scene: scene dat theo root bo qua PVS
         sc.pvsStride = sv.header->pvsStride;
         sc.pvs.resize(static_cast<usize>(cells.size()) * sc.pvsStride);
@@ -1670,14 +1713,7 @@ void SceneRenderer::onBlobLoaded(ReadyAsset&& a) {
                 enqueueLoad(tid, AssetType::Texture);
             }
         };
-        if (pm.header.baseColorTexture != kInvalidAssetId) {
-            wantTex(pm.header.baseColorTexture);
-            if (pm.header.header.flags & MaterialFlag_Splat) {
-                for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
-                    wantTex(pm.header.layerTextures[k]);
-                }
-            }
-        }
+        forEachMaterialTexture(pm.header, wantTex);
         m_pendingMaterials.pushBack(pm);
         return;
     }
@@ -1806,12 +1842,8 @@ void SceneRenderer::resolveMaterials() {
     for (usize i = 0; i < m_pendingMaterials.size();) {
         const PendingMaterial& pm = m_pendingMaterials[i];
         const MaterialHeader& mh = pm.header;
-        bool ready = textureResolved(mh.baseColorTexture);
-        if (ready && (mh.header.flags & MaterialFlag_Splat) && mh.baseColorTexture != kInvalidAssetId) {
-            for (u32 k = 0; ready && k < kMaterialMaxLayers; ++k) {
-                ready = textureResolved(mh.layerTextures[k]);
-            }
-        }
+        bool ready = true;
+        forEachMaterialTexture(mh, [&](AssetId t) { ready = ready && textureResolved(t); });
         if (!ready) {
             ++i;
             continue;
@@ -1892,6 +1924,8 @@ void SceneRenderer::activateRenderables(Scene& sc, u32 slot, Vector<u32>& pendin
         }
         out.bounds = p.bounds;
         out.sky = (p.flags & SceneRenderableFlag_Sky) != 0;
+        out.backdrop = out.sky && (p.flags & SceneRenderableFlag_Backdrop) != 0;
+        out.lightmapST = p.lightmapST;
         if (skin == ~0u && !out.sky) {
             assignProbe(out);
         }
@@ -1999,14 +2033,7 @@ void SceneRenderer::dropPendingMaterialRefs(const PendingMaterial& pm) {
             }
         }
     };
-    if (pm.header.baseColorTexture != kInvalidAssetId) {
-        drop(pm.header.baseColorTexture);
-        if (pm.header.header.flags & MaterialFlag_Splat) {
-            for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
-                drop(pm.header.layerTextures[k]);
-            }
-        }
-    }
+    forEachMaterialTexture(pm.header, drop);
 }
 
 // Bo muc cache cu khoi index (ban moi se duoc nap vao slot khac); 0 ref -> xoa ngay, con ref -> xoa khi ve 0 (LRU).
@@ -2088,7 +2115,7 @@ void SceneRenderer::applyAssetChanges() {
         if (!m.alive || changed.contains(m.id)) {
             continue;
         }
-        for (u32 t = 0; t < 1 + kMaterialMaxLayers; ++t) {
+        for (u32 t = 0; t < kMaterialTextureSlots; ++t) {
             if (m.textures[t] != ~0u && changed.contains(m_textures[m.textures[t]].id)) {
                 changed.insert(m.id, u8{1});
                 break;
@@ -2100,10 +2127,8 @@ void SceneRenderer::applyAssetChanges() {
         if (changed.contains(pm.id)) {
             continue;
         }
-        bool hit = changed.contains(pm.header.baseColorTexture);
-        for (u32 k = 0; !hit && k < kMaterialMaxLayers; ++k) {
-            hit = changed.contains(pm.header.layerTextures[k]);
-        }
+        bool hit = false;
+        forEachMaterialTexture(pm.header, [&](AssetId t) { hit = hit || changed.contains(t); });
         if (hit) {
             changed.insert(pm.id, u8{1});
         }
@@ -2198,22 +2223,10 @@ void SceneRenderer::cancelLoadsIfIdle() {
     // pending material dang giu ref texture da tao -> tra lai
     for (usize i = 0; i < m_pendingMaterials.size(); ++i) {
         const MaterialHeader& mh = m_pendingMaterials[i].header;
-        if (mh.baseColorTexture == kInvalidAssetId) {
-            continue;
-        }
-        if (const u32* t = m_textureIndex.find(mh.baseColorTexture)) {
-            release(Kind::Texture, *t);
-        }
-        if (mh.header.flags & MaterialFlag_Splat) {
-            for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
-                if (mh.layerTextures[k] == kInvalidAssetId) {
-                    continue;
-                }
-                if (const u32* t = m_textureIndex.find(mh.layerTextures[k])) {
-                    release(Kind::Texture, *t);
-                }
-            }
-        }
+        forEachMaterialTexture(mh, [&](AssetId tid) {
+            if (tid == kInvalidAssetId) return;
+            if (const u32* t = m_textureIndex.find(tid)) release(Kind::Texture, *t);
+        });
     }
     m_pendingMaterials.clear();
     // giu muc "that bai" (khong yeu cau lai, khong lap canh bao); bo muc dang nap
@@ -2364,6 +2377,11 @@ AABB SceneRenderer::sceneBounds(SceneHandle h) const noexcept {
     return sc ? sc->bounds : AABB();
 }
 
+AssetId SceneRenderer::sceneEnvironment(SceneHandle h) const noexcept {
+    const Scene* sc = sceneOf(h);
+    return sc ? sc->environment : kInvalidAssetId;
+}
+
 void SceneRenderer::update() {
     applyAssetChanges();
     if (m_stats.scenes == 0) {
@@ -2419,7 +2437,34 @@ void SceneRenderer::waitScene() {
     }
 }
 
-PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStride, bool sky, bool skinned, bool prepassEqual) {
+// Attribute pass mau/prepass (scene.vert): 0..10 co dinh, 13 uv1 / 14 color (mesh khong co -> tro vao offset hop le trong
+// stride: uv0 / pos, shader khong doc), 15 lightmap ST (instance), 11/12 joints+weights o cuoi vertex (skinned).
+static u32 sceneVertexAttributes(u32 vertexStride, u32 meshFlags, bool skinned, VertexAttribute out[16]) {
+    const bool hasUv1 = (meshFlags & MeshFlag_HasUv1) != 0;
+    const bool hasColor = (meshFlags & MeshFlag_HasColor) != 0;
+    const VertexAttribute attrs[] = {
+        {0, 0, Format::RGBA16_SNORM, 0},      {1, 0, Format::RG16_SNORM, 8},        {2, 0, Format::RG16_FLOAT_VERTEX, 12},
+        {3, 1, Format::RGBA32_FLOAT, 0},      {4, 1, Format::RGBA32_FLOAT, 16},     {5, 1, Format::RGBA32_FLOAT, 32},
+        {6, 1, Format::RGBA32_FLOAT, 48},     {7, 1, Format::RGBA32_FLOAT, 64},     {8, 1, Format::RGBA32_FLOAT, 80},
+        {9, 1, Format::RGBA32_FLOAT, 96},     {10, 1, Format::RGBA32_FLOAT, 112}, // probe
+        {13, 0, Format::RG16_FLOAT_VERTEX, hasUv1 ? meshUv1Offset(meshFlags) : 12u},
+        {14, 0, Format::RGBA8_UNORM, hasColor ? meshColorOffset(meshFlags) : 0u},
+        {15, 1, Format::RGBA32_FLOAT, 128}, // lightmap ST
+        // skinned: joints + weights o cuoi vertex (stride - 8, stride - 4)
+        {11, 0, Format::RGBA8_UINT, vertexStride >= 24 ? vertexStride - 8 : 16},
+        {12, 0, Format::RGBA8_UNORM, vertexStride >= 24 ? vertexStride - 4 : 20},
+    };
+    const u32 n = skinned ? 16u : 14u;
+    for (u32 i = 0; i < n; ++i) out[i] = attrs[i];
+    return n;
+}
+
+static u32 vertexLayoutKeyBits(u32 meshFlags) {
+    return ((meshFlags & MeshFlag_HasUv1) ? 1u << 24 : 0u) | ((meshFlags & MeshFlag_HasColor) ? 1u << 25 : 0u);
+}
+
+PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStride, u32 meshFlags, bool sky, bool skinned,
+                                          bool prepassEqual) {
     PipelineKey key;
     const bool depthWrite = mat.depthWrite && !sky;
     const bool doubleSided = mat.doubleSided || sky;
@@ -2429,7 +2474,7 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
                           mat.tmpl != MaterialTemplate::Water;
     key.value = static_cast<u32>(mat.tmpl) | (doubleSided ? 1u << 8 : 0u) | (depthWrite ? 1u << 9 : 0u) |
                 (sky ? 1u << 10 : 0u) | (skinned ? 1u << 11 : 0u) | (opaqueFs ? 1u << 12 : 0u) | (prepassEqual ? 1u << 13 : 0u) |
-                (sampleBits << 14) | (vertexStride << 16);
+                (sampleBits << 14) | (vertexStride << 16) | vertexLayoutKeyBits(meshFlags);
     for (usize i = 0; i < m_pipelineKeys.size(); ++i) {
         if (m_pipelineKeys[i] == key) {
             return m_pipelines[i];
@@ -2437,15 +2482,8 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     }
     const DeviceCaps& caps = m_dev->caps();
     const VertexBinding bindings[] = {{vertexStride, false}, {static_cast<u32>(sizeof(InstanceData)), true}};
-    const VertexAttribute attrs[] = {
-        {0, 0, Format::RGBA16_SNORM, 0},      {1, 0, Format::RG16_SNORM, 8},        {2, 0, Format::RG16_FLOAT_VERTEX, 12},
-        {3, 1, Format::RGBA32_FLOAT, 0},      {4, 1, Format::RGBA32_FLOAT, 16},     {5, 1, Format::RGBA32_FLOAT, 32},
-        {6, 1, Format::RGBA32_FLOAT, 48},     {7, 1, Format::RGBA32_FLOAT, 64},     {8, 1, Format::RGBA32_FLOAT, 80},
-        {9, 1, Format::RGBA32_FLOAT, 96},     {10, 1, Format::RGBA32_FLOAT, 112}, // probe
-        // skinned: joints + weights o cuoi vertex (stride - 8, stride - 4)
-        {11, 0, Format::RGBA8_UINT, vertexStride >= 24 ? vertexStride - 8 : 16},
-        {12, 0, Format::RGBA8_UNORM, vertexStride >= 24 ? vertexStride - 4 : 20},
-    };
+    VertexAttribute attrs[16];
+    const u32 attrCount = sceneVertexAttributes(vertexStride, meshFlags, skinned, attrs);
     const BindGroupLayoutHandle layouts[] = {m_frameLayout, m_materialLayout, m_skinLayout};
     ColorTargetState ct;
     ct.format = caps.swapchainFormat;
@@ -2471,7 +2509,7 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     pd.vertex = skinned ? m_vsSkinned : m_vs;
     pd.fragment = opaqueFs ? m_fsOpaque : m_fs;
     pd.vertexBindings = Span<const VertexBinding>(bindings, 2);
-    pd.vertexAttributes = Span<const VertexAttribute>(attrs, skinned ? 13u : 11u);
+    pd.vertexAttributes = Span<const VertexAttribute>(attrs, attrCount);
     pd.bindGroupLayouts = Span<const BindGroupLayoutHandle>(layouts, skinned ? 3u : 2u);
     pd.colorTargets = Span<const ColorTargetState>(&ct, 1);
     pd.depthStencil.format = Format::D32_FLOAT;
@@ -2493,11 +2531,12 @@ PipelineHandle SceneRenderer::getPipeline(const GpuMaterial& mat, u32 vertexStri
     return pso;
 }
 
-PipelineHandle SceneRenderer::getPrepassPipeline(const GpuMaterial& mat, u32 vertexStride, bool skinned) {
+PipelineHandle SceneRenderer::getPrepassPipeline(const GpuMaterial& mat, u32 vertexStride, u32 meshFlags, bool skinned) {
     PipelineKey key;
     const bool doubleSided = mat.doubleSided;
     const u32 sampleBits = m_sampleCount >= 8 ? 3u : m_sampleCount >= 4 ? 2u : m_sampleCount >= 2 ? 1u : 0u;
-    key.value = (3u << 12) | (doubleSided ? 1u << 8 : 0u) | (skinned ? 1u << 11 : 0u) | (sampleBits << 14) | (vertexStride << 16);
+    key.value = (3u << 12) | (doubleSided ? 1u << 8 : 0u) | (skinned ? 1u << 11 : 0u) | (sampleBits << 14) | (vertexStride << 16) |
+                vertexLayoutKeyBits(meshFlags);
     for (usize i = 0; i < m_pipelineKeys.size(); ++i) {
         if (m_pipelineKeys[i] == key) {
             return m_pipelines[i];
@@ -2506,14 +2545,8 @@ PipelineHandle SceneRenderer::getPrepassPipeline(const GpuMaterial& mat, u32 ver
     const DeviceCaps& caps = m_dev->caps();
     // Cung vertex shader + attribute + cull nhu pass mau -> depth trung khop (EQUAL)
     const VertexBinding bindings[] = {{vertexStride, false}, {static_cast<u32>(sizeof(InstanceData)), true}};
-    const VertexAttribute attrs[] = {
-        {0, 0, Format::RGBA16_SNORM, 0},      {1, 0, Format::RG16_SNORM, 8},        {2, 0, Format::RG16_FLOAT_VERTEX, 12},
-        {3, 1, Format::RGBA32_FLOAT, 0},      {4, 1, Format::RGBA32_FLOAT, 16},     {5, 1, Format::RGBA32_FLOAT, 32},
-        {6, 1, Format::RGBA32_FLOAT, 48},     {7, 1, Format::RGBA32_FLOAT, 64},     {8, 1, Format::RGBA32_FLOAT, 80},
-        {9, 1, Format::RGBA32_FLOAT, 96},     {10, 1, Format::RGBA32_FLOAT, 112},
-        {11, 0, Format::RGBA8_UINT, vertexStride >= 24 ? vertexStride - 8 : 16},
-        {12, 0, Format::RGBA8_UNORM, vertexStride >= 24 ? vertexStride - 4 : 20},
-    };
+    VertexAttribute attrs[16];
+    const u32 attrCount = sceneVertexAttributes(vertexStride, meshFlags, skinned, attrs);
     const BindGroupLayoutHandle layouts[] = {m_frameLayout, m_materialLayout, m_skinLayout};
     ColorTargetState ct;
     ct.format = caps.swapchainFormat;
@@ -2522,7 +2555,7 @@ PipelineHandle SceneRenderer::getPrepassPipeline(const GpuMaterial& mat, u32 ver
     pd.vertex = skinned ? m_vsSkinned : m_vs;
     pd.fragment = m_fsPrepass;
     pd.vertexBindings = Span<const VertexBinding>(bindings, 2);
-    pd.vertexAttributes = Span<const VertexAttribute>(attrs, skinned ? 13u : 11u);
+    pd.vertexAttributes = Span<const VertexAttribute>(attrs, attrCount);
     pd.bindGroupLayouts = Span<const BindGroupLayoutHandle>(layouts, skinned ? 3u : 2u);
     pd.colorTargets = Span<const ColorTargetState>(&ct, 1);
     pd.depthStencil.format = Format::D32_FLOAT;
@@ -3283,9 +3316,15 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
                                  1.0f / static_cast<f32>(m_shadowAtlasRes), cascadeTexel[0] * 1.5f, cascadeTexel[1] * 1.5f);
         fu.shadowMisc = float4(g_cvShadowStrength.get(), static_cast<f32>(cascadeCount), g_cvShadowBias.get(), probesOn ? 1.0f : 0.0f);
         fu.frameMisc = float4(m_sampleCount > 1 ? 1.0f : 0.0f, g_cvTerrainDetail.get() > 0 ? 1.0f : 0.0f,
-                              g_cvFog.get() ? light.fogDensity : 0.0f, light.fogStart);
+                              g_cvFog.get() ? (light.envMode ? 1.0f : light.fogDensity) : 0.0f, light.fogStart);
         fu.fogColor = float4(light.fogColor, g_cvTonemap.get() ? light.exposure : 0.0f);
         fu.quality = float4(g_cvShadowStaticPcf.get() ? 0.0f : 1.0f, g_cvTerrainFarDist.get(), 0.0f, 0.0f);
+        fu.env0 = float4(light.envMode ? 1.0f : 0.0f, light.night, static_cast<f32>(light.envFogMode), light.envFogScale);
+        fu.env1 = float4(light.envFogStart, light.envFogEnd, light.envFogRate, light.envAerial ? 1.0f : 0.0f);
+        fu.envSun = float4(light.envSun, 0.0f);
+        fu.envAmbient = float4(light.envAmbient, 0.0f);
+        fu.envHaze = float4(light.envHaze, 0.0f);
+        fu.envTint = light.envTint;
         void* p = dev->mapBuffer(slot.frameUbo);
         std::memcpy(p, &fu, sizeof(fu));
         dev->unmapBuffer(slot.frameUbo);
@@ -3354,13 +3393,16 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         d.normal[1].w = static_cast<f32>(lod); // debug view LOD
         d.normal[2].w = r.hlod ? 1.0f : 0.0f;  // debug view HLOD
         if (r.sky) { // di theo camera (skybox Unity la camera-relative); shader ep depth = xa vo cuc
-            d.world[0].w += cam.position.x;
-            d.world[1].w += cam.position.y;
-            d.world[2].w += cam.position.z;
-            d.normal[0].w = 1.0f;
+            if (!r.backdrop) { // backdrop (nui nen): co dinh trong the gioi, chi ep depth xa
+                d.world[0].w += cam.position.x;
+                d.world[1].w += cam.position.y;
+                d.world[2].w += cam.position.z;
+            }
+            d.normal[0].w = r.backdrop ? 2.0f : 1.0f;
         } else {
             d.normal[0].w = 0.0f;
         }
+        d.lightmapST = r.lightmapST;
         if (r.skin != ~0u) {
             d.probe0 = m_skins[r.skin].probe0;
             d.probe1 = m_skins[r.skin].probe1;
@@ -3539,8 +3581,9 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         const GpuMesh& gm = m_meshes[b.mesh];
         const GpuMaterial& mat = m_materials[b.material];
         const bool skinned = b.skinOffset != ~0u;
-        const PipelineHandle pso = phase == Phase::Prepass ? getPrepassPipeline(mat, gm.vertexStride, skinned)
-                                                           : getPipeline(mat, gm.vertexStride, b.sky, skinned, phase == Phase::AlphaEqual);
+        const PipelineHandle pso = phase == Phase::Prepass
+                                       ? getPrepassPipeline(mat, gm.vertexStride, gm.meshFlags, skinned)
+                                       : getPipeline(mat, gm.vertexStride, gm.meshFlags, b.sky, skinned, phase == Phase::AlphaEqual);
         if (!pso.isValid()) {
             return;
         }
@@ -3695,6 +3738,9 @@ bool SceneRenderer::setMaterialParams(AssetId id, const MaterialParams& p) {
     ubo.baseColor = gm.uboBaseColor;
     ubo.params = gm.uboParams;
     ubo.tiling = gm.uboTiling;
+    ubo.params2 = gm.uboParams2;
+    ubo.params3 = gm.uboParams3;
+    ubo.params4 = gm.uboParams4;
     // Buffer moi + bind group moi (buffer cu co the dang duoc GPU doc; backend huy tre theo frame).
     BufferDesc bd;
     bd.size = m_materialUboStride;
@@ -3703,7 +3749,7 @@ bool SceneRenderer::setMaterialParams(AssetId id, const MaterialParams& p) {
     const BufferHandle nb = m_dev->createBuffer(bd, Span<const u8>(reinterpret_cast<const u8*>(&ubo), sizeof(ubo)));
     if (!nb.isValid()) return false;
     auto texOf = [&](u32 idx) { return idx == ~0u || idx >= m_textures.size() || !m_textures[idx].tex.isValid() ? m_whiteTexture : m_textures[idx].tex; };
-    BindGroupEntry e[7];
+    BindGroupEntry e[10];
     e[0].binding = 0;
     e[0].texture = texOf(gm.textures[0]);
     e[1].binding = 1;
@@ -3715,9 +3761,13 @@ bool SceneRenderer::setMaterialParams(AssetId id, const MaterialParams& p) {
         e[3 + k].binding = 3 + k;
         e[3 + k].texture = gm.splat ? texOf(gm.textures[1 + k]) : m_whiteTexture;
     }
+    for (u32 k = 0; k < 3; ++k) {
+        e[7 + k].binding = 7 + k;
+        e[7 + k].texture = texOf(gm.textures[5 + k]);
+    }
     BindGroupDesc gd;
     gd.layout = m_materialLayout;
-    gd.entries = Span<const BindGroupEntry>(e, 7);
+    gd.entries = Span<const BindGroupEntry>(e, 10);
     gd.debugName = "scene_material_edit";
     const BindGroupHandle ng = m_dev->createBindGroup(gd);
     if (!ng.isValid()) {
