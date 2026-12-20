@@ -7,4 +7,5 @@ te_add_module(renderer
 te_add_spirv_shaders(te_renderer SHADERS ${CMAKE_SOURCE_DIR}/shaders/scene.vert ${CMAKE_SOURCE_DIR}/shaders/scene_skinned.vert ${CMAKE_SOURCE_DIR}/shaders/scene.frag ${CMAKE_SOURCE_DIR}/shaders/scene_opaque.frag ${CMAKE_SOURCE_DIR}/shaders/debug.vert ${CMAKE_SOURCE_DIR}/shaders/debug.frag
   ${CMAKE_SOURCE_DIR}/shaders/shadow.vert ${CMAKE_SOURCE_DIR}/shaders/shadow_skinned.vert ${CMAKE_SOURCE_DIR}/shaders/shadow.frag ${CMAKE_SOURCE_DIR}/shaders/prepass.frag
   ${CMAKE_SOURCE_DIR}/shaders/blob.vert ${CMAKE_SOURCE_DIR}/shaders/blob.frag
-  ${CMAKE_SOURCE_DIR}/shaders/blit.vert ${CMAKE_SOURCE_DIR}/shaders/blit.frag)
+  ${CMAKE_SOURCE_DIR}/shaders/blit.vert ${CMAKE_SOURCE_DIR}/shaders/blit.frag
+  ${CMAKE_SOURCE_DIR}/shaders/bloom_down.frag ${CMAKE_SOURCE_DIR}/shaders/bloom_composite.frag)

@@ -148,6 +148,22 @@ void buildMaterialBlob(const ImportedMaterial& m, const MaterialClass& cls, reso
     if (cls.tmpl == MaterialTemplate::Water) {
         // tiling.x = chu ky song/m, .y = toc do, .z = bien do m (override tiling=x,y,z); chua dat -> 0,12 / 0,8 / 0,6
         h.layerTiling = m.hasTiling ? m.splatTiling : float4(0.12f, 0.8f, 0.6f, 1.0f);
+        if (m.waterDepth && extra.waveA != kInvalidAssetId) {
+            // lacmap: FX/Water_WithColorDepth (map-render.js COLOR_DEPTH): 2 normal map song, do sau tu bed, phan xa haze
+            h.header.flags |= MaterialFlag_WaterDepth;
+            h.layerTextures[0] = extra.waveA;
+            h.layerTextures[1] = extra.waveB != kInvalidAssetId ? extra.waveB : extra.waveA;
+            h.layerTiling = m.waveST1;
+            h.extra = m.waveST2;
+            h.extra2 = m.wavePower;
+            h.extra3 = m.depthPower;
+            h.extra4 = float4(m.reflectTint.x, m.reflectTint.y, m.reflectTint.z, m.bedHigh);
+            h.extra5 = m.bedRect;
+            if (extra.bed != kInvalidAssetId) {
+                h.header.flags |= MaterialFlag_WaterBed;
+                h.layerTextures[2] = extra.bed;
+            }
+        }
     }
     // lacmap: lightmap Unity + co shader game goc (docs/02 §4.10)
     if (extra.lightmap != kInvalidAssetId) {
@@ -161,6 +177,15 @@ void buildMaterialBlob(const ImportedMaterial& m, const MaterialClass& cls, reso
     if (extra.glow != kInvalidAssetId) {
         h.header.flags |= MaterialFlag_Glow;
         h.glowTexture = extra.glow;
+    }
+    if (extra.lightmap != kInvalidAssetId && extra.nightLightmap != kInvalidAssetId && !m.splat) {
+        // bake dem (SECOND_BAKE): layerTextures[0..1] (khong dung chung voi splat)
+        h.header.flags |= MaterialFlag_NightBake;
+        h.layerTextures[0] = extra.nightLightmap;
+        if (extra.nightMask != kInvalidAssetId) {
+            h.header.flags |= MaterialFlag_NightMask;
+            h.layerTextures[1] = extra.nightMask;
+        }
     }
     if (m.specular && extra.lightmap != kInvalidAssetId && !m.splat && cls.tmpl != MaterialTemplate::Water) {
         h.header.flags |= MaterialFlag_LightmapSpecular;

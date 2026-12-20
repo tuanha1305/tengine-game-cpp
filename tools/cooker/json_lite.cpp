@@ -118,7 +118,7 @@ struct Parser {
                     ws();
                     if (p >= end || *p != ':') return fail("mong doi ':'");
                     ++p;
-                    v.obj.emplace_back(std::move(key), Value{});
+                    v.obj.push_back(Member{std::move(key), Value{}});
                     if (!value(v.obj.back().second)) return false;
                     ws();
                     if (p < end && *p == ',') {

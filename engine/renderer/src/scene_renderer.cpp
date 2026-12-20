@@ -115,13 +115,22 @@ struct MaterialUbo {
     float4 tiling;  // splat: so lan lap moi lop
     float4 params2; // x lightmap, y mask, z glow, w wind
     float4 params3; // x backdrop, y skybox, z chieu sang 2 mat, w LightmapSpecular (1): tiling = (key xyz, gloss)
-    float4 params4; // LightmapSpecular: highlight rgb, w fillPower
+    float4 params4; // LightmapSpecular: highlight rgb, w fillPower; WaterDepth: waveST2
+    float4 params5; // x bake dem (1), y mask dem (1), z nuoc do sau mau (1), w bed (1)
+    float4 params6; // WaterDepth: wavePower
+    float4 params7; // WaterDepth: depthPower
+    float4 params8; // WaterDepth: reflectTint rgb, w bed cao nhat
+    float4 params9; // WaterDepth: bed x0, z0, canh, thap nhat
 };
-// Duyet moi texture material tham chieu (theo co): base, lop splat, lightmap, mask, glow.
+// Material dung layerTextures[] (splat 4 lop; nuoc sau waveA/waveB/bed; bake dem lit/mask)?
+inline bool materialUsesLayers(u32 flags) noexcept {
+    return (flags & (MaterialFlag_Splat | MaterialFlag_WaterDepth | MaterialFlag_NightBake)) != 0;
+}
+// Duyet moi texture material tham chieu (theo co): base, lop splat/nuoc sau/bake dem, lightmap, mask, glow.
 template <class F>
 void forEachMaterialTexture(const MaterialHeader& mh, F&& fn) {
     fn(mh.baseColorTexture);
-    if (mh.header.flags & MaterialFlag_Splat) {
+    if (materialUsesLayers(mh.header.flags)) {
         for (u32 k = 0; k < kMaterialMaxLayers; ++k) fn(mh.layerTextures[k]);
     }
     if (mh.header.flags & MaterialFlag_Lightmap) fn(mh.lightmapTexture);
@@ -269,7 +278,9 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
         {6, BindingType::SampledTexture, 1, kFS}, // 3..6: lop splat (terrain), white neu khong dung
         {7, BindingType::SampledTexture, 1, kFS}, // lightmap
         {8, BindingType::SampledTexture, 1, kFS}, // mask bong
-        {9, BindingType::SampledTexture, 1, kFS}}; // glow
+        {9, BindingType::SampledTexture, 1, kFS}, // glow
+        {10, BindingType::SampledTexture, 1, kFS}, // lightmap dem (NightBake)
+        {11, BindingType::SampledTexture, 1, kFS}}; // mask dem
     BindGroupLayoutDesc ld;
     ld.entries = Span<const BindGroupLayoutEntry>(frameEntries, 5);
     ld.debugName = "scene_set0_frame";
@@ -279,7 +290,7 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
     ld.debugName = "shadow_set0";
     m_shadowLayout = dev->createBindGroupLayout(ld);
     m_shadowUboStride = alignUp(static_cast<u32>(sizeof(ShadowUbo)), caps.uniformBufferAlignment);
-    ld.entries = Span<const BindGroupLayoutEntry>(materialEntries, 10);
+    ld.entries = Span<const BindGroupLayoutEntry>(materialEntries, 12);
     ld.debugName = "scene_set1_material";
     m_materialLayout = dev->createBindGroupLayout(ld);
     const BindGroupLayoutEntry skinEntries[] = {{0, BindingType::UniformBufferDynamic, 1, kVS}};
@@ -863,12 +874,21 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
     const bool splatFlag = (mh.header.flags & MaterialFlag_Splat) != 0 && mh.baseColorTexture != kInvalidAssetId;
     const bool splat = splatFlag && texIdx != ~0u;
     gm.splat = splat;
+    // layerTextures: splat 4 lop | nuoc sau (waveA, waveB, bed) | bake dem (lit dem, mask dem)
+    const bool waterDepth = gm.tmpl == MaterialTemplate::Water && (mh.header.flags & MaterialFlag_WaterDepth) != 0;
+    const bool nightBake = (mh.header.flags & (MaterialFlag_Lightmap | MaterialFlag_NightBake)) ==
+                           (MaterialFlag_Lightmap | MaterialFlag_NightBake) && !splatFlag && !waterDepth;
     u32 layerIdx[kMaterialMaxLayers] = {~0u, ~0u, ~0u, ~0u};
-    if (splatFlag) {
+    if (splatFlag || waterDepth || nightBake) {
         for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
             gm.textures[1 + k] = textureOrWhite(mh.layerTextures[k]);
-            layerIdx[k] = splat ? gm.textures[1 + k] : ~0u;
+            layerIdx[k] = splat || waterDepth ? gm.textures[1 + k] : ~0u;
         }
+    }
+    if (nightBake) { // bake dem o slot 8/9 (binding 10/11); slot 1..4 van giu ref (khong bind)
+        gm.textures[8] = gm.textures[1];
+        gm.textures[9] = (mh.header.flags & MaterialFlag_NightMask) ? gm.textures[2] : ~0u;
+        gm.textures[1] = gm.textures[2] = ~0u;
     }
     const bool alphaTest = gm.tmpl == MaterialTemplate::AlphaTest || (mh.header.flags & MaterialFlag_AlphaTest) != 0;
     gm.alphaTest = alphaTest;
@@ -891,12 +911,24 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
                          (mf & MaterialFlag_TwoSidedLit) || splat ? 1.0f : 0.0f,
                          (mf & MaterialFlag_LightmapSpecular) && gm.lightmap ? 1.0f : 0.0f);
     ubo.params4 = mh.extra;
+    const bool bed = waterDepth && (mh.header.flags & MaterialFlag_WaterBed) && layerIdx[2] != ~0u;
+    ubo.params5 = float4(nightBake && gm.textures[8] != ~0u ? 1.0f : 0.0f, nightBake && gm.textures[9] != ~0u ? 1.0f : 0.0f,
+                         waterDepth && layerIdx[0] != ~0u ? 1.0f : 0.0f, bed ? 1.0f : 0.0f);
+    ubo.params6 = mh.extra2;
+    ubo.params7 = mh.extra3;
+    ubo.params8 = mh.extra4;
+    ubo.params9 = mh.extra5;
     gm.uboBaseColor = ubo.baseColor;
     gm.uboParams = ubo.params;
     gm.uboTiling = ubo.tiling;
     gm.uboParams2 = ubo.params2;
     gm.uboParams3 = ubo.params3;
     gm.uboParams4 = ubo.params4;
+    gm.uboParams5 = ubo.params5;
+    gm.uboParams6 = ubo.params6;
+    gm.uboParams7 = ubo.params7;
+    gm.uboParams8 = ubo.params8;
+    gm.uboParams9 = ubo.params9;
     BufferDesc bd;
     bd.size = m_materialUboStride;
     bd.usage = BufferUsage::Uniform | BufferUsage::TransferDst;
@@ -923,7 +955,7 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
         }
         m_stats.pipelinesWarm += static_cast<u32>(m_pipelines.size()) - before;
     }
-    BindGroupEntry e[10];
+    BindGroupEntry e[12];
     e[0].binding = 0;
     e[0].texture = texIdx == ~0u ? m_whiteTexture : m_textures[texIdx].tex;
     e[1].binding = 1;
@@ -935,13 +967,13 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
         e[3 + k].binding = 3 + k;
         e[3 + k].texture = layerIdx[k] == ~0u ? m_whiteTexture : m_textures[layerIdx[k]].tex;
     }
-    for (u32 k = 0; k < 3; ++k) {
+    for (u32 k = 0; k < 5; ++k) {
         e[7 + k].binding = 7 + k;
         e[7 + k].texture = gm.textures[5 + k] == ~0u ? m_whiteTexture : m_textures[gm.textures[5 + k]].tex;
     }
     BindGroupDesc gd;
     gd.layout = m_materialLayout;
-    gd.entries = Span<const BindGroupEntry>(e, 10);
+    gd.entries = Span<const BindGroupEntry>(e, 12);
     gd.debugName = mh.name;
     gm.group = m_dev->createBindGroup(gd);
     gm.bytes = 0; // UBO nho, khong tinh ngan sach
@@ -3741,6 +3773,11 @@ bool SceneRenderer::setMaterialParams(AssetId id, const MaterialParams& p) {
     ubo.params2 = gm.uboParams2;
     ubo.params3 = gm.uboParams3;
     ubo.params4 = gm.uboParams4;
+    ubo.params5 = gm.uboParams5;
+    ubo.params6 = gm.uboParams6;
+    ubo.params7 = gm.uboParams7;
+    ubo.params8 = gm.uboParams8;
+    ubo.params9 = gm.uboParams9;
     // Buffer moi + bind group moi (buffer cu co the dang duoc GPU doc; backend huy tre theo frame).
     BufferDesc bd;
     bd.size = m_materialUboStride;
@@ -3749,7 +3786,7 @@ bool SceneRenderer::setMaterialParams(AssetId id, const MaterialParams& p) {
     const BufferHandle nb = m_dev->createBuffer(bd, Span<const u8>(reinterpret_cast<const u8*>(&ubo), sizeof(ubo)));
     if (!nb.isValid()) return false;
     auto texOf = [&](u32 idx) { return idx == ~0u || idx >= m_textures.size() || !m_textures[idx].tex.isValid() ? m_whiteTexture : m_textures[idx].tex; };
-    BindGroupEntry e[10];
+    BindGroupEntry e[12];
     e[0].binding = 0;
     e[0].texture = texOf(gm.textures[0]);
     e[1].binding = 1;
@@ -3757,17 +3794,18 @@ bool SceneRenderer::setMaterialParams(AssetId id, const MaterialParams& p) {
     e[2].binding = 2;
     e[2].buffer = nb;
     e[2].bufferRange = sizeof(MaterialUbo);
+    const bool layers = gm.splat || gm.uboParams5.z > 0.5f; // splat / nuoc sau dung slot 1..4
     for (u32 k = 0; k < kMaterialMaxLayers; ++k) {
         e[3 + k].binding = 3 + k;
-        e[3 + k].texture = gm.splat ? texOf(gm.textures[1 + k]) : m_whiteTexture;
+        e[3 + k].texture = layers ? texOf(gm.textures[1 + k]) : m_whiteTexture;
     }
-    for (u32 k = 0; k < 3; ++k) {
+    for (u32 k = 0; k < 5; ++k) {
         e[7 + k].binding = 7 + k;
         e[7 + k].texture = texOf(gm.textures[5 + k]);
     }
     BindGroupDesc gd;
     gd.layout = m_materialLayout;
-    gd.entries = Span<const BindGroupEntry>(e, 10);
+    gd.entries = Span<const BindGroupEntry>(e, 12);
     gd.debugName = "scene_material_edit";
     const BindGroupHandle ng = m_dev->createBindGroup(gd);
     if (!ng.isValid()) {

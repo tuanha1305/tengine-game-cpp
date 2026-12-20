@@ -11,7 +11,8 @@ namespace te::cook {
 struct LacMapStats {
     u32 draws = 0, instances = 0, meshes = 0, materials = 0, lightmapped = 0, cut = 0, wind = 0, glow = 0, specular = 0;
     u32 skySkipped = 0, backdropLayers = 0, apron = 0, images = 0, missingImages = 0;
-    bool environment = false, skybox = false;
+    u32 nightBake = 0, waterDepth = 0, waterCube = 0; // material co bake dem; nuoc do sau mau; trong do co cube (chua ho tro)
+    bool environment = false, skybox = false, bed = false;
 };
 
 // jsonPath = <dir>/<zone>.json (zone = stem). false = loi doc/parse (da log).

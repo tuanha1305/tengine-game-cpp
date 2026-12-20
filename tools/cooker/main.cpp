@@ -342,11 +342,12 @@ int main(int argc, char** argv) {
             if (!importLacMap(fstr.c_str(), scene, ls)) {
                 return 1;
             }
-            TE_LOG_INFO("cooker", "lacmap '%s': %u draw, %u instance, %u material (%u lightmap, %u cut, %u wind, %u glow, %u specular), "
-                        "%u anh (%u thieu), %u lop nen troi, apron %u, skybox %d, env %d, bo qua troi %u",
+            TE_LOG_INFO("cooker", "lacmap '%s': %u draw, %u instance, %u material (%u lightmap, %u cut, %u wind, %u glow, %u specular, "
+                        "%u bake dem, %u nuoc sau), %u anh (%u thieu), %u lop nen troi, apron %u, bed %d, skybox %d, env %d, bo qua troi %u",
                         fstr.c_str(), ls.draws, ls.instances, ls.materials, ls.lightmapped, ls.cut, ls.wind, ls.glow, ls.specular,
-                        ls.images, ls.missingImages, ls.backdropLayers, ls.apron, ls.skybox ? 1 : 0, ls.environment ? 1 : 0,
-                        ls.skySkipped);
+                        ls.nightBake, ls.waterDepth, ls.images, ls.missingImages, ls.backdropLayers, ls.apron, ls.bed ? 1 : 0,
+                        ls.skybox ? 1 : 0, ls.environment ? 1 : 0, ls.skySkipped);
+            if (ls.waterCube) TE_LOG_WARN("cooker", "lacmap: %u nuoc co cubemap phan xa (ENV_CUBE) -> dung haze thay the", ls.waterCube);
         } else if (!importGltf(fstr.c_str(), scene)) {
             return 1;
         }

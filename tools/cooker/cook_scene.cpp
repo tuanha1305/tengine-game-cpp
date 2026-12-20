@@ -226,7 +226,8 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         for (i32 li : m.splatLayers) {
             if (imageOf(li)) imgUsed[static_cast<usize>(li)] = 1;
         }
-        for (i32 ei : {m.lightmapImage, m.lightmapMaskImage, m.glowImage}) {
+        for (i32 ei : {m.lightmapImage, m.lightmapMaskImage, m.glowImage, m.nightLightmapImage, m.nightMaskImage, m.waveAImage,
+                       m.waveBImage, m.bedImage}) {
             if (imageOf(ei)) imgUsed[static_cast<usize>(ei)] = 1;
         }
     }
@@ -256,7 +257,8 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
             ++rep.tex.withAlpha;
         }
         Vector<u8> blob;
-        if (m_texEncoder.encode(img, /*srgb*/ isDataImage[i] == 0, blob) == 0) {
+        TextureEncoder& enc = scene.images[i].raw ? m_rawEncoder : m_texEncoder;
+        if (enc.encode(img, /*srgb*/ isDataImage[i] == 0, blob) == 0) {
             ++rep.tex.encodeFailed;
             continue;
         }
@@ -304,6 +306,11 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         extra.lightmap = texId(m.lightmapImage);
         extra.mask = texId(m.lightmapMaskImage);
         extra.glow = texId(m.glowImage);
+        extra.nightLightmap = texId(m.nightLightmapImage);
+        extra.nightMask = texId(m.nightMaskImage);
+        extra.waveA = texId(m.waveAImage);
+        extra.waveB = texId(m.waveBImage);
+        extra.bed = texId(m.bedImage);
         buildMaterialBlob(m, cls, ti ? ti->id : kInvalidAssetId, layers, ti && ti->hasAlpha && ti->coverage < 0.995f,
                           blob, extra);
         std::string path = "materials/" + scene.name + "/" + m.name;

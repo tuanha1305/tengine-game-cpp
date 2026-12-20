@@ -17,6 +17,7 @@ struct GroupKey {
     bool doubleSided, depthWrite;
     u32 cutoffQ; // alpha cutoff * 100 (chi AlphaTest)
     i32 lightmapImage = -1, lightmapMaskImage = -1; // lacmap: cung trang lightmap moi gop
+    i32 nightLightmapImage = -1, nightMaskImage = -1; // bake dem cung trang
     bool wind = false, twoSidedLit = false;
     bool operator<(const GroupKey& o) const {
         if (tmpl != o.tmpl) return tmpl < o.tmpl;
@@ -25,6 +26,8 @@ struct GroupKey {
         if (cutoffQ != o.cutoffQ) return cutoffQ < o.cutoffQ;
         if (lightmapImage != o.lightmapImage) return lightmapImage < o.lightmapImage;
         if (lightmapMaskImage != o.lightmapMaskImage) return lightmapMaskImage < o.lightmapMaskImage;
+        if (nightLightmapImage != o.nightLightmapImage) return nightLightmapImage < o.nightLightmapImage;
+        if (nightMaskImage != o.nightMaskImage) return nightMaskImage < o.nightMaskImage;
         if (wind != o.wind) return wind < o.wind;
         return twoSidedLit < o.twoSidedLit;
     }
@@ -161,7 +164,7 @@ void buildAtlases(ImportedScene& scene, std::vector<DecodedImage>& images, std::
         const ImportedMaterial& m = scene.materials[i];
         const MaterialClass& c = classes[i];
         if (!use[i].used || use[i].skinned || (use[i].uvOutside && !opt.wrapTiledUv) || m.splat || c.sky) continue;
-        if (m.glowImage >= 0 || m.backdrop || m.skybox || m.specular) continue; // texture phu / tham so rieng: khong atlas
+        if (m.glowImage >= 0 || m.backdrop || m.skybox || m.specular || m.waterDepth) continue; // texture phu / tham so rieng: khong atlas
         if (m.baseColorImage < 0 || static_cast<usize>(m.baseColorImage) >= images.size()) continue;
         const DecodedImage& img = images[static_cast<usize>(m.baseColorImage)];
         if (img.width == 0 || !isPow2(img.width) || !isPow2(img.height)) continue;
@@ -173,6 +176,8 @@ void buildAtlases(ImportedScene& scene, std::vector<DecodedImage>& images, std::
                    c.tmpl == MaterialTemplate::AlphaTest ? static_cast<u32>(m.alphaCutoff * 100.0f + 0.5f) : 0u};
         k.lightmapImage = m.lightmapImage;
         k.lightmapMaskImage = m.lightmapMaskImage;
+        k.nightLightmapImage = m.nightLightmapImage;
+        k.nightMaskImage = m.nightMaskImage;
         k.wind = m.wind;
         k.twoSidedLit = m.twoSidedLit;
         if (opt.mergeSideFlags) {
@@ -324,6 +329,8 @@ void buildAtlases(ImportedScene& scene, std::vector<DecodedImage>& images, std::
             am.forceDepthWrite = key.depthWrite ? 1 : 0;
             am.lightmapImage = key.lightmapImage;
             am.lightmapMaskImage = key.lightmapMaskImage;
+            am.nightLightmapImage = key.nightLightmapImage;
+            am.nightMaskImage = key.nightMaskImage;
             am.wind = key.wind;
             am.twoSidedLit = key.twoSidedLit;
             const usize newMat = scene.materials.size();

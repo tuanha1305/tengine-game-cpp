@@ -1,10 +1,12 @@
 // Moi truong zone (ZoneEnv, docs/02 §4.10) va cau noi lacduong (--lacmap): evalZoneEnv tren blob tong hop (lich 4 moc,
 // blend profile, mat troi quay theo gio, suong Unity + he so aerial) va pak cook tu fixture tests/assets/lacmap
-// (ctest te_cooker_lacmap): scene co env/<zone>, lightmap ST theo instance, material lightmap/specular/wind/glow, mesh uv1.
+// (ctest te_cooker_lacmap): scene co env/<zone>, lightmap ST theo instance, material lightmap/specular/wind/glow, bake dem
+// (NightBake), nuoc do sau mau (WaterDepth + bed depth raster tu terrain), mesh uv1.
 #include <te/platform/platform.h>
 #include <te/renderer/zone_env.h>
 #include <te/resource/asset_views.h>
 #include <te/resource/resource.h>
+#include <te/rhi/rhi.h>
 
 #include <doctest/doctest.h>
 
@@ -219,7 +221,7 @@ TEST_CASE("lacmap: pak cook tu fixture tests/assets/lacmap (cooker --lacmap): en
     CHECK(light.envMode);
 
     // renderable: wall 2 instance (<= merge 4 -> gop: ST da nuong vao uv1), lop nen troi (Backdrop + Sky), skybox (Sky)
-    u32 backdrops = 0, skies = 0, lightmapped = 0, specular = 0, windGlow = 0, uv1Meshes = 0, splats = 0, waters = 0;
+    u32 backdrops = 0, skies = 0, lightmapped = 0, specular = 0, windGlow = 0, uv1Meshes = 0, splats = 0, waters = 0, nightBaked = 0;
     for (const SceneRenderable& sr : sv.renderables()) {
         if (sr.flags & SceneRenderableFlag_Backdrop) ++backdrops;
         if (sr.flags & SceneRenderableFlag_Sky) ++skies;
@@ -257,8 +259,51 @@ TEST_CASE("lacmap: pak cook tu fixture tests/assets/lacmap (cooker --lacmap): en
             ++splats;
             CHECK((f & MaterialFlag_TwoSidedLit) != 0);
             CHECK(mv.header->layerTiling.x == doctest::Approx(4.0f));
+            CHECK((f & MaterialFlag_NightBake) == 0); // terrain: khong bake dem (dung chung layerTextures)
         }
-        if (mv.header->templateId == static_cast<u8>(MaterialTemplate::Water)) ++waters;
+        if (f & MaterialFlag_NightBake) {
+            ++nightBaked;
+            CHECK((f & MaterialFlag_Lightmap) != 0);
+            CHECK((f & MaterialFlag_NightMask) != 0);
+            CHECK(res.hasAsset(mv.header->layerTextures[0]));
+            CHECK(res.hasAsset(mv.header->layerTextures[1]));
+            CHECK(mv.header->layerTextures[0] != mv.header->lightmapTexture);
+        }
+        if (mv.header->templateId == static_cast<u8>(MaterialTemplate::Water)) {
+            ++waters;
+            // water/profiles.json kind depth -> WaterDepth: waveA/waveB + bed raster tu dat (edge 24 m, cao do -2..4)
+            CHECK((f & MaterialFlag_WaterDepth) != 0);
+            CHECK((f & MaterialFlag_WaterBed) != 0);
+            CHECK(res.hasAsset(mv.header->layerTextures[0]));
+            CHECK(res.hasAsset(mv.header->layerTextures[1]));
+            CHECK(mv.header->layerTiling.x == doctest::Approx(0.02f));
+            CHECK(mv.header->layerTiling.z == doctest::Approx(-0.02f));
+            CHECK(mv.header->extra.z == doctest::Approx(0.02f));
+            CHECK(mv.header->extra2.y == doctest::Approx(-0.6f));
+            CHECK(mv.header->extra3.w == doctest::Approx(600.0f));
+            CHECK(mv.header->extra4.x == doctest::Approx(0.075f));
+            CHECK(mv.header->extra4.w == doctest::Approx(4.0f));
+            CHECK(mv.header->extra5.x == doctest::Approx(-12.0f));
+            CHECK(mv.header->extra5.z == doctest::Approx(24.0f));
+            CHECK(mv.header->extra5.w == doctest::Approx(-2.0f));
+            CHECK(mv.header->baseColor.y == doctest::Approx(0.1329f).epsilon(0.01)); // sRGB 0.4 -> linear
+            // bed: RGBA8 khong nen, hi/lo depth16; tai pool (x -5, z 0) dat quad y = -0.1 -> z = (4 + 0.1)/6
+            Vector<u8> bedBlob;
+            REQUIRE(res.loadBlob(mv.header->layerTextures[2], bedBlob, AssetType::Texture));
+            const TextureView tv = TextureView::parse(bedBlob.span());
+            REQUIRE(tv.valid());
+            CHECK(tv.header->format == static_cast<u8>(rhi::Format::RGBA8_UNORM));
+            CHECK(tv.header->width == 1024);
+            const u8* mip0 = bedBlob.data() + tv.header->mipOffset[0];
+            auto bedZ = [&](f32 x, f32 z) {
+                const u32 ix = static_cast<u32>((x + 12.0f) / 24.0f * 1024.0f), iz = static_cast<u32>((z + 12.0f) / 24.0f * 1024.0f);
+                const u8* px = mip0 + (static_cast<usize>(iz) * 1024u + ix) * 4u;
+                return static_cast<f32>(px[0] * 256u + px[1]) / 65535.0f;
+            };
+            CHECK(bedZ(-5.0f, 0.0f) == doctest::Approx(4.1f / 6.0f).epsilon(0.002));
+            CHECK(bedZ(10.0f, 10.0f) == doctest::Approx(4.0f / 6.0f).epsilon(0.002)); // apron y = 0
+            CHECK(bedZ(0.0f, 0.0f) == doctest::Approx(4.1f / 6.0f).epsilon(0.002));
+        }
         if (f & MaterialFlag_Backdrop) CHECK((sr.flags & SceneRenderableFlag_Backdrop) != 0);
     }
     CHECK(backdrops == 1);
@@ -269,6 +314,7 @@ TEST_CASE("lacmap: pak cook tu fixture tests/assets/lacmap (cooker --lacmap): en
     CHECK(windGlow == 1);
     CHECK(splats == 1);
     CHECK(waters == 1);
+    CHECK(nightBaked >= 1); // wall (gop) + shu_leaf: nhom lightmap 1 (dem)
     // material troi (kind sky) bi bo: khong co material ten SkyCube
     CHECK_FALSE(res.hasAsset(makeAssetId("materials/mini/SkyCube")));
 }

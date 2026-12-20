@@ -367,6 +367,9 @@ private:
     te::renderer::ZoneEnvResult m_envResult;
     te::renderer::SceneLighting m_light;
     void refreshEnvironment();
+    te::vfx::VfxInstance m_rainFx; // --weather rain: hieu ung vfx/rain bam camera
+    bool m_rainWarned = false;
+    void updateRain(const te::renderer::SceneCamera& cam);
     te::rhi::TextureHandle m_depth;
     te::rhi::TextureHandle m_msaaColor; // r.msaa > 1
     te::rhi::TextureHandle m_sceneColor; // r.renderScale < 1: scene ve vao day roi ScreenBlit len swapchain

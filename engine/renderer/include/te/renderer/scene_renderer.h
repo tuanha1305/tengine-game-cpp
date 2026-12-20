@@ -239,7 +239,7 @@ public:
 
 private:
     enum class Kind : u8 { Mesh = 0, Texture, Material, Skeleton, Animation };
-    static constexpr u32 kMaterialTextureSlots = 1 + resource::kMaterialMaxLayers + 3; // base, splat x4, lightmap, mask, glow
+    static constexpr u32 kMaterialTextureSlots = 1 + resource::kMaterialMaxLayers + 5; // base, splat x4 (hoac waveA/waveB/bed cua nuoc sau), lightmap, mask, glow, lightmap dem, mask dem
     struct CacheEntry { // phan chung cua moi muc cache
         resource::AssetId id = resource::kInvalidAssetId;
         u64 bytes = 0;
@@ -272,8 +272,9 @@ private:
         rhi::BufferHandle ubo;
         float4 uboBaseColor{1, 1, 1, 1}, uboParams{0, 0, 0, 0}, uboTiling{1, 1, 1, 1}; // ban sao MaterialUbo (editor sua)
         float4 uboParams2{0, 0, 0, 0}, uboParams3{0, 0, 0, 0}, uboParams4{0, 0, 0, 0};
-        // index texture giu ref: 0 base, 1..4 lop splat, 5 lightmap, 6 mask, 7 glow
-        u32 textures[kMaterialTextureSlots] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
+        float4 uboParams5{0, 0, 0, 0}, uboParams6{0, 0, 0, 0}, uboParams7{0, 0, 0, 0}, uboParams8{0, 0, 0, 0}, uboParams9{0, 0, 0, 0};
+        // index texture giu ref: 0 base, 1..4 lop splat (nuoc sau: waveA, waveB, bed), 5 lightmap, 6 mask, 7 glow, 8 lightmap dem, 9 mask dem
+        u32 textures[kMaterialTextureSlots] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
         resource::MaterialTemplate tmpl = resource::MaterialTemplate::Opaque;
         bool doubleSided = false;
         bool depthWrite = true;

@@ -62,6 +62,7 @@ struct ImportedImage {
     std::string name;
     std::vector<u8> encoded; // PNG/JPG bytes (nhung hoac doc tu uri)
     bool linear = false;     // anh du lieu (lightmap, mask, control, lop nen troi): khong sRGB
+    bool raw = false;        // giu RGBA8 khong nen (du lieu dong goi theo bit: bed depth hi/lo) du --texture-format astc
 };
 
 enum class AlphaMode : u8 { Opaque, Mask, Blend };
@@ -94,6 +95,19 @@ struct ImportedMaterial {
     f32 specGloss = 16.0f;      // so mu lobe
     f32 specFill = 0.0f;        // cuong do den phu (chua dung trong shader; ghi de sau nay)
     i32 forceSky = -1;          // 1 = MaterialClass::sky (ve theo camera / xa vo cuc, khong tinh bounds)
+    // bake thu hai (environment.groups[1]: dem) -> MaterialFlag_NightBake/NightMask (layerTextures[0..1])
+    i32 nightLightmapImage = -1;
+    i32 nightMaskImage = -1;
+    // nuoc do sau mau (water/profiles.json kind "depth" -> FX/Water_WithColorDepth): MaterialFlag_WaterDepth
+    bool waterDepth = false;
+    i32 waveAImage = -1, waveBImage = -1; // normal map song (linear)
+    i32 bedImage = -1;                    // do sau day (RG hi/lo depth16, raster tu terrain trong importer) -> WaterBed
+    float4 waveST1{0.02f, 0.02f, 0, 0}, waveST2{0.02f, 0.02f, 0, 0}; // xy scale world, zw toc do
+    float4 wavePower{0.3f, -0.6f, -0.65f, 1.0f};   // bump: x,y trong so 2 lop, z he so phan xa, w (khong dung)
+    float4 depthPower{2.1f, 3.43f, 0.0f, 600.0f};  // optical: x reflection path, y tint path, z fresnel power (0 = 1), w spec power
+    float4 reflectTint{1, 1, 1, 1};
+    float4 bedRect{0, 0, 1, 0};           // x0, z0, canh (m), cao do thap nhat
+    f32 bedHigh = 0.0f;                   // cao do cao nhat (z=0 trong bed)
 };
 
 struct ImportedPrimitive {

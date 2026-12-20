@@ -20,6 +20,11 @@ struct MaterialExtraTextures {
     resource::AssetId lightmap = resource::kInvalidAssetId;
     resource::AssetId mask = resource::kInvalidAssetId;
     resource::AssetId glow = resource::kInvalidAssetId;
+    resource::AssetId nightLightmap = resource::kInvalidAssetId; // bake dem (NightBake)
+    resource::AssetId nightMask = resource::kInvalidAssetId;
+    resource::AssetId waveA = resource::kInvalidAssetId; // nuoc do sau mau (WaterDepth)
+    resource::AssetId waveB = resource::kInvalidAssetId;
+    resource::AssetId bed = resource::kInvalidAssetId;   // do sau day (WaterBed)
 };
 
 // Serialize MaterialHeader.

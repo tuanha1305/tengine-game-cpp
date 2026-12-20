@@ -10,7 +10,9 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
+#include <vector>
 
 namespace te::cook {
 
@@ -81,6 +83,73 @@ bool cutHuaExact(const std::string& raw) {
     return false;
 }
 
+// PNG RGBA8 khong nen (zlib stored block) de nhung anh sinh trong importer (bed depth) vao ImportedImage::encoded.
+u32 crc32Png(const u8* d, usize n, u32 crc = 0xFFFFFFFFu) {
+    static u32 table[256];
+    static bool init = false;
+    if (!init) {
+        for (u32 i = 0; i < 256; ++i) {
+            u32 c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        init = true;
+    }
+    for (usize i = 0; i < n; ++i) crc = table[(crc ^ d[i]) & 0xFFu] ^ (crc >> 8);
+    return crc;
+}
+void putBe32(std::vector<u8>& v, u32 x) {
+    v.push_back(static_cast<u8>(x >> 24));
+    v.push_back(static_cast<u8>(x >> 16));
+    v.push_back(static_cast<u8>(x >> 8));
+    v.push_back(static_cast<u8>(x));
+}
+void pngChunk(std::vector<u8>& out, const char* type, const std::vector<u8>& data) {
+    putBe32(out, static_cast<u32>(data.size()));
+    const usize start = out.size();
+    out.insert(out.end(), type, type + 4);
+    out.insert(out.end(), data.begin(), data.end());
+    putBe32(out, crc32Png(out.data() + start, out.size() - start) ^ 0xFFFFFFFFu);
+}
+std::vector<u8> encodePngRgba8(u32 w, u32 h, const std::vector<u8>& rgba) {
+    std::vector<u8> raw;
+    raw.reserve(static_cast<usize>(h) * (static_cast<usize>(w) * 4 + 1));
+    for (u32 y = 0; y < h; ++y) {
+        raw.push_back(0); // filter none
+        raw.insert(raw.end(), rgba.begin() + static_cast<std::ptrdiff_t>(y) * w * 4, rgba.begin() + static_cast<std::ptrdiff_t>(y + 1) * w * 4);
+    }
+    std::vector<u8> z;
+    z.push_back(0x78);
+    z.push_back(0x01);
+    usize off = 0;
+    u32 a = 1, b = 0;
+    for (u8 c : raw) {
+        a = (a + c) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    while (off < raw.size() || raw.empty()) {
+        const usize len = raw.size() - off > 65535 ? 65535 : raw.size() - off;
+        z.push_back(off + len >= raw.size() ? 1 : 0);
+        z.push_back(static_cast<u8>(len & 0xFFu));
+        z.push_back(static_cast<u8>(len >> 8));
+        z.push_back(static_cast<u8>(~len & 0xFFu));
+        z.push_back(static_cast<u8>((~len >> 8) & 0xFFu));
+        z.insert(z.end(), raw.begin() + static_cast<std::ptrdiff_t>(off), raw.begin() + static_cast<std::ptrdiff_t>(off + len));
+        off += len;
+        if (raw.empty()) break;
+    }
+    putBe32(z, (b << 16) | a);
+    std::vector<u8> out = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    std::vector<u8> ihdr;
+    putBe32(ihdr, w);
+    putBe32(ihdr, h);
+    ihdr.insert(ihdr.end(), {8, 6, 0, 0, 0});
+    pngChunk(out, "IHDR", ihdr);
+    pngChunk(out, "IDAT", z);
+    pngChunk(out, "IEND", {});
+    return out;
+}
+
 float3x4 fromColumnMajor16(const Value& m) {
     // three.js Matrix4.fromArray (cot truoc): e[0..3] = cot 0 ...; hang r = (e[r], e[4+r], e[8+r], e[12+r])
     f32 e[16];
@@ -94,11 +163,14 @@ struct Importer {
     ImportedScene& out;
     LacMapStats& st;
     std::vector<u8> bin;
-    Value data, env, backdrops, cutouts, skyJson, envTextures;
-    bool hasEnv = false, hasBackdrops = false, hasCutouts = false, hasSky = false, hasEnvTex = false;
+    Value data, env, backdrops, cutouts, skyJson, envTextures, waterData, waterProfiles;
+    bool hasEnv = false, hasBackdrops = false, hasCutouts = false, hasSky = false, hasEnvTex = false, hasWater = false,
+         hasWaterProfiles = false;
     std::map<std::string, i32> imageIndex; // ten file -> index anh
     std::map<std::string, i32> materialIndex; // "<mid>/<page>" -> index material
     std::map<i32, std::pair<std::string, std::string>> pageTextures; // trang -> (lit, mask)
+    std::map<i32, std::pair<std::string, std::string>> nightPageTextures; // environment.groups[1] (bake dem)
+    std::set<i32> groundMaterials; // material dat (ground + apron): raster bed depth cho nuoc
 
     Importer(ImportedScene& o, LacMapStats& s) : out(o), st(s) {}
 
@@ -168,6 +240,28 @@ struct Importer {
             }
             im.splatTiling = float4(0.10f, 0.8f, 0.5f, 1.0f);
             im.hasTiling = true;
+            // water/profiles.json (water-materials.js waterUniforms): kind "depth" = FX/Water_WithColorDepth -> WaterDepth
+            const Value* prof = hasWaterProfiles ? waterProfiles["materials"].get(mid.c_str()) : nullptr;
+            if (prof && (*prof)["kind"].asStr() == "depth") {
+                auto vec4 = [](const Value& v, float4 def) {
+                    return v.isArray() && v.size() >= 4 ? float4(v.at(0).asF(def.x), v.at(1).asF(def.y), v.at(2).asF(def.z), v.at(3).asF(def.w)) : def;
+                };
+                im.waveAImage = image((*prof)["a"]["file"].asStr(), true);
+                im.waveBImage = image((*prof)["b"]["file"].asStr(), true);
+                if (im.waveAImage >= 0) {
+                    im.waterDepth = true;
+                    im.waveST1 = vec4((*prof)["a"]["st"], im.waveST1);
+                    im.waveST2 = vec4((*prof)["b"]["st"], im.waveST2);
+                    im.wavePower = vec4((*prof)["bump"], im.wavePower);
+                    im.depthPower = vec4((*prof)["optical"], im.depthPower);
+                    im.reflectTint = vec4((*prof)["reflection"], im.reflectTint);
+                    ++st.waterDepth;
+                    const Value* wd = hasWater ? waterData.get(mid.c_str()) : nullptr;
+                    if (wd && (*wd)["cube"].isObject()) ++st.waterCube; // ENV_CUBE: chua ho tro cubemap -> phan xa haze
+                }
+            } else if (prof) {
+                TE_LOG_INFO("cooker", "lacmap: nuoc '%s' kind '%s' -> nuoc don gian (chua ho tro)", im.name.c_str(), (*prof)["kind"].asStr().c_str());
+            }
         } else if (kind == "ground") {
             im.forceTemplate = "opaque";
             im.forceDoubleSided = 0;
@@ -227,6 +321,13 @@ struct Importer {
                 if (!pt->second.second.empty()) im.lightmapMaskImage = image(pt->second.second, true);
                 if (im.lightmapImage >= 0) ++st.lightmapped;
             }
+            // bake thu hai (SECOND_BAKE: environment.groups[1] = dem) tron theo night
+            auto npt = im.lightmapImage >= 0 && kind != "ground" ? nightPageTextures.find(page) : nightPageTextures.end();
+            if (npt != nightPageTextures.end()) {
+                im.nightLightmapImage = image(npt->second.first, true);
+                if (!npt->second.second.empty()) im.nightMaskImage = image(npt->second.second, true);
+                if (im.nightLightmapImage >= 0) ++st.nightBake;
+            }
             // map-render.js: background.specular[mid] -> LIGHTMAP_SPECULAR (gach lat san)
             const Value* sp = hasBackdrops && im.lightmapImage >= 0 ? backdrops["specular"].get(mid.c_str()) : nullptr;
             if (sp) {
@@ -249,6 +350,7 @@ struct Importer {
             }
         }
         const i32 idx = static_cast<i32>(out.materials.size());
+        if (kind == "ground") groundMaterials.insert(idx);
         out.materials.push_back(std::move(im));
         materialIndex[key] = idx;
         ++st.materials;
@@ -380,6 +482,7 @@ struct Importer {
         im.baseColor = float4(0.92f, 0.92f, 0.92f, 1.0f);
         const i32 mat = static_cast<i32>(out.materials.size());
         out.materials.push_back(im);
+        groundMaterials.insert(mat);
         ++st.materials;
         ImportedPrimitive p;
         p.material = mat;
@@ -413,6 +516,98 @@ struct Importer {
         addNode("apron", float3x4::identity(), static_cast<i32>(out.meshes.size() - 1), float4(1, 1, 0, 0));
         ++st.apron;
         ++st.meshes;
+    }
+
+    // --- bed depth cho nuoc do sau mau (map-render.js groundDepth): raster terrain + apron nhin tu tren xuong trong khung
+    // edge.xz, cao do trong edge.height -> z = (high - y)/(high - low) (0 = cao nhat, 1 = khong co dat), ghi RG hi/lo depth16.
+    void bed() {
+        bool any = false;
+        for (const ImportedMaterial& m : out.materials) any = any || m.waterDepth;
+        const Value& edge = data["edge"];
+        if (!any || !edge.isObject() || groundMaterials.empty()) return;
+        const Value& xz = edge["xz"];
+        const Value& hv = edge["height"];
+        if (!xz.isArray() || xz.size() < 3 || !hv.isArray() || hv.size() < 2) return;
+        const f32 x0 = xz.at(0).asF(), z0 = xz.at(1).asF(), size = xz.at(2).asF();
+        const f32 low = hv.at(0).asF(), high = hv.at(1).asF();
+        if (size <= 0.0f || high <= low) return;
+        const u32 n = 1024;
+        std::vector<f32> top(static_cast<usize>(n) * n, -1e30f);
+        const f32 scale = static_cast<f32>(n) / size;
+        u32 tris = 0;
+        for (const ImportedNode& node : out.nodes) {
+            if (node.mesh < 0) continue;
+            const ImportedMesh& mesh = out.meshes[static_cast<usize>(node.mesh)];
+            for (const ImportedPrimitive& p : mesh.primitives) {
+                if (!groundMaterials.count(p.material)) continue;
+                for (usize i = 0; i + 2 < p.indices.size(); i += 3) {
+                    float3 v[3];
+                    for (u32 k = 0; k < 3; ++k) v[k] = transformPoint(node.local, p.positions[p.indices[i + k]]);
+                    // toa do texel lien tuc (tam texel i = i + 0.5)
+                    f32 ux[3], uz[3];
+                    f32 minx = 1e30f, maxx = -1e30f, minz = 1e30f, maxz = -1e30f;
+                    for (u32 k = 0; k < 3; ++k) {
+                        ux[k] = (v[k].x - x0) * scale;
+                        uz[k] = (v[k].z - z0) * scale;
+                        minx = min(minx, ux[k]);
+                        maxx = max(maxx, ux[k]);
+                        minz = min(minz, uz[k]);
+                        maxz = max(maxz, uz[k]);
+                    }
+                    if (maxx < 0.0f || maxz < 0.0f || minx >= static_cast<f32>(n) || minz >= static_cast<f32>(n)) continue;
+                    const f32 area = (ux[1] - ux[0]) * (uz[2] - uz[0]) - (ux[2] - ux[0]) * (uz[1] - uz[0]);
+                    if (std::fabs(area) < 1e-12f) continue;
+                    const i32 ix0 = max(0, static_cast<i32>(std::floor(minx - 0.5f))), ix1 = min(static_cast<i32>(n) - 1, static_cast<i32>(std::ceil(maxx - 0.5f)));
+                    const i32 iz0 = max(0, static_cast<i32>(std::floor(minz - 0.5f))), iz1 = min(static_cast<i32>(n) - 1, static_cast<i32>(std::ceil(maxz - 0.5f)));
+                    const f32 inv = 1.0f / area;
+                    ++tris;
+                    for (i32 iz = iz0; iz <= iz1; ++iz) {
+                        const f32 pz = static_cast<f32>(iz) + 0.5f;
+                        for (i32 ix = ix0; ix <= ix1; ++ix) {
+                            const f32 px = static_cast<f32>(ix) + 0.5f;
+                            const f32 w0 = ((ux[1] - px) * (uz[2] - pz) - (ux[2] - px) * (uz[1] - pz)) * inv;
+                            const f32 w1 = ((ux[2] - px) * (uz[0] - pz) - (ux[0] - px) * (uz[2] - pz)) * inv;
+                            const f32 w2 = 1.0f - w0 - w1;
+                            if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f) continue;
+                            const f32 y = w0 * v[0].y + w1 * v[1].y + w2 * v[2].y;
+                            f32& t = top[static_cast<usize>(iz) * n + static_cast<usize>(ix)];
+                            if (y > t) t = y;
+                        }
+                    }
+                }
+            }
+        }
+        std::vector<u8> rgba(static_cast<usize>(n) * n * 4);
+        u32 covered = 0;
+        for (usize i = 0; i < top.size(); ++i) {
+            u32 v16 = 65535;
+            if (top[i] > -1e29f) {
+                const f32 z = clamp((high - top[i]) / (high - low), 0.0f, 0.9999f);
+                v16 = static_cast<u32>(z * 65535.0f + 0.5f);
+                ++covered;
+            }
+            rgba[i * 4 + 0] = static_cast<u8>(v16 >> 8);
+            rgba[i * 4 + 1] = static_cast<u8>(v16 & 0xFFu);
+            rgba[i * 4 + 2] = 0;
+            rgba[i * 4 + 3] = 255;
+        }
+        ImportedImage img;
+        img.name = "bed/" + id;
+        img.linear = true;
+        img.raw = true; // hi/lo 16 bit: khong nen ASTC
+        img.encoded = encodePngRgba8(n, n, rgba);
+        const i32 idx = static_cast<i32>(out.images.size());
+        out.images.push_back(std::move(img));
+        ++st.images;
+        for (ImportedMaterial& m : out.materials) {
+            if (!m.waterDepth) continue;
+            m.bedImage = idx;
+            m.bedRect = float4(x0, z0, size, low);
+            m.bedHigh = high;
+        }
+        st.bed = true;
+        TE_LOG_INFO("cooker", "lacmap: bed depth %ux%u tu %u tam giac dat, phu %.0f%%, cao do %.1f..%.1f", n, n, tris,
+                    100.0 * covered / static_cast<double>(top.size()), static_cast<double>(low), static_cast<double>(high));
     }
 
     // --- lop nen troi (map-backdrop.js): nui + (bo qua lop may cuon) ---
@@ -698,9 +893,21 @@ struct Importer {
                     pageTextures[static_cast<i32>(i)] = {pages.at(i).at(0).asStr(), pages.at(i).at(1).asStr()};
                 }
             }
+            // map-render.js: groups.length === 2 -> SECOND_BAKE (trang dem tron theo night); > 2 = event bake (chua)
+            if (groups.size() == 2) {
+                const Value& nightPages = groups.at(1)["pages"];
+                for (usize i = 0; i < nightPages.size(); ++i) {
+                    if (nightPages.at(i).isArray() && !nightPages.at(i).at(0).asStr().empty()) {
+                        nightPageTextures[static_cast<i32>(i)] = {nightPages.at(i).at(0).asStr(), nightPages.at(i).at(1).asStr()};
+                    }
+                }
+            } else if (groups.size() > 2) {
+                TE_LOG_WARN("cooker", "lacmap: %zu nhom lightmap (event bake) -> chi dung nhom 0", groups.size());
+            }
         }
         draws();
         apron();
+        bed();
         backdrop();
         const i32 daySky = environment();
         skybox(daySky);
@@ -738,6 +945,8 @@ bool importLacMap(const char* jsonPath, ImportedScene& out, LacMapStats& stats) 
     im.hasCutouts = loadJson(im.dir / "cutouts.json", im.cutouts, false);
     im.hasSky = loadJson(im.dir / "sky.json", im.skyJson, false);
     im.hasEnvTex = loadJson(im.dir / "environment" / "textures.json", im.envTextures, false);
+    im.hasWater = loadJson(im.dir / "water" / (im.id + ".json"), im.waterData, false);
+    im.hasWaterProfiles = loadJson(im.dir / "water" / "profiles.json", im.waterProfiles, false);
     if (!im.hasEnv) TE_LOG_WARN("cooker", "lacmap: khong co environment/%s.json -> profile ban ngay mac dinh", im.id.c_str());
     if (!im.run()) {
         TE_LOG_ERROR("cooker", "lacmap: '%s' khong co draw nao", jsonPath);

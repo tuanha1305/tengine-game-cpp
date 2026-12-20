@@ -49,6 +49,7 @@ private:
     PhysicsCookStats m_physicsStats;
     LightBakeStats m_lightStats;
     TextureEncoder& m_texEncoder;
+    TextureEncoder m_rawEncoder{TexEncoding::Rgba8, 0.0f, 1}; // ImportedImage::raw (bed depth hi/lo): RGBA8 khong nen
     CookCache* m_cache = nullptr;
     HashMap<u64, resource::AssetId> m_textureByHash; // pixelHash -> asset id
     HashMap<u64, resource::AssetId> m_meshByHash;    // contentHash -> asset id

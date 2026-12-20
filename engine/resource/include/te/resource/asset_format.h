@@ -28,7 +28,7 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 14; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+inline constexpr u16 kAssetVersion = 15; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
                                          //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable; 6: SpawnEntry 64 B
                                          //    (dieu kien nhiem vu); 7: Collision + NavMesh; 8: AudioClip + AudioBank; 9: Script (bytecode Luau)
                                          //    10: Font (TTF) + UiLayout (.uib tu XML); 11: VfxEffect (emitter particle tu XML)
@@ -37,6 +37,8 @@ inline constexpr u16 kAssetVersion = 14; // 2: scene co bang cell + HLOD; 3: cel
                                          //    14: Mesh uv1 (MeshFlag_HasUv1), Material lightmap/mask/glow + co wind/backdrop/skybox,
                                          //        SceneRenderable::lightmapST, SceneHeader::environment, ZoneEnv (moi truong zone bac
                                          //        tu Unity: profile gio/mua, suong, mat troi, nen troi) - cau noi lacduong-threejs
+                                         //    15: Material bake dem (NightBake/NightMask) + nuoc do sau mau (WaterDepth/WaterBed:
+                                         //        extra2..extra5, MaterialHeader 288 B)
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -157,6 +159,16 @@ enum MaterialFlags : u32 {
     // + spec(eye, key)^gloss * alpha * highlight * lightmap*2; suong tron trong gamma. Can MaterialFlag_Lightmap.
     // layerTiling = (keyLight xyz don vi, gloss), extra = (highlight rgb, fillPower (chua dung))
     MaterialFlag_LightmapSpecular = 1u << 11,
+    // Bake thu hai (dem; lacduong environment.groups[1]): layerTextures[0] = lightmap dem, [1] = mask dem (NightMask).
+    //   other = 0.36 + litNight*1.55 (+ 0.115*maskNight); bake = mix(bake, other, night); lightmap cho specular cung tron.
+    MaterialFlag_NightBake = 1u << 12,
+    MaterialFlag_NightMask = 1u << 13,
+    // Nuoc co do sau mau (shader FX/Water_WithColorDepth cua game goc, map-render.js COLOR_DEPTH): template Water +
+    //   layerTextures[0] = waveA (normal, linear), [1] = waveB, [2] = bed (do sau day: RG hi/lo depth16, WaterBed);
+    //   layerTiling = waveST1 (xy scale, zw toc do), extra = waveST2, extra2 = wavePower (bump), extra3 = depthPower (optical),
+    //   extra4 = (reflectTint rgb, w = cao do bed cao nhat), extra5 = (bed x0, z0, canh, cao do thap nhat); baseColor = deep (linear).
+    MaterialFlag_WaterDepth = 1u << 14,
+    MaterialFlag_WaterBed = 1u << 15,
 };
 
 inline constexpr u32 kMaterialMaxLayers = 4;
@@ -174,9 +186,13 @@ struct MaterialHeader {
     AssetId lightmapTexture = kInvalidAssetId;      // MaterialFlag_Lightmap
     AssetId maskTexture = kInvalidAssetId;          // MaterialFlag_LightmapMask
     AssetId glowTexture = kInvalidAssetId;          // MaterialFlag_Glow
-    float4 extra{0, 0, 0, 0};                       // LightmapSpecular: highlight rgb, w fillPower; con lai du phong
+    float4 extra{0, 0, 0, 0};                       // LightmapSpecular: highlight rgb, w fillPower; WaterDepth: waveST2
+    float4 extra2{0, 0, 0, 0};                      // WaterDepth: wavePower; con lai du phong
+    float4 extra3{0, 0, 0, 0};                      // WaterDepth: depthPower
+    float4 extra4{0, 0, 0, 0};                      // WaterDepth: reflectTint rgb, w = bed cao nhat
+    float4 extra5{0, 0, 0, 0};                      // WaterDepth: bed x0, z0, canh (m), bed thap nhat
 };
-static_assert(sizeof(MaterialHeader) == 224);
+static_assert(sizeof(MaterialHeader) == 288);
 
 // ---------------------------------------------------------------------------
 // Scene (zone): node phan cap + renderable. Node sap xep cha truoc con (parent < index) de tinh world 1 luot.

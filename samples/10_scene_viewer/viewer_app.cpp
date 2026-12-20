@@ -614,7 +614,9 @@ void ViewerApp::ensureTargets(u32 swW, u32 swH, u32 logicalW, u32 logicalH) {
     // Render scale (r.renderScale, tier Low 0.7): scene ve vao texture logic x scale (khong pre-rotation), ScreenBlit phong
     // len swapchain; scale 1: ve thang vao swapchain (kich thuoc vat ly, co pre-rotation).
     const f32 scale = m_blit.isInitialized() ? renderer::ScreenBlit::renderScale(logicalW, logicalH) : 1.0f;
-    const bool offscreen = scale < 0.999f;
+    // bloom (r.bloom, tier Mid/High): scene ve offscreen ke ca scale 1 de qua pass post (bright 1/4 + ghep + vignette)
+    const bool bloom = m_blit.isInitialized() && m_blit.postAvailable() && renderer::ScreenBlit::bloomEnabled();
+    const bool offscreen = scale < 0.999f || bloom;
     const u32 w = offscreen ? renderer::ScreenBlit::scaled(logicalW, scale) : swW;
     const u32 h = offscreen ? renderer::ScreenBlit::scaled(logicalH, scale) : swH;
     if (m_depth.isValid() && m_depthW == w && m_depthH == h && m_depthSampled == sampled && m_samples == samples &&
@@ -849,6 +851,7 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height ? height : 1u);
     m_world.buildSceneCamera(m_camera, aspect, cam);
     m_lastCam = cam;
+    updateRain(cam);
     if (m_vfx.isInitialized()) m_vfx.update(dt, cam, width, height); // sim + cull + fill (sau world: vi tri moi)
 
     const bool offscreen = m_sceneColor.isValid();
@@ -878,7 +881,13 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     renderer::SceneRenderTarget screen = rt; // overlay (debug/UI) o do phan giai that, co pre-rotation
     if (offscreen) {
         CommandList* cmd = m_dev->beginCommandList();
-        m_blit.render(cmd, m_sceneColor, m_dev->swapchainTexture(), width, height, preRot);
+        // post (lacduong post.js): bloom power = .34 + night*.72 khi r.bloom; vignette di kem; tat -> chi phong anh
+        renderer::PostParams pp;
+        const bool bloom = m_blit.postAvailable() && renderer::ScreenBlit::bloomEnabled();
+        pp.bloomPower = bloom ? 0.34f + (m_hasEnv ? m_envResult.night : 0.0f) * 0.72f : 0.0f;
+        pp.vignette = bloom ? 1.0f : 0.0f;
+        if (bloom) m_blit.renderPost(cmd, m_sceneColor, m_sceneW, m_sceneH, m_dev->swapchainTexture(), width, height, preRot, pp);
+        else m_blit.render(cmd, m_sceneColor, m_dev->swapchainTexture(), width, height, preRot);
         CommandList* lists[] = {cmd};
         m_dev->submit(Span<CommandList* const>(lists, 1));
         screen.color = m_dev->swapchainTexture();
@@ -1032,6 +1041,33 @@ void ViewerApp::sampleGpuTimes() {
         m_gpuMs[i] = m_gpuMs[i] <= 0.0f ? ms[i] : m_gpuMs[i] * 0.9f + ms[i] * 0.1f;
     }
     m_gpuTotalMs = m_gpuTotalMs <= 0.0f ? total : m_gpuTotalMs * 0.9f + total * 0.1f;
+}
+
+// Mua (lacduong map-weather.js): hieu ung vfx/rain neo tai lerp(camera, target, .45), scale theo be rong khung nhin
+// max(14, khoang cach*1.14)/22 (hop 10x10 cua emitter goc); chi khi zone co ZoneEnv va --weather rain.
+void ViewerApp::updateRain(const renderer::SceneCamera& cam) {
+    if (!m_vfx.isInitialized()) return;
+    const bool want = m_hasEnv && m_envWeather == renderer::ZoneWeather::Rain;
+    if (!want) {
+        if (m_rainFx.isValid()) {
+            m_vfx.stop(m_rainFx, true);
+            m_rainFx = vfx::VfxInstance{};
+        }
+        return;
+    }
+    const float3 anchor = lerp(cam.position, m_rig.target, 0.45f);
+    const f32 dist = length(cam.position - m_rig.target);
+    const f32 width = max(14.0f, dist * 1.14f);
+    if (!m_rainFx.isValid() || !m_vfx.alive(m_rainFx)) {
+        m_rainFx = m_vfx.spawnAsset("vfx/rain", anchor);
+        if (!m_rainFx.isValid()) {
+            if (!m_rainWarned) TE_LOG_WARN("sample", "mua: khong co vfx/rain trong pak (cook --vfx samples/10_scene_viewer/vfx)");
+            m_rainWarned = true;
+            return;
+        }
+    }
+    m_vfx.setTransform(m_rainFx, anchor, 0.0f);
+    m_vfx.setScale(m_rainFx, clamp(width / 22.0f, 1.0f, 4.0f));
 }
 
 void ViewerApp::refreshEnvironment() {
