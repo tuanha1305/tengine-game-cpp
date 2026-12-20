@@ -6,3 +6,7 @@ te_add_module(audio
 )
 # miniaudio + stb_vorbis: ma nguon ben thu 3, tat warning cho rieng TU implementation
 set_source_files_properties(src/miniaudio_impl.cpp PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
+# iOS: miniaudio keo AVFoundation (Objective-C, AVAudioSession) vao TU implementation -> phai bien dich nhu Objective-C++
+if(TE_PLATFORM_IOS)
+  set_source_files_properties(src/miniaudio_impl.cpp PROPERTIES LANGUAGE OBJCXX)
+endif()

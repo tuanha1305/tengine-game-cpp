@@ -176,16 +176,19 @@ inline constexpr u32 kMaterialMaxLayers = 4;
 struct MaterialHeader {
     AssetHeader header; // flags = MaterialFlags
     AssetId baseColorTexture = kInvalidAssetId;
+    u32 pad0[2] = {}; // padding truoc float4 (alignas 16) viet ro de blob/hash cook on dinh (khong de byte rac)
     float4 baseColor{1, 1, 1, 1};
     f32 alphaCutoff = 0.5f;
     u8 templateId = 0; // MaterialTemplate
     u8 pad[3] = {};
     char name[64] = {}; // debug (NUL-terminated, cat ngan)
     AssetId layerTextures[kMaterialMaxLayers] = {}; // MaterialFlag_Splat
+    u32 pad1[2] = {};
     float4 layerTiling{1, 1, 1, 1};                 // so lan lap UV moi lop
     AssetId lightmapTexture = kInvalidAssetId;      // MaterialFlag_Lightmap
     AssetId maskTexture = kInvalidAssetId;          // MaterialFlag_LightmapMask
     AssetId glowTexture = kInvalidAssetId;          // MaterialFlag_Glow
+    u32 pad2[2] = {};
     float4 extra{0, 0, 0, 0};                       // LightmapSpecular: highlight rgb, w fillPower; WaterDepth: waveST2
     float4 extra2{0, 0, 0, 0};                      // WaterDepth: wavePower; con lai du phong
     float4 extra3{0, 0, 0, 0};                      // WaterDepth: depthPower
@@ -193,6 +196,11 @@ struct MaterialHeader {
     float4 extra5{0, 0, 0, 0};                      // WaterDepth: bed x0, z0, canh (m), bed thap nhat
 };
 static_assert(sizeof(MaterialHeader) == 288);
+// Khong co padding ngam: blob ghi tu `MaterialHeader h;` (cooker/test) khong mang byte rac -> hash entry pak on dinh
+static_assert(sizeof(AssetHeader) + sizeof(AssetId) + sizeof(u32) * 2 + sizeof(float4) + sizeof(f32) + sizeof(u8) * 4 + 64 +
+                  sizeof(AssetId) * kMaterialMaxLayers + sizeof(u32) * 2 + sizeof(float4) + sizeof(AssetId) * 3 +
+                  sizeof(u32) * 2 + sizeof(float4) * 5 ==
+              sizeof(MaterialHeader));
 
 // ---------------------------------------------------------------------------
 // Scene (zone): node phan cap + renderable. Node sap xep cha truoc con (parent < index) de tinh world 1 luot.
@@ -224,9 +232,11 @@ struct SceneRenderable {
     AssetId material = kInvalidAssetId;
     AssetId skeleton = kInvalidAssetId; // SceneRenderableFlag_Skinned
     AABB worldBounds; // da nhan world transform (tinh o cooker)
+    u32 pad[2] = {};  // 56: padding truoc float4 viet ro (hash blob on dinh)
     float4 lightmapST{1, 1, 0, 0}; // 64: uv1 * xy + zw (Unity lightmapScaleOffset theo renderer); float4 can 16 -> 80 B
 };
 static_assert(sizeof(SceneRenderable) == 80);
+static_assert(sizeof(u32) * 2 + sizeof(AssetId) * 3 + sizeof(AABB) + sizeof(u32) * 2 + sizeof(float4) == sizeof(SceneRenderable)); // khong padding ngam
 
 // Cell (o luoi cellSize x cellSize tren XZ) de cull theo khoi, HLOD va streaming chi tiet theo khoang cach:
 // renderable chi tiet [firstRenderable, +renderableCount) va proxy HLOD [firstHlod, +hlodCount) deu nam trong mang
