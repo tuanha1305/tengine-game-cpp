@@ -25,17 +25,11 @@ struct Value {
     bool isObject() const { return type == Type::Object; }
     bool isNumber() const { return type == Type::Number; }
     bool isString() const { return type == Type::String; }
+    // Cac ham dung toi obj / dung Value (kNull) dinh nghia sau Member: trong than lop Member con chua day du (clang/libc++).
     usize size() const;
-    const Value& at(usize i) const {
-        static const Value kNull;
-        return type == Type::Array && i < arr.size() ? arr[i] : kNull;
-    }
+    const Value& at(usize i) const;
     const Value* get(const char* key) const;
-    const Value& operator[](const char* key) const {
-        static const Value kNull;
-        const Value* v = get(key);
-        return v ? *v : kNull;
-    }
+    const Value& operator[](const char* key) const;
     f32 asF(f32 def = 0.0f) const { return type == Type::Number ? static_cast<f32>(num) : type == Type::Bool ? (b ? 1.0f : 0.0f) : def; }
     f64 asD(f64 def = 0.0) const { return type == Type::Number ? num : def; }
     i64 asI(i64 def = 0) const { return type == Type::Number ? static_cast<i64>(num) : def; }
@@ -52,6 +46,15 @@ struct Member {
 };
 
 inline usize Value::size() const { return type == Type::Array ? arr.size() : type == Type::Object ? obj.size() : 0; }
+inline const Value& Value::at(usize i) const {
+    static const Value kNull;
+    return type == Type::Array && i < arr.size() ? arr[i] : kNull;
+}
+inline const Value& Value::operator[](const char* key) const {
+    static const Value kNull;
+    const Value* v = get(key);
+    return v ? *v : kNull;
+}
 inline const Value* Value::get(const char* key) const {
     if (type != Type::Object) return nullptr;
     for (const Member& kv : obj) {
