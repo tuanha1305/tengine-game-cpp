@@ -643,6 +643,8 @@ bool VulkanDevice::createSwapchain() {
         usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     }
 
+    // Optional on presentation surfaces. Screenshots copy from the acquired image.
+    usage |= sc.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     VkSwapchainKHR old = m_swapchain;
     VkSwapchainCreateInfoKHR ci{};
     ci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
@@ -687,7 +689,9 @@ bool VulkanDevice::createSwapchain() {
         t.desc.format = m_caps.swapchainFormat;
         t.desc.width = extent.width;
         t.desc.height = extent.height;
-        t.desc.usage = TextureUsage::RenderTarget | TextureUsage::TransferDst;
+        t.desc.usage = TextureUsage::RenderTarget;
+        if (usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) t.desc.usage = t.desc.usage | TextureUsage::TransferDst;
+        if (usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) t.desc.usage = t.desc.usage | TextureUsage::TransferSrc;
         t.desc.debugName = "swapchain";
         t.bytes = static_cast<u64>(extent.width) * extent.height * 4;
         VkImageViewCreateInfo vci{};
@@ -954,7 +958,11 @@ void VulkanDevice::endFrame() {
 void VulkanDevice::waitIdle() {
     if (m_device) {
         vkDeviceWaitIdle(m_device);
-        flushGarbage(~0ull);
+        // A resize or lazy pipeline rebuild can wait while recording the current frame.
+        // vkDeviceWaitIdle covers only submitted work. Its pending command buffers may
+        // still reference staging buffers and descriptors retired during this frame.
+        if (!m_frameOpen) flushGarbage(~0ull);
+        else if (m_frameIndex > 0) flushGarbage(m_frameIndex - 1);
     }
 }
 
@@ -1269,7 +1277,7 @@ bool VulkanDevice::readbackSwapchain(Vector<u8>& out, u32& w, u32& h) {
         return false;
     }
     TextureRes* sw = m_textures.get(m_swapchainImages[m_imageIndex]);
-    if (!sw || !readbackImage(*sw, out, w, h)) {
+    if (!sw || !has(sw->desc.usage, TextureUsage::TransferSrc) || !readbackImage(*sw, out, w, h)) {
         return false;
     }
     if (m_transform == SurfaceTransform::Identity) {
