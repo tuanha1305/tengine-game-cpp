@@ -102,7 +102,7 @@ void ViewerApp::onCue(void* user, State state, const animation::Marker& marker) 
     if (app.m_script.isInitialized()) {
         const char* hooks[] = {"character:footstep", "character:sound", "character:effect", "character:impact"};
         const script::ScriptArg args[] = {script::ScriptArg::string(states[static_cast<u32>(state)]),
-                                         script::ScriptArg::num(marker.phase)};
+                                         script::ScriptArg::num(static_cast<f64>(marker.phase))};
         app.m_script.emitArgs(hooks[static_cast<u32>(marker.cue)], args);
     }
 }
