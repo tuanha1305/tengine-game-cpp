@@ -63,6 +63,7 @@ struct ImportedImage {
     std::vector<u8> encoded; // PNG/JPG bytes (nhung hoac doc tu uri)
     bool linear = false;     // anh du lieu (lightmap, mask, control, lop nen troi): khong sRGB
     bool raw = false;        // giu RGBA8 khong nen (du lieu dong goi theo bit: bed depth hi/lo) du --texture-format astc
+    bool colorLut = false;   // strip 32^3, khong thu nho theo tier
 };
 
 enum class AlphaMode : u8 { Opaque, Mask, Blend };
@@ -83,6 +84,7 @@ struct ImportedMaterial {
     bool splat = false;
     // Cau noi lacduong (import_lacmap): lightmap Unity + co shader cua game goc (docs/02 §4.10)
     i32 lightmapImage = -1;     // trang lightmap (linear) -> MaterialFlag_Lightmap (uv1 * node.lightmapST)
+    bool eventBake = false;     // atlas 3x2 theo nhom event
     i32 lightmapMaskImage = -1; // mask bong Unity -> MaterialFlag_LightmapMask
     i32 glowImage = -1;         // _Mask phat sang ban dem -> MaterialFlag_Glow
     bool wind = false;          // MaterialFlag_Wind
@@ -102,6 +104,7 @@ struct ImportedMaterial {
     bool waterDepth = false;
     i32 waveAImage = -1, waveBImage = -1; // normal map song (linear)
     i32 bedImage = -1;                    // do sau day (RG hi/lo depth16, raster tu terrain trong importer) -> WaterBed
+    i32 waterCubeImage = -1;              // atlas sRGB 3x2 (WaterCube)
     float4 waveST1{0.02f, 0.02f, 0, 0}, waveST2{0.02f, 0.02f, 0, 0}; // xy scale world, zw toc do
     float4 wavePower{0.3f, -0.6f, -0.65f, 1.0f};   // bump: x,y trong so 2 lop, z he so phan xa, w (khong dung)
     float4 depthPower{2.1f, 3.43f, 0.0f, 600.0f};  // optical: x reflection path, y tint path, z fresnel power (0 = 1), w spec power
@@ -166,6 +169,7 @@ struct ImportedEnvironment {
     resource::ZoneEnvHeader header; // profileCount/profilesOffset dien luc cook
     std::vector<resource::ZoneEnvProfile> profiles;
     std::vector<i32> profileSkyImage; // cung so voi profiles; -1 = khong
+    std::vector<i32> profileLutImage;
 };
 
 struct ImportedScene {

@@ -328,6 +328,7 @@ void buildAtlases(ImportedScene& scene, std::vector<DecodedImage>& images, std::
             am.forceDoubleSided = key.doubleSided ? 1 : 0;
             am.forceDepthWrite = key.depthWrite ? 1 : 0;
             am.lightmapImage = key.lightmapImage;
+            am.eventBake = scene.materials[mats.front()].eventBake; // key.lightmapImage chung
             am.lightmapMaskImage = key.lightmapMaskImage;
             am.nightLightmapImage = key.nightLightmapImage;
             am.nightMaskImage = key.nightMaskImage;

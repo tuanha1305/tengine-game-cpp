@@ -14,6 +14,7 @@ struct CellOptions {
     f32 cellSize = 64.0f;      // <= 0 = khong chia
     f32 hlodDistance = 0.0f;   // 0 = 2 x cellSize
     f32 hlodRatio = 0.25f;     // ti le tam giac giu lai cho proxy
+    f32 lightmapError = 0.01f; // sai so tuong doi khi loai cum roi tren proxy UV1
     f32 globalExtent = 0.0f;   // object co canh world > nguong -> Global; 0 = 2.5 x cellSize
     bool hlod = true;          // false: chi chia o (moi o hlodDistance = 0 -> luon chi tiet)
     u32 hlodTexture = 256;     // tile texture proxy downscale ve <= N (0 = khong atlas HLOD)

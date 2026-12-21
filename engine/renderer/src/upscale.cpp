@@ -38,7 +38,7 @@ struct QuadVertex {
 };
 struct PostUbo {
     float4 px;     // xy = 1 / kich thuoc src
-    float4 params; // x = bloom power, y = vignette
+    float4 params; // x = bloom power, y = vignette, z = LUT blend, w = grade
 };
 } // namespace
 
@@ -162,12 +162,14 @@ bool ScreenBlit::initPost(const DeviceCaps& caps) {
     fsd.debugName = "bloom_composite.frag";
     m_fsComposite = dev->createShader(fsd);
     const u8 fsOnly = static_cast<u8>(1u << static_cast<u8>(ShaderStage::Fragment));
-    const BindGroupLayoutEntry le[4] = {{0, BindingType::SampledTexture, 1, fsOnly},
+    const BindGroupLayoutEntry le[6] = {{0, BindingType::SampledTexture, 1, fsOnly},
                                         {1, BindingType::Sampler, 1, fsOnly},
                                         {2, BindingType::SampledTexture, 1, fsOnly},
-                                        {3, BindingType::UniformBuffer, 1, fsOnly}};
+                                        {3, BindingType::UniformBuffer, 1, fsOnly},
+                                        {4, BindingType::SampledTexture, 1, fsOnly},
+                                        {5, BindingType::SampledTexture, 1, fsOnly}};
     BindGroupLayoutDesc ld;
-    ld.entries = Span<const BindGroupLayoutEntry>(le, 4);
+    ld.entries = Span<const BindGroupLayoutEntry>(le, 6);
     ld.debugName = "post_layout";
     m_postLayout = dev->createBindGroupLayout(ld);
     const VertexBinding binding{static_cast<u32>(sizeof(QuadVertex)), false};
@@ -230,9 +232,8 @@ void ScreenBlit::ensureBloomTarget(u32 w, u32 h) {
     m_bloomH = h;
 }
 
-void ScreenBlit::ensurePostGroups(TextureHandle src) {
-    const bool srcChanged = !(m_postSrc == src);
-    if (srcChanged) {
+void ScreenBlit::ensurePostGroups(TextureHandle src, TextureHandle lutA, TextureHandle lutB) {
+    if (!(m_postSrc == src && m_lutA == lutA && m_lutB == lutB)) {
         m_dev->waitIdle();
         for (u32 i = 0; i < kPostRing; ++i) {
             if (m_downGroup[i].isValid()) m_dev->destroyBindGroup(m_downGroup[i]);
@@ -240,9 +241,11 @@ void ScreenBlit::ensurePostGroups(TextureHandle src) {
             m_downGroup[i] = m_compositeGroup[i] = BindGroupHandle{};
         }
         m_postSrc = src;
+        m_lutA = lutA;
+        m_lutB = lutB;
     }
     for (u32 i = 0; i < kPostRing; ++i) {
-        BindGroupEntry e[4];
+        BindGroupEntry e[6];
         e[0].binding = 0;
         e[0].texture = src;
         e[1].binding = 1;
@@ -251,9 +254,13 @@ void ScreenBlit::ensurePostGroups(TextureHandle src) {
         e[3].binding = 3;
         e[3].buffer = m_postUbo[i];
         e[3].bufferRange = sizeof(PostUbo);
+        e[4].binding = 4;
+        e[4].texture = lutA.isValid() ? lutA : src;
+        e[5].binding = 5;
+        e[5].texture = lutB.isValid() ? lutB : src;
         BindGroupDesc gd;
         gd.layout = m_postLayout;
-        gd.entries = Span<const BindGroupEntry>(e, 4);
+        gd.entries = Span<const BindGroupEntry>(e, 6);
         if (!m_downGroup[i].isValid()) {
             e[2].texture = src;
             gd.debugName = "post_down";
@@ -286,7 +293,7 @@ void ScreenBlit::shutdown() {
     if (m_fsDown.isValid()) dev->destroyShader(m_fsDown);
     if (m_fsComposite.isValid()) dev->destroyShader(m_fsComposite);
     if (m_vbIdent.isValid()) dev->destroyBuffer(m_vbIdent);
-    m_bloomTex = m_postSrc = TextureHandle{};
+    m_bloomTex = m_postSrc = m_lutA = m_lutB = TextureHandle{};
     m_bloomW = m_bloomH = 0;
     m_psoDown = m_psoComposite = PipelineHandle{};
     m_postLayout = BindGroupLayoutHandle{};
@@ -382,11 +389,13 @@ void ScreenBlit::renderPost(CommandList* cmd, TextureHandle src, u32 srcWidth, u
     ensureQuad(preRotation);
     const bool bloom = params.bloomPower > 0.0f;
     if (bloom) ensureBloomTarget(srcWidth >> 2, srcHeight >> 2);
-    ensurePostGroups(src);
+    ensurePostGroups(src, params.lutA, params.lutB);
     const u32 ring = m_postFrame++ % kPostRing;
     PostUbo u;
     u.px = float4(1.0f / static_cast<f32>(srcWidth ? srcWidth : 1u), 1.0f / static_cast<f32>(srcHeight ? srcHeight : 1u), 0.0f, 0.0f);
-    u.params = float4(bloom && m_compositeGroup[ring].isValid() ? params.bloomPower : 0.0f, params.vignette, 0.0f, 0.0f);
+    const bool grade = params.lutA.isValid() && params.lutB.isValid();
+    u.params = float4(bloom && m_compositeGroup[ring].isValid() ? params.bloomPower : 0.0f, params.vignette,
+                      params.lutBlend, grade ? params.grade : 0.0f);
     void* p = m_dev->mapBuffer(m_postUbo[ring]);
     std::memcpy(p, &u, sizeof(u));
     m_dev->unmapBuffer(m_postUbo[ring]);

@@ -44,17 +44,23 @@ bool evalZoneEnv(Span<const u8> blob, const ZoneEnvInput& in, SceneLighting& lig
     if (!v.valid() || v.header->profileCount == 0) return false;
     const ZoneEnvHeader& h = *v.header;
     const bool cycle = (h.header.flags & ZoneEnvFlag_Cycle) != 0;
-    const bool rainSupported = (h.header.flags & ZoneEnvFlag_RainSupported) != 0;
+    const bool event = !cycle && (h.header.flags & ZoneEnvFlag_Event);
+    const bool rain = in.weather == ZoneWeather::Rain && (h.header.flags & ZoneEnvFlag_RainSupported);
+    const bool snow = in.weather == ZoneWeather::Snow && (h.header.flags & ZoneEnvFlag_SnowSupported);
     const bool cloud = in.weather != ZoneWeather::Clear;
-    const bool supported = in.weather == ZoneWeather::Clear || (in.weather == ZoneWeather::Rain && rainSupported);
-    const u32 base = in.weather == ZoneWeather::Rain && rainSupported ? 12u : 0u;
+    const bool supported = !cloud || rain || snow;
+    const u32 base = event ? 0u : rain ? 12u : snow ? 16u : 0u;
     f32 hour = std::fmod(in.hour, 24.0f);
     if (hour < 0.0f) hour += 24.0f;
 
     // --- stage(): cap profile (a, b) + t theo lich ---
     u32 a = 2, b = 2;
     f32 t = 0.0f;
-    if (cycle) {
+    if (event) {
+        a = v.profile(in.eventA) ? in.eventA : 0u;
+        b = v.profile(in.eventB) ? in.eventB : a;
+        t = clamp(in.eventBlend, 0.0f, 1.0f);
+    } else if (cycle) {
         const f32 sched[4] = {h.schedule.x, h.schedule.y, h.schedule.z, h.schedule.w};
         i32 next = -1;
         for (u32 i = 0; i < 4; ++i) {
@@ -85,7 +91,11 @@ bool evalZoneEnv(Span<const u8> blob, const ZoneEnvInput& in, SceneLighting& lig
         }
     }
     const f32 night = cycle ? lerp(kNights[a], kNights[b], t)
-                            : ((A->flags & ZoneEnvProfileFlag_Night) ? 1.0f : 0.0f);
+                            : lerp((A->flags & ZoneEnvProfileFlag_Night) ? 1.0f : 0.0f,
+                                   (B->flags & ZoneEnvProfileFlag_Night) ? 1.0f : 0.0f, t);
+    light.bakeGroupA = event && A->bakeGroup < 6 ? A->bakeGroup : 0u;
+    light.bakeGroupB = event && B->bakeGroup < 6 ? B->bakeGroup : 0u;
+    light.bakeBlend = light.bakeGroupA != light.bakeGroupB ? t : 0.0f;
 
     // --- illumination(): mat troi quay theo gio quanh huong goc (giu huong goc luc trua) ---
     const f32 angle = ((cycle ? hour : (night > 0.5f ? 0.0f : 12.0f)) - 6.0f) * kPi / 12.0f;
@@ -112,6 +122,7 @@ bool evalZoneEnv(Span<const u8> blob, const ZoneEnvInput& in, SceneLighting& lig
     }
     if (in.weather == ZoneWeather::Sand) haze = lerp3(haze, hexLinear(0xd4a564) * (1.0f - 0.63f * night), 0.89f);
     light.envHaze = haze;
+    light.envSnow = in.weather == ZoneWeather::Snow ? 1.0f : 0.0f;
     light.night = night;
 
     // --- render(): suong theo RenderSettings + mat do profile (tier) + he so aerial; thoi tiet la: theo kich thuoc canh ---
@@ -154,6 +165,8 @@ bool evalZoneEnv(Span<const u8> blob, const ZoneEnvInput& in, SceneLighting& lig
         out->cloud = cloud;
         out->skyA = A->sky;
         out->skyB = B->sky;
+        out->lutA = A->lut;
+        out->lutB = B->lut;
     }
     return true;
 }

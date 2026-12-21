@@ -62,11 +62,16 @@ public:
     }
     // Khoang cach orbit ban dau = ban kinh canh x scale (0 = tu chon: zone 0.55, nhan vat 2.2).
     void setDistanceScale(te::f32 scale) { m_distScale = scale; }
-    // Moi truong zone (asset env/<zone>, lacmap): gio trong ngay (0..24) va thoi tiet (clear|rain); hourSpeed = gio/giay thuc.
+    // Moi truong zone (asset env/<zone>, lacmap): gio trong ngay (0..24) va thoi tiet; hourSpeed = gio/giay thuc.
     void setEnvironment(te::f32 hour, te::renderer::ZoneWeather weather, te::f32 hourSpeed) {
-        m_envHour = hour;
-        m_envWeather = weather;
-        m_envHourSpeed = hourSpeed;
+        m_envInput.hour = hour;
+        m_envInput.weather = weather;
+        m_hourSpeed = hourSpeed;
+    }
+    void setEvent(te::u32 a, te::u32 b, te::f32 t) {
+        m_envInput.eventA = a;
+        m_envInput.eventB = b;
+        m_envInput.eventBlend = t;
     }
     // NPC: bang spawn "spawns/<scene>" (neu co trong pak) -> them scene NPC tai vi tri that, phat idle. false = bo qua.
     void setNpc(bool on) { m_npc = on; }
@@ -362,14 +367,22 @@ private:
     // moi truong zone (ZoneEnv): blob env/<zone> cua scene 1, danh gia moi frame -> m_light (envMode)
     te::Vector<te::u8> m_envBlob;
     bool m_hasEnv = false;
-    te::f32 m_envHour = 12.0f, m_envHourSpeed = 0.0f;
-    te::renderer::ZoneWeather m_envWeather = te::renderer::ZoneWeather::Clear;
+    te::f32 m_hourSpeed = 0.0f;
     te::renderer::ZoneEnvResult m_envResult;
+    te::renderer::ZoneEnvInput m_envInput;
     te::renderer::SceneLighting m_light;
     void refreshEnvironment();
-    te::vfx::VfxInstance m_rainFx; // --weather rain: hieu ung vfx/rain bam camera
-    bool m_rainWarned = false;
-    void updateRain(const te::renderer::SceneCamera& cam);
+    struct GradeLut {
+        te::resource::AssetId id;
+        te::rhi::TextureHandle texture;
+    };
+    te::Vector<GradeLut> m_gradeLuts;
+    te::rhi::TextureHandle gradeLut(te::rhi::CommandList* cmd, te::resource::AssetId id);
+    void clearGradeLuts();
+    te::vfx::VfxInstance m_weatherFx;
+    te::renderer::ZoneWeather m_fxWeather = te::renderer::ZoneWeather::Clear;
+    bool m_weatherWarned = false;
+    void updateWeatherFx(const te::renderer::SceneCamera& cam);
     te::rhi::TextureHandle m_depth;
     te::rhi::TextureHandle m_msaaColor; // r.msaa > 1
     te::rhi::TextureHandle m_sceneColor; // r.renderScale < 1: scene ve vao day roi ScreenBlit len swapchain

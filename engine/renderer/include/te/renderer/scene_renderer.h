@@ -86,6 +86,9 @@ struct SceneLighting {
     f32 envFogScale = 1.0f;                 // he so aerial (camera tren cao): map-backdrop.js fogScale
     bool envAerial = true;                  // nen d sau 0.55 (troi quang)
     float4 envTint{1, 1, 1, 1};             // tint lop nui nen (gia tri Unity)
+    f32 envSnow = 0.0f;                     // lop tuyet tren be mat nam ngang
+    u32 bakeGroupA = 0, bakeGroupB = 0;     // o lightmap event
+    f32 bakeBlend = 0.0f;
 };
 
 struct SceneRenderTarget {
@@ -564,7 +567,7 @@ private:
     f32 m_time = 0.0f, m_dt = 0.0f;
     u32 m_skinFrame = 0; // dem frame cho anim LOD
     bool m_hasTime = false;
-    rhi::SamplerHandle m_sampler;
+    rhi::SamplerHandle m_sampler, m_backdropSampler;
     rhi::TextureHandle m_whiteTexture;
     Vector<FrameSlot> m_slots;
     u32 m_slot = 0;

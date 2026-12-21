@@ -347,7 +347,7 @@ int main(int argc, char** argv) {
                         fstr.c_str(), ls.draws, ls.instances, ls.materials, ls.lightmapped, ls.cut, ls.wind, ls.glow, ls.specular,
                         ls.nightBake, ls.waterDepth, ls.images, ls.missingImages, ls.backdropLayers, ls.apron, ls.bed ? 1 : 0,
                         ls.skybox ? 1 : 0, ls.environment ? 1 : 0, ls.skySkipped);
-            if (ls.waterCube) TE_LOG_WARN("cooker", "lacmap: %u nuoc co cubemap phan xa (ENV_CUBE) -> dung haze thay the", ls.waterCube);
+            if (ls.waterCube) TE_LOG_INFO("cooker", "lacmap: %u nuoc co cubemap phan xa (ENV_CUBE)", ls.waterCube);
         } else if (!importGltf(fstr.c_str(), scene)) {
             return 1;
         }

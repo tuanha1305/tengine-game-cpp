@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Renderer Phase 1: mesh tinh nen (pos snorm16, normal oct, uv f16 [+ uv1 f16] [+ color rgba8]) + instance matrix
 // (binding 1, per-instance). set0 frame. Instance = world * dequant (hang 0..2) + ma tran normal (hang 0..2) + probe +
 // lightmap ST. Mesh khong co uv1/color: pipeline tro attribute 13/14 vao offset hop le (uv0 / pos) - shader chi doc khi
@@ -42,14 +43,7 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 envTint;         // rgba tint lop nui nen (gia tri Unity, nhan trong gamma)
 } frame;
 
-layout(set = 1, binding = 2) uniform MaterialData {
-    vec4 baseColor;
-    vec4 params;  // x = alpha cutoff (0 = khong test), y = unlit (1), z = khong co texture (1), w = splat (1) / nuoc (2)
-    vec4 tiling;  // splat: so lan lap UV moi lop; nuoc: x = chu ky song/m, y = toc do, z = bien do (m)
-    vec4 params2; // x = lightmap (1), y = mask (1), z = glow (1), w = wind (1)
-    vec4 params3; // x = backdrop (1), y = skybox (1), z = chieu sang 2 mat |n.l| (1), w = LightmapSpecular (1)
-    vec4 params4; // LightmapSpecular: highlight rgb, w = fillPower
-} material;
+#include "scene_material.glsl"
 
 layout(location = 0) out vec3 vNormal;
 layout(location = 1) out vec2 vUv;

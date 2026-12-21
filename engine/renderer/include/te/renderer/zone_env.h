@@ -17,6 +17,8 @@ struct ZoneEnvInput {
     u32 qualityTier = 2;              // 0 Low, 1 Mid, 2 High: mat do suong theo tier cua profile
     f32 focusDistance = 0.0f;         // khoang cach camera -> tieu diem (m); > ~10 m = camera tren cao -> suong thua dan
     f32 sceneSpan = 100.0f;           // kich thuoc canh (m): mat do suong khi thoi tiet khong co profile
+    u32 eventA = 0, eventB = 0;      // slot profile, khac chi so nhom lightmap
+    f32 eventBlend = 0.0f;
 };
 
 struct ZoneEnvResult {
@@ -25,6 +27,7 @@ struct ZoneEnvResult {
     f32 night = 0.0f;
     bool cloud = false;
     resource::AssetId skyA = resource::kInvalidAssetId, skyB = resource::kInvalidAssetId; // panorama troi cua A/B
+    resource::AssetId lutA = resource::kInvalidAssetId, lutB = resource::kInvalidAssetId;
 };
 
 // Danh gia blob ZoneEnv -> light (envMode = true, lightDir, envSun/Ambient/Haze, suong, tint, exposure = 0, clearColor).

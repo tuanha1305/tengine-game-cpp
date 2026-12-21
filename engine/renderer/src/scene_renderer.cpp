@@ -116,7 +116,7 @@ struct MaterialUbo {
     float4 params2; // x lightmap, y mask, z glow, w wind
     float4 params3; // x backdrop, y skybox, z chieu sang 2 mat, w LightmapSpecular (1): tiling = (key xyz, gloss)
     float4 params4; // LightmapSpecular: highlight rgb, w fillPower; WaterDepth: waveST2
-    float4 params5; // x bake dem (1), y mask dem (1), z nuoc do sau mau (1), w bed (1)
+    float4 params5; // x bake dem (1), y mask dem (1), z nuoc do sau mau (1 haze, 2 cube), w bed (1)
     float4 params6; // WaterDepth: wavePower
     float4 params7; // WaterDepth: depthPower
     float4 params8; // WaterDepth: reflectTint rgb, w bed cao nhat
@@ -311,6 +311,8 @@ bool SceneRenderer::init(Device* dev, ResourceSystem* res, const SceneRendererCo
         m_stats.anisotropy = aniso;
     }
     m_sampler = dev->createSampler(smd);
+    smd.addressV = AddressMode::ClampToEdge; // nui nen: lap ngang, kep doc
+    m_backdropSampler = dev->createSampler(smd);
     {
         SamplerDesc st;
         st.minFilter = st.magFilter = st.mipFilter = Filter::Nearest;
@@ -442,6 +444,7 @@ void SceneRenderer::shutdown() {
     m_dev->destroyTexture(m_noShadowTexture);
     m_dev->destroyTexture(m_whiteTexture);
     m_dev->destroySampler(m_sampler);
+    m_dev->destroySampler(m_backdropSampler);
     m_dev->destroySampler(m_staticSampler);
     m_dev->destroySampler(m_shadowSampler);
     m_dev->destroyBindGroupLayout(m_frameLayout);
@@ -874,7 +877,7 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
     const bool splatFlag = (mh.header.flags & MaterialFlag_Splat) != 0 && mh.baseColorTexture != kInvalidAssetId;
     const bool splat = splatFlag && texIdx != ~0u;
     gm.splat = splat;
-    // layerTextures: splat 4 lop | nuoc sau (waveA, waveB, bed) | bake dem (lit dem, mask dem)
+    // layerTextures: splat 4 lop | nuoc sau (waveA, waveB, bed, cube) | bake dem (lit dem, mask dem)
     const bool waterDepth = gm.tmpl == MaterialTemplate::Water && (mh.header.flags & MaterialFlag_WaterDepth) != 0;
     const bool nightBake = (mh.header.flags & (MaterialFlag_Lightmap | MaterialFlag_NightBake)) ==
                            (MaterialFlag_Lightmap | MaterialFlag_NightBake) && !splatFlag && !waterDepth;
@@ -902,18 +905,20 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
     MaterialUbo ubo;
     ubo.baseColor = mh.baseColor;
     ubo.params = float4(alphaTest ? (mh.alphaCutoff > 0.0f ? mh.alphaCutoff : 0.5f) : 0.0f,
-                        gm.tmpl == MaterialTemplate::Unlit || gm.tmpl == MaterialTemplate::Additive ? 1.0f : 0.0f,
+                        gm.backdrop || gm.tmpl == MaterialTemplate::Unlit || gm.tmpl == MaterialTemplate::Additive ? 1.0f : 0.0f,
                         texIdx == ~0u ? 1.0f : 0.0f, gm.tmpl == MaterialTemplate::Water ? 2.0f : splat ? 1.0f : 0.0f);
     ubo.tiling = mh.layerTiling;
-    ubo.params2 = float4(gm.lightmap ? 1.0f : 0.0f, gm.lightmap && gm.textures[6] != ~0u ? 1.0f : 0.0f,
+    const bool eventBake = (mf & MaterialFlag_EventBake) != 0;
+    ubo.params2 = float4(gm.lightmap ? (eventBake ? 2.0f : 1.0f) : 0.0f, gm.lightmap && gm.textures[6] != ~0u ? 1.0f : 0.0f,
                          gm.textures[7] != ~0u ? 1.0f : 0.0f, (mf & MaterialFlag_Wind) ? 1.0f : 0.0f);
     ubo.params3 = float4(gm.backdrop ? 1.0f : 0.0f, (mf & MaterialFlag_Skybox) ? 1.0f : 0.0f,
                          (mf & MaterialFlag_TwoSidedLit) || splat ? 1.0f : 0.0f,
                          (mf & MaterialFlag_LightmapSpecular) && gm.lightmap ? 1.0f : 0.0f);
     ubo.params4 = mh.extra;
     const bool bed = waterDepth && (mh.header.flags & MaterialFlag_WaterBed) && layerIdx[2] != ~0u;
+    const bool cube = waterDepth && (mf & MaterialFlag_WaterCube) && layerIdx[3] != ~0u;
     ubo.params5 = float4(nightBake && gm.textures[8] != ~0u ? 1.0f : 0.0f, nightBake && gm.textures[9] != ~0u ? 1.0f : 0.0f,
-                         waterDepth && layerIdx[0] != ~0u ? 1.0f : 0.0f, bed ? 1.0f : 0.0f);
+                         waterDepth && layerIdx[0] != ~0u ? (cube ? 2.0f : 1.0f) : 0.0f, bed ? 1.0f : 0.0f);
     ubo.params6 = mh.extra2;
     ubo.params7 = mh.extra3;
     ubo.params8 = mh.extra4;
@@ -959,7 +964,7 @@ u32 SceneRenderer::createMaterial(AssetId id, const MaterialHeader& mh) {
     e[0].binding = 0;
     e[0].texture = texIdx == ~0u ? m_whiteTexture : m_textures[texIdx].tex;
     e[1].binding = 1;
-    e[1].sampler = m_sampler;
+    e[1].sampler = gm.backdrop ? m_backdropSampler : m_sampler;
     e[2].binding = 2;
     e[2].buffer = gm.ubo;
     e[2].bufferRange = sizeof(MaterialUbo);
@@ -3350,12 +3355,13 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         fu.frameMisc = float4(m_sampleCount > 1 ? 1.0f : 0.0f, g_cvTerrainDetail.get() > 0 ? 1.0f : 0.0f,
                               g_cvFog.get() ? (light.envMode ? 1.0f : light.fogDensity) : 0.0f, light.fogStart);
         fu.fogColor = float4(light.fogColor, g_cvTonemap.get() ? light.exposure : 0.0f);
-        fu.quality = float4(g_cvShadowStaticPcf.get() ? 0.0f : 1.0f, g_cvTerrainFarDist.get(), 0.0f, 0.0f);
+        fu.quality = float4(g_cvShadowStaticPcf.get() ? 0.0f : 1.0f, g_cvTerrainFarDist.get(),
+                            static_cast<f32>(light.bakeGroupA), static_cast<f32>(light.bakeGroupB));
         fu.env0 = float4(light.envMode ? 1.0f : 0.0f, light.night, static_cast<f32>(light.envFogMode), light.envFogScale);
         fu.env1 = float4(light.envFogStart, light.envFogEnd, light.envFogRate, light.envAerial ? 1.0f : 0.0f);
         fu.envSun = float4(light.envSun, 0.0f);
-        fu.envAmbient = float4(light.envAmbient, 0.0f);
-        fu.envHaze = float4(light.envHaze, 0.0f);
+        fu.envAmbient = float4(light.envAmbient, light.bakeBlend);
+        fu.envHaze = float4(light.envHaze, light.envSnow);
         fu.envTint = light.envTint;
         void* p = dev->mapBuffer(slot.frameUbo);
         std::memcpy(p, &fu, sizeof(fu));
@@ -3790,7 +3796,7 @@ bool SceneRenderer::setMaterialParams(AssetId id, const MaterialParams& p) {
     e[0].binding = 0;
     e[0].texture = texOf(gm.textures[0]);
     e[1].binding = 1;
-    e[1].sampler = m_sampler;
+    e[1].sampler = gm.backdrop ? m_backdropSampler : m_sampler;
     e[2].binding = 2;
     e[2].buffer = nb;
     e[2].bufferRange = sizeof(MaterialUbo);

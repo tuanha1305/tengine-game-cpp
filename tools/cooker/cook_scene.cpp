@@ -68,7 +68,7 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         }
         ++rep.tex.decoded;
         const u32 w0 = images[i].width, h0 = images[i].height;
-        downscaleToFit(images[i], m_opt.maxTexture);
+        if (!scene.images[i].colorLut) downscaleToFit(images[i], m_opt.maxTexture);
         if (images[i].width != w0 || images[i].height != h0) {
             ++rep.tex.downscaled;
         }
@@ -161,6 +161,8 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         co.cellSize = m_opt.cellSize;
         co.hlodDistance = m_opt.hlodDistance;
         co.hlodRatio = m_opt.hlodRatio;
+        if (m_opt.tier == "low" || m_opt.tier == "mid" || (m_opt.tier == "all" && m_opt.platform != "desktop"))
+            co.lightmapError = 0.05f;
         co.hlod = m_opt.hlod;
         co.hlodTexture = m_opt.hlodTexture;
         co.hlodLevels = m_opt.hlodLevels;
@@ -227,12 +229,15 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
             if (imageOf(li)) imgUsed[static_cast<usize>(li)] = 1;
         }
         for (i32 ei : {m.lightmapImage, m.lightmapMaskImage, m.glowImage, m.nightLightmapImage, m.nightMaskImage, m.waveAImage,
-                       m.waveBImage, m.bedImage}) {
+                       m.waveBImage, m.bedImage, m.waterCubeImage}) {
             if (imageOf(ei)) imgUsed[static_cast<usize>(ei)] = 1;
         }
     }
     for (i32 si : scene.environment.profileSkyImage) {
         if (imageOf(si)) imgUsed[static_cast<usize>(si)] = 1; // panorama troi cua profile (ZoneEnv)
+    }
+    for (i32 li : scene.environment.profileLutImage) {
+        if (imageOf(li)) imgUsed[static_cast<usize>(li)] = 1;
     }
     for (usize i = 0; i < scene.images.size(); ++i) {
         if (scene.images[i].linear) isDataImage[i] = 1; // lightmap/mask/glow/control/nen troi: linear
@@ -311,6 +316,7 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
         extra.waveA = texId(m.waveAImage);
         extra.waveB = texId(m.waveBImage);
         extra.bed = texId(m.bedImage);
+        extra.waterCube = texId(m.waterCubeImage);
         buildMaterialBlob(m, cls, ti ? ti->id : kInvalidAssetId, layers, ti && ti->hasAlpha && ti->coverage < 0.995f,
                           blob, extra);
         std::string path = "materials/" + scene.name + "/" + m.name;
@@ -355,6 +361,8 @@ bool SceneCooker::cook(ImportedScene& scene, resource::PakSetWriter& pak, CookRe
             ZoneEnvProfile p = scene.environment.profiles[i];
             const i32 si = i < scene.environment.profileSkyImage.size() ? scene.environment.profileSkyImage[i] : -1;
             p.sky = si >= 0 && static_cast<usize>(si) < texInfo.size() ? texInfo[static_cast<usize>(si)].id : kInvalidAssetId;
+            const i32 li = i < scene.environment.profileLutImage.size() ? scene.environment.profileLutImage[i] : -1;
+            if (li >= 0 && static_cast<usize>(li) < texInfo.size()) p.lut = texInfo[static_cast<usize>(li)].id;
             std::memcpy(blob.data() + eh.profilesOffset + i * sizeof(ZoneEnvProfile), &p, sizeof(p));
         }
         const std::string envPath = "env/" + scene.name;

@@ -342,7 +342,7 @@ GLB xuất từ MuMu không có UV2/lightmap/cờ shader nên zone vẽ khác h�
 chỉ đọc, không ghi vào dự án đó): `<zone>.json` + `<zone>.bin` (attribute pos/nor/uv/uv2, index u32, draw = (attribute,
 dải index, material, trang lightmap, instance[16 ma trận cột + 4 lightmap ST])), `tex/`, `environment/<zone>.json`
 (profile giờ/mưa, lịch, Directional light), `environment/backdrops.json` (RenderSettings sương/ambient, lớp núi nền,
-khí hậu theo slot, `specular` của gạch lát sàn), `environment/textures.json` + `environment/<id>.png` (panorama trời),
+khí hậu theo slot, `specular` của gạch lát sàn), `environment/textures.json` + `environment/<id>.png` hoặc `../survey/<id>.png` (panorama trời và LUT),
 `cutouts.json`, `sky.json`. Cùng khung toạ độ với GLB (bảng spawn `--spawns` dùng chung được).
 
 | Dữ liệu demo | Thành asset TEngine |
@@ -351,15 +351,40 @@ khí hậu theo slot, `specular` của gạch lát sàn), `environment/textures.
 | material solid | `materials/<zone>/<tên>[@pN]` theo (material, trang lightmap): opaque hoặc alpha_test (`cutouts.opaque[shader]` không có **và** (`cutouts.values[mid]` ∥ `wind` ∥ tên khớp regex cây/cỏ/hoa/dây… của demo) → cutoff `values[mid]` hoặc 0,36), 2 mặt, cờ `Lightmap`/`LightmapMask` (trang `lights[page]`/`groups[0].pages`), `Wind` (VS lắc), `Glow` (`_Mask` phát sáng đêm), `LightmapSpecular` (`backdrops.specular[mid]`: pass gạch sàn của game gốc tính trong gamma, `layerTiling` = hướng đèn chính + gloss, `extra` = màu lobe) |
 | material ground | `Splat` (control linear + 4 lớp, tiling = `st[i].x`, `TwoSidedLit`), uv0 = (u, v) thô |
 | material water | template `water`, `baseColor` = màu sRGB → linear của demo; `water/profiles.json` kind `depth` (`FX/Water_WithColorDepth`) → cờ **`WaterDepth`**: `layerTextures[0..1]` = 2 normal map sóng (`a`/`b`, linear), `layerTiling`/`extra` = ST sóng (xy scale, zw tốc độ), `extra2` = `bump`, `extra3` = `optical`, `extra4` = `reflection` + cao độ bed; **bed depth**: importer raster terrain + apron nhìn từ trên xuống trong khung `edge.xz` (1024², RG hi/lo depth16, `ImportedImage::raw` → RGBA8 không nén) → `layerTextures[2]` + cờ `WaterBed`, `extra5` = khung bed (như `groundDepth()` của demo nhưng offline) |
-| `environment.groups[1].pages` (bake đêm) | cờ **`NightBake`**/`NightMask`: `layerTextures[0..1]` = trang lightmap/mask đêm cùng page; shader `other = .36 + lit·1,55 (+ .115·mask)`, `bake = mix(bake, other, night)` (SECOND_BAKE của demo); > 2 nhóm (event bake) chỉ dùng nhóm 0 |
+| `water/<zone>.json` → `cube.prefix` | `WaterCube` dùng `layerTextures[3]` cho atlas sRGB 3×2. Cooker đọc sáu ảnh vuông cùng kích thước `water/<prefix>-0..5.png` theo thứ tự +X, −X, +Y, −Y, +Z, −Z. Shader lấy hướng phản xạ theo pháp tuyến sóng với `bump.z`, đảo X và kẹp nửa texel ở biên. Thiếu mặt hoặc dùng pak cũ thì phản xạ theo haze |
+| `environment.groups[1].pages` (bake đêm) | cờ **`NightBake`**/`NightMask`: `layerTextures[0..1]` = trang lightmap/mask đêm cùng page; shader `other = .36 + lit·1,55 (+ .115·mask)`, `bake = mix(bake, other, night)` (SECOND_BAKE của demo) |
+| `mode=event` | `EventBake` lưu 3–6 nhóm trong atlas 3×2 cho lightmap và mask. `--event A` chọn slot môi trường, `--event A,B,T` trộn hai slot với T từ 0 đến 1. Shader tra ô theo `profiles[slot].group` trước khi tính ánh sáng và specular. Trang thiếu nhóm hoặc hơn 6 nhóm dùng nhóm 0 |
 | `edge` (apron) | mesh viền terrain, albedo = lớp đất 0 sampled theo `xz × 0,18`, `TwoSidedLit`, 2 mặt |
 | `backdrops.scenes[zone].layers` (kind mountains) | mesh xyz/uv/rgba(màu đỉnh) × ma trận lớp, material alpha_blend `Backdrop` + sky (độ sâu vô cực, **không** theo camera), texture linear nhân trong gamma rồi EOTF, tint = `mountains` của khí hậu |
 | `sky.json` SkyCube + panorama DAY | material unlit `Skybox` (sky, theo camera, scale 1000, uv.y = clamp(.88 + (v − .5)·4,5), cuộn U theo thời gian, trộn haze ở chân trời) |
-| environment + backdrops | **`env/<zone>`** (`AssetType::ZoneEnv`, header 160 B + `ZoneEnvProfile` 128 B/slot: sun, haze (linear), mountains, sương High/Low, texture trời) ← `SceneHeader::environment`; cờ `Cycle`/`Fog`/`RainSupported`, lịch 4 mốc + slot, `sunDir` = −forward Directional light mạnh nhất (bake bóng tĩnh dùng hướng này) |
+| environment + backdrops | **`env/<zone>`** (`AssetType::ZoneEnv`, header 160 B + `ZoneEnvProfile` 128 B/slot: sun, haze (linear), mountains, sương High/Low, texture trời) ← `SceneHeader::environment`; cờ `Cycle`/`Fog`/`RainSupported`/`SnowSupported`/`Event`, lịch 4 mốc + slot, `sunDir` = −forward Directional light mạnh nhất (bake bóng tĩnh dùng hướng này) |
 
-Ảnh lightmap/mask/glow/control/nền trời/sóng nước cook **linear** (`ImportedImage::linear`), albedo sRGB; bed depth giữ RGBA8 thô (`raw`). Atlas bỏ material có glow/specular/backdrop/skybox/nước sâu và tách nhóm theo trang lightmap (ngày + đêm) + wind + 2 mặt. Runtime: `renderer::evalZoneEnv` (`te/renderer/zone_env.h`) đánh giá blob theo giờ/thời tiết/tier/khoảng cách camera → `SceneLighting` chế độ env (công thức `map-environment.js`/`map-render.js`: ambient palette 4 khung giờ, sun × 0,57, mặt trời quay theo giờ quanh hướng gốc, sương Unity exp2 với hệ số "aerial" khi camera trên cao, **không tonemap**); shader: `albedo × (0,60 + lightmap·0,86 + 0,115·mask) × (ambient + sun·(0,28 + 0,72·n·l))`, vật không lightmap dùng probe + bóng như cũ. Viewer: `--hour H --hour-speed G --weather clear|rain`, `--eye x,y,z --fov 45` để đặt đúng camera demo; `--weather rain` còn gắn hiệu ứng `vfx/rain` (`samples/10_scene_viewer/vfx/rain.xml`: hạt mưa kéo dài + màn sương, texture sinh thủ tục) bám camera như `map-weather.js` (neo `lerp(camera, target, .45)`, scale theo khoảng cách); post **bloom + vignette** (`r.bloom`, tier Mid/High; `ScreenBlit::renderPost`: RT 1/4 lấy phần sáng > .71, ghép 17 tap, power `.34 + night·.72` như `post.js`).
+Ảnh lightmap/mask/glow/control/nền trời/sóng nước cook **linear** (`ImportedImage::linear`), albedo sRGB; bed depth giữ RGBA8 thô (`raw`). Atlas bỏ material có glow/specular/backdrop/skybox/nước sâu và tách nhóm theo trang lightmap (ngày + đêm) + wind + 2 mặt. Runtime: `renderer::evalZoneEnv` (`te/renderer/zone_env.h`) đánh giá blob theo giờ/thời tiết/tier/khoảng cách camera → `SceneLighting` chế độ env (công thức `map-environment.js`/`map-render.js`: ambient palette 4 khung giờ, sun × 0,57, mặt trời quay theo giờ quanh hướng gốc, sương Unity exp2 với hệ số "aerial" khi camera trên cao, **không tonemap**); shader: `albedo × (0,60 + lightmap·0,86 + 0,115·mask) × (ambient + sun·(0,28 + 0,72·n·l))`, vật không lightmap dùng probe + bóng như cũ.
 
-`008_SZ`: 177 draw / 1 253 instance → 78 material (65 lightmap, 50 cắt alpha, 12 gió, 3 glow, 4 specular, **64 bake đêm, 1 nước sâu**), 86 ảnh (+ bed 1024² từ 64 k tam giác đất, phủ 100 %, cao độ 44,2–72,5), 1 lớp núi, apron, skybox, env 8 profile; so với ảnh `.preview/008_SZ-{wide,near,side}.jpg` của demo cùng camera (giờ 10, bloom bật): trung bình màu vùng lệch ≤ 5/255 ở quảng trường, mái, cây, thành phố xa, trời (near 77/107/183 vs 74/104/169); đêm (`--hour 21`) dùng trang lightmap đêm + glow. Fixture tổng hợp `tests/assets/lacmap/` (`make_fixture.py`: 2 nhóm lightmap, nước kind depth, edge cao độ −2..4) → ctest `te_cooker_lacmap` + `test_zone_env.cpp` (kiểm cả texel bed). Chưa: `LIGHTMAP_SPECULAR` đèn phụ (`strength` > 0), lớp mây cuộn/dome/cap của backdrop (008_SZ chỉ có núi), nước phản chiếu **cubemap** (`ENV_CUBE`, hiện dùng haze) và các kind nước khác (`cube`/`paint`/`gradient`/`frozen`), event bake (> 2 nhóm), tuyết/cát (hạt), đèn cục bộ (`LOCAL_LIGHTS`; 008_SZ không có), LUT grade của post, trang lightmap khác DAY cho skybox.
+### Kiểm tra trong viewer
+
+- Để giữ hướng camera khi đo màu, dùng `--eye x,y,z --target x,y,z --fov 45 --no-player`. Space bật lại tự xoay.
+  Đặt `--hour 10 --tier high` và tắt HUD, UI khi so với ảnh demo. HLOD có UV1 dùng `meshopt_SimplifyPrune`
+  để giữ đường biên lightmap. Ngưỡng sai số tương đối là 1% khi cook High hoặc desktop All, 5% cho Low, Mid và
+  mobile All. Mức 1% giữ thêm chi tiết mái và cây với chi phí nhiều tam giác hơn.
+  Lớp núi alpha blend dùng unlit, thay tint bằng màu khí hậu, lặp ngang và kẹp dọc.
+  Các tấm hiệu ứng đèn và sương (`MIST_CARD`) dùng alpha bằng 0,18 × alpha gốc × kênh đỏ tuyến tính.
+- `--hour-speed G` chạy G giờ trong game mỗi giây. `--weather clear|rain|snow|sand|fog` chọn thời tiết.
+  Cook thêm `--vfx samples/10_scene_viewer/vfx` để có hạt mưa, tuyết và cát bám camera tại `lerp(camera, target, .45)`.
+  Tuyết phủ bề mặt theo độ dốc. Mưa dùng slot 12–15, tuyết dùng slot 16–19 nếu zone hỗ trợ.
+- `r.bloom` (Mid/High) bật bloom, vignette và LUT nếu có. Bloom lấy vùng sáng trên 0,71 ở 1/4 kích thước mỗi chiều,
+  ghép 17 mẫu với hệ số `.34 + night·.72`. Khi `environment.lut` bật, mỗi profile có thể tham chiếu bảng màu
+  32³ dạng ảnh RGBA8 UNORM 1024×32. Shader trộn hai bảng theo thời điểm trước vignette.
+  Trọng số grade là 0,19 khi trời quang và 0,08 khi có thời tiết khác. Thiếu một trong hai bảng thì bỏ qua grade.
+  `ZoneEnvProfile` dùng lại hai trường dự phòng cho `bakeGroup` và `lut`, vẫn 128 byte. Cook lại để có dữ liệu mới.
+
+Trên `008_SZ`, cooker đọc 177 draw, 1.253 instance, 78 material, 64 bake đêm, 1 nước sâu có cubemap và 90 ảnh
+kể cả atlas và bed. Zone này tắt LUT. Có thể thử LUT trên `004_XWD` lúc `--hour 14`, hoặc thử 5 nhóm bake của
+`160_JG` với `--event 1,3,0.5`. Dữ liệu tham chiếu nằm ngoài repo. Fixture tổng hợp `tests/assets/lacmap/` do
+`make_fixture.py` sinh cho `te_cooker_lacmap` và `test_zone_env.cpp` kiểm tra cả texel bed, thứ tự mặt cube và LUT.
+
+Các giới hạn còn lại gồm đèn phụ của LightMapSpecular, đèn cục bộ, lớp mây cuộn/dome/cap, các kind nước
+`cube`, `paint`, `gradient`, `frozen` và đổi panorama skybox theo giờ. Phản xạ cubemap hiện áp dụng cho kind `depth`.
 
 ## Chưa làm (theo docs/06 §7)
 

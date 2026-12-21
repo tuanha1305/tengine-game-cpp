@@ -12,6 +12,8 @@ namespace te::renderer {
 struct PostParams {
     f32 bloomPower = 0.0f; // 0 = khong bloom (chi ghep + vignette)
     f32 vignette = 1.0f;   // 1 = toi goc 4.5 %
+    rhi::TextureHandle lutA, lutB; // 32^3, strip RGBA8_UNORM 1024x32
+    f32 lutBlend = 0.0f, grade = 0.0f;
 };
 
 class ScreenBlit {
@@ -45,7 +47,7 @@ private:
     void ensureQuad(const float4x4& preRotation);
     bool initPost(const rhi::DeviceCaps& caps);
     void ensureBloomTarget(u32 w, u32 h);
-    void ensurePostGroups(rhi::TextureHandle src);
+    void ensurePostGroups(rhi::TextureHandle src, rhi::TextureHandle lutA, rhi::TextureHandle lutB);
 
     rhi::Device* m_dev = nullptr;
     rhi::ShaderHandle m_vs, m_fs;
@@ -66,7 +68,7 @@ private:
     u32 m_bloomW = 0, m_bloomH = 0;
     rhi::BufferHandle m_postUbo[kPostRing];
     rhi::BindGroupHandle m_downGroup[kPostRing], m_compositeGroup[kPostRing];
-    rhi::TextureHandle m_postSrc;
+    rhi::TextureHandle m_postSrc, m_lutA, m_lutB;
     u32 m_postFrame = 0;
 };
 

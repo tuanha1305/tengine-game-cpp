@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Mua (lacduong map-weather.js STYLE 0 + Smoke): viewer neo instance tai lerp(camera, target, .45) va scale theo khoang cach
-     (viewer_app.cpp updateRain). drops: vet nuoc keo dai theo van toc roi 24-32 m/s trong hop 22x22 m cao 10 m tren diem neo;
+     (viewer_app.cpp updateWeatherFx). drops: vet nuoc keo dai theo van toc roi 24-32 m/s trong hop 22x22 m cao 10 m tren diem neo;
      mist: man suong mo troi cham (alpha .18 cua demo; uu tien thap: ngan sach fill co the tat, hat mua uu tien 220 giu lai). Texture raindrop.png sinh thu tuc (khong lay tu game goc). -->
 <Effect name="rain">
   <Emitter name="drops" mode="stretched" blend="alpha" texture="@tex/raindrop" max="1200" rate="1500" life="0.42,0.5"

@@ -9,7 +9,7 @@ Bo cuc giong assets/maps/ cua lacduong-threejs (pipeline/maps.py) nhung ti hon: 
 - sky: kind sky -> cooker bo qua
 - edge (apron, cao do -2..4 -> bed depth cho nuoc), 1 lop nui nen (backdrop), SkyCube trong sky.json,
   environment/mini.json 4 profile (ban ngay co anh troi) + 2 nhom lightmap (nhom 1 = bake dem),
-  water/mini.json + water/profiles.json: pool kind "depth" (nuoc do sau mau, 2 normal map song).
+  water/mini.json + water/profiles.json: pool kind "depth" (2 normal map song va 6 mat cubemap).
 Chay: python -I tests/assets/lacmap/make_fixture.py  (ghi vao thu muc chua script; file sinh ra commit kem).
 """
 import json
@@ -121,8 +121,9 @@ def main():
     names = ['NIGHT', 'DAWN', 'DAY', 'DUSK']
     for slot in range(4):
         profiles[str(slot)] = {'ref': 'p%d' % slot, 'name': 'MINI_' + names[slot], 'sky': 35000009 if slot == 2 else 0,
-                               'lut': None, 'sun': [0.8, 1.0, 0.886, 0.741], 'group': 0}
+                               'lut': 42 if slot in (2, 3) else None, 'sun': [0.8, 1.0, 0.886, 0.741], 'group': 0}
     environment = {
+        'lut': True,
         'mode': 'cycle', 'schedule': [[4, 1, 1], [8, 2, 1], [16, 3, 1], [20, 0, 1]], 'profiles': profiles,
         'groups': [{'pages': [['lit.png', 'mask.png']]}, {'pages': [['lit_night.png', 'mask_night.png']]}], 'supported': ['clear'],
         'lights': [{'kind': 1, 'forward': [-0.5, -0.6, 0.6], 'rgb': [1.0, 0.9, 0.8], 'intensity': 1.2}],
@@ -153,12 +154,18 @@ def main():
     }
     with open(os.path.join(env, 'backdrops.json'), 'w', encoding='utf-8') as f:
         json.dump(backdrops, f, separators=(',', ':'))
+    png(os.path.join(env, '42.png'), 1024, 32, [(x % 32 * 8, (31 - y) * 8, x // 32 * 8, 255)
+                                              for y in range(32) for x in range(1024)])
     with open(os.path.join(env, 'textures.json'), 'w', encoding='utf-8') as f:
-        json.dump({'35000009': {'url': 'maps/environment/35000009.png'}}, f)
+        json.dump({'35000009': {'url': 'maps/environment/35000009.png'}, '42': {'url': 'maps/environment/42.png'}}, f)
     water = os.path.join(HERE, 'water')
     os.makedirs(water, exist_ok=True)
+    for face in range(6):
+        png(os.path.join(water, 'test-%d.png' % face), 4, 4,
+            [(20 + 30 * face, x * 64, y * 64, 255) for y in range(4) for x in range(4)])
     with open(os.path.join(water, 'mini.json'), 'w', encoding='utf-8') as f:
-        json.dump({'pool': {'cube': None, 'property': None, 'wave': None, 'speed': [0.03, 0.02, 0.03, 0]}}, f)
+        json.dump({'pool': {'cube': {'prefix': 'test', 'size': 4}, 'property': '_EnvCube', 'wave': None,
+                            'speed': [0.03, 0.02, 0.03, 0]}}, f)
     with open(os.path.join(water, 'profiles.json'), 'w', encoding='utf-8') as f:
         json.dump({'shaders': {'Water/Simple': {'name': 'FX/Water_WithColorDepth', 'kind': 'depth', 'programs': 8}},
                    'materials': {'pool': {'shader': 'Water/Simple', 'kind': 'depth', 'name': 'pool',

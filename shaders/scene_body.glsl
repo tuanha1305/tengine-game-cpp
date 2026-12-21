@@ -16,12 +16,12 @@ layout(set = 0, binding = 0) uniform FrameData {
     vec4 shadowMisc;      // x = do dam bong, y = so cascade, z = depth bias dong, w = dung probe (1)
     vec4 frameMisc;       // x = MSAA alpha-to-coverage (1), y = terrain 2 tap chong lap (1), z = mat do suong, w = suong bat dau (m)
     vec4 fogColor;        // rgb = mau suong (linear), w = exposure tonemap ACES (0 = khong tonemap)
-    vec4 quality;         // x = bong tinh 1 tap (1; 0 = PCF 2x2 4 tap), y = terrain xa chi lop troi (m, 0 = tat), zw = du phong
+    vec4 quality;         // x = bong tinh 1 tap (1; 0 = PCF 2x2 4 tap), y = terrain xa chi lop troi, zw = nhom event A/B
     vec4 env0;            // che do env (ZoneEnv): x = bat (1), y = night 0..1, z = che do suong Unity (1 linear, 2 exp, 3 exp2), w = he so aerial
     vec4 env1;            // x = suong bat dau (m, linear), y = ket thuc, z = mat do, w = aerial bat (1)
     vec4 envSun;          // rgb mat troi (linear, da nhan cuong do), w = 0
-    vec4 envAmbient;      // rgb ambient (linear)
-    vec4 envHaze;         // rgb haze = nen troi + suong (linear)
+    vec4 envAmbient;      // rgb ambient (linear), w = event blend
+    vec4 envHaze;         // rgb haze = nen troi + suong (linear), w = tuyet
     vec4 envTint;         // rgba tint lop nui nen (gia tri Unity, nhan trong gamma)
 } frame;
 layout(set = 0, binding = 1) uniform texture2D uStaticShadow;     // RG8 hi/lo depth16 (bake); 1x1 (255,255) khi khong co
@@ -31,19 +31,7 @@ layout(set = 0, binding = 4) uniform samplerShadow uShadowSampler; // compare Le
 
 layout(set = 1, binding = 0) uniform texture2D uBaseColor;
 layout(set = 1, binding = 1) uniform sampler uSampler;
-layout(set = 1, binding = 2) uniform MaterialData {
-    vec4 baseColor;
-    vec4 params; // x = alpha cutoff (0 = khong test), y = unlit (1), z = khong co texture (1), w = splat (1) / nuoc (2)
-    vec4 tiling; // splat: so lan lap UV moi lop; nuoc: x = chu ky song/m, y = toc do, z = bien do (m)
-    vec4 params2; // x = lightmap (1), y = mask (1), z = glow (1), w = wind (1)
-    vec4 params3; // x = backdrop (1), y = skybox (1), z = chieu sang 2 mat |n.l| (1), w = LightmapSpecular (1): tiling = (key xyz, gloss)
-    vec4 params4; // LightmapSpecular: highlight rgb, w = fillPower; nuoc sau: waveST2
-    vec4 params5; // x = bake dem (1), y = mask dem (1), z = nuoc do sau mau (1), w = co bed (1)
-    vec4 params6; // nuoc sau: wavePower (x, y trong so 2 lop song)
-    vec4 params7; // nuoc sau: depthPower (x duong phan xa, y duong nhuom, z mu fresnel (0 = 1), w mu spec)
-    vec4 params8; // nuoc sau: reflectTint rgb, w = cao do bed cao nhat
-    vec4 params9; // nuoc sau: bed x0, z0, canh (m), cao do thap nhat
-} material;
+#include "scene_material.glsl"
 layout(set = 1, binding = 3) uniform texture2D uLayer0;   // splat lop 0 | nuoc sau: waveA
 layout(set = 1, binding = 4) uniform texture2D uLayer1;   // splat lop 1 | nuoc sau: waveB
 layout(set = 1, binding = 5) uniform texture2D uLayer2;   // splat lop 2 | nuoc sau: bed (RG hi/lo depth16)
@@ -208,6 +196,26 @@ float waveHeight(vec2 p, float t) {
     return h;
 }
 
+// Quy uoc samplerCube, anh PNG top-first. Kep nua texel va lay mip 0 de khong loc sang o ben canh.
+mediump vec3 waterReflection(highp vec3 d) {
+    highp vec3 a = abs(d);
+    highp vec2 tile, st;
+    if (a.x >= a.y && a.x >= a.z) {
+        tile = vec2(d.x > 0.0 ? 0.0 : 1.0, 0.0);
+        st = vec2(d.x > 0.0 ? -d.z : d.z, -d.y) / a.x;
+    } else if (a.y >= a.z) {
+        tile = d.y > 0.0 ? vec2(2.0, 0.0) : vec2(0.0, 1.0);
+        st = vec2(d.x, d.y > 0.0 ? d.z : -d.z) / a.y;
+    } else {
+        tile = vec2(d.z > 0.0 ? 1.0 : 2.0, 1.0);
+        st = vec2(d.z > 0.0 ? d.x : -d.x, -d.y) / a.z;
+    }
+    const vec2 grid = vec2(3.0, 2.0);
+    highp vec2 edge = 0.5 * grid / vec2(textureSize(sampler2D(uLayer3, uSampler), 0));
+    highp vec2 uv = (tile + clamp(st * 0.5 + 0.5, edge, 1.0 - edge)) / grid;
+    return textureLod(sampler2D(uLayer3, uSampler), uv, 0.0).rgb;
+}
+
 // Bed depth (nuoc do sau mau): RG hi/lo depth16, chi mip 0 (mip trung binh pha hong ma hi/lo), bilinear thu cong 4 tap.
 float bedDepth16(highp vec2 uv) {
     vec2 hl = textureLod(sampler2D(uLayer2, uSampler), uv, 0.0).rg;
@@ -224,6 +232,12 @@ float bedBottom(highp vec2 q) {
 }
 #endif
 
+// Event bake: moi trang co 3x2 o theo profile.group, UV lightmap cua instance da ap ST.
+highp vec2 eventUv(float group, highp vec2 edge) {
+    vec2 tile = vec2(mod(group, 3.0), floor(group / 3.0));
+    return (tile + clamp(vUv1, edge, 1.0 - edge)) / vec2(3.0, 2.0);
+}
+
 void main() {
     vec2 uv0 = vUv;
     if (material.params3.y > 0.5) uv0.x += frame.params.x * 0.00082; // skybox: cuon panorama cham theo thoi gian
@@ -231,7 +245,7 @@ void main() {
 #ifndef TE_OPAQUE
     if (material.params.w > 1.5 && material.params5.z > 0.5) {
         // Nuoc do sau mau (FX/Water_WithColorDepth cua game goc; lacduong map-render.js COLOR_DEPTH + HAS_BED): 2 normal map
-        // song cuon theo thoi gian, do sau = mat nuoc - day (bed), mau tron theo mat do, phan xa haze (chua cubemap) theo
+        // song cuon theo thoi gian, do sau = mat nuoc - day (bed), mau tron theo mat do, phan xa cubemap/haze theo
         // fresnel, spec mat troi, bot bo nong; alpha = .26 + .58*mat do + .12*fresnel, loai pixel ngoai bo.
         highp vec2 p = vWorldPos.xz;
         highp vec2 source = vec2(-p.x, p.y); // the gioi demo lat X so voi Unity; anh xuat lat hang
@@ -258,6 +272,11 @@ void main() {
         mediump float f = pow(1.0 - facing, 3.0);
         mediump float density = 1.0 - exp(-max(depth, 0.0) * 1.65 / max(0.45, abs(eye.y)));
         mediump vec3 env = frame.env0.x > 0.5 ? frame.envHaze.rgb : frame.skyColor.rgb * frame.skyColor.w;
+        if (material.params5.z > 1.5) {
+            vec2 tilt = slope * material.params6.z;
+            vec3 ray = reflect(eye, normalize(vec3(tilt.x, 1.0, tilt.y)));
+            env = waterReflection(vec3(-ray.x, ray.yz));
+        }
         mediump float fresnel = material.params7.z > 0.0 ? pow(1.0 - facing, material.params7.z) : 1.0;
         float path = depth / max(0.18, abs(eye.y));
         mediump float tint = clamp(path / material.params7.y, 0.0, 1.0);
@@ -363,9 +382,11 @@ void main() {
         if (material.params3.x > 0.5) {
             // Lop nen troi (map-backdrop.js): texture (data, gia tri gamma) * tint khi hau * mau dinh, nhan trong gamma
             // roi giai ma 1 lan; khong suong (tu no la chan troi)
-            mediump vec3 g = tex.rgb * material.baseColor.rgb * frame.envTint.rgb * vColor.rgb;
+            // setMountains thay tint goc bang mau khi hau, khong nhan ca hai.
+            mediump vec4 tint = frame.env0.x > 0.5 ? frame.envTint : material.baseColor;
+            mediump vec3 g = tex.rgb * tint.rgb * vColor.rgb;
             color = srgbToLinear(clamp(g, 0.0, 1.0));
-            albedo.a = tex.a * material.baseColor.a * frame.envTint.a * vColor.a;
+            albedo.a = tex.a * tint.a * vColor.a;
         } else if (material.params3.y > 0.5) {
             // Panorama troi (atmosphere.js makeSky): tron haze o chan troi
             mediump vec3 dir = normalize(vWorldPos - frame.cameraPos.xyz);
@@ -375,6 +396,7 @@ void main() {
         // Che do env (ZoneEnv; lacduong map-render.js solid): bake lightmap Unity + anh sang phang theo profile gio.
         // Khong lat normal mat sau (demo DoubleSide dung normal goc).
         mediump vec3 n = normalize(vNormal);
+        albedo.rgb = mix(albedo.rgb, vec3(0.71, 0.8, 0.92), frame.envHaze.w * 0.35 * smoothstep(0.42, 0.96, abs(n.y)));
         mediump float ndl = dot(n, normalize(frame.lightDir.xyz));
         mediump float incidence = material.params3.z > 0.5 ? abs(ndl) : max(ndl, 0.0);
         mediump vec3 bake = vec3(1.0);
@@ -382,9 +404,23 @@ void main() {
         mediump vec3 ambient;
         mediump float vis;
         if (material.params2.x > 0.5) {
-            lit = texture(sampler2D(uLightmap, uSampler), vUv1).rgb;
-            bake = 0.60 + lit * 0.86;
-            if (material.params2.y > 0.5) bake += 0.115 * texture(sampler2D(uMask, uSampler), vUv1).r;
+            float mask = 0.0;
+            if (material.params2.x > 1.5) {
+                vec2 edge = vec2(1.5, 1.0) / vec2(textureSize(sampler2D(uLightmap, uSampler), 0));
+                vec2 uv = eventUv(frame.quality.z, edge);
+                lit = textureLod(sampler2D(uLightmap, uSampler), uv, 0.0).rgb;
+                if (material.params2.y > 0.5) mask = textureLod(sampler2D(uMask, uSampler), uv, 0.0).r;
+                if (frame.envAmbient.w > 0.0) {
+                    uv = eventUv(frame.quality.w, edge);
+                    lit = mix(lit, textureLod(sampler2D(uLightmap, uSampler), uv, 0.0).rgb, frame.envAmbient.w);
+                    if (material.params2.y > 0.5)
+                        mask = mix(mask, textureLod(sampler2D(uMask, uSampler), uv, 0.0).r, frame.envAmbient.w);
+                }
+            } else {
+                lit = texture(sampler2D(uLightmap, uSampler), vUv1).rgb;
+                if (material.params2.y > 0.5) mask = texture(sampler2D(uMask, uSampler), vUv1).r;
+            }
+            bake = 0.60 + lit * 0.86 + 0.115 * mask;
             if (material.params5.x > 0.5) {
                 // Bake thu hai (SECOND_BAKE: trang lightmap dem cua Unity): other = .36 + lit*1.55 (+ .115*mask), tron theo night
                 mediump vec3 litNight = texture(sampler2D(uNightLit, uSampler), vUv1).rgb;

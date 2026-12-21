@@ -25,6 +25,7 @@ struct MaterialExtraTextures {
     resource::AssetId waveA = resource::kInvalidAssetId; // nuoc do sau mau (WaterDepth)
     resource::AssetId waveB = resource::kInvalidAssetId;
     resource::AssetId bed = resource::kInvalidAssetId;   // do sau day (WaterBed)
+    resource::AssetId waterCube = resource::kInvalidAssetId;
 };
 
 // Serialize MaterialHeader.

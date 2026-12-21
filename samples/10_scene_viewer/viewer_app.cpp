@@ -4,6 +4,7 @@
 #include <te/core/crash.h>
 #include <te/core/cvar.h>
 #include <te/core/memory/allocator.h>
+#include <te/resource/asset_views.h>
 #include <te/platform/platform.h>
 #include <te/platform/platform.h>
 #include <cmath>
@@ -19,6 +20,16 @@ using namespace te;
 using namespace te::rhi;
 
 namespace {
+const char* weatherName(renderer::ZoneWeather weather) {
+    switch (weather) {
+    case renderer::ZoneWeather::Rain: return "rain";
+    case renderer::ZoneWeather::Snow: return "snow";
+    case renderer::ZoneWeather::Sand: return "sand";
+    case renderer::ZoneWeather::Fog: return "fog";
+    default: return "clear";
+    }
+}
+
 const char* debugViewName(i32 v) {
     static const char* names[] = {"tat", "normal", "albedo", "uv", "anh sang", "LOD", "HLOD", "bong", "probe"};
     return v >= 0 && v < 9 ? names[v] : "?";
@@ -360,6 +371,7 @@ bool ViewerApp::initScene(const char* sceneName) {
             m_rig.distance = dist;
             m_rig.pitch = clamp(std::asin(d.y / dist), m_rig.minPitch, m_rig.maxPitch);
             m_rig.yaw = std::atan2(d.x, d.z);
+            m_autoRotate = false; // --eye: giu dung goc da chi dinh, ke ca khi nap async. Space de xoay lai.
         }
     }
     m_near = max(0.1f, radius * 0.002f);
@@ -602,6 +614,7 @@ void ViewerApp::shutdown() {
         m_dev->destroyTexture(m_sceneColor);
     }
     m_blit.shutdown();
+    clearGradeLuts();
     m_res.shutdown();
     m_jobs.shutdown();
     m_dev = nullptr;
@@ -851,7 +864,7 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height ? height : 1u);
     m_world.buildSceneCamera(m_camera, aspect, cam);
     m_lastCam = cam;
-    updateRain(cam);
+    updateWeatherFx(cam);
     if (m_vfx.isInitialized()) m_vfx.update(dt, cam, width, height); // sim + cull + fill (sau world: vi tri moi)
 
     const bool offscreen = m_sceneColor.isValid();
@@ -867,10 +880,8 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     if (m_vfx.isInitialized()) m_vfx.prepare(rt); // full-res: overlay trong pass chinh; half-res: giu depth
     m_light = m_renderer.defaultLighting();
     if (m_hasEnv) {
-        if (m_envHourSpeed != 0.0f) m_envHour = std::fmod(m_envHour + dt * m_envHourSpeed + 24.0f, 24.0f);
-        renderer::ZoneEnvInput ei;
-        ei.hour = m_envHour;
-        ei.weather = m_envWeather;
+        if (m_hourSpeed != 0.0f) m_envInput.hour = std::fmod(m_envInput.hour + dt * m_hourSpeed + 24.0f, 24.0f);
+        renderer::ZoneEnvInput ei = m_envInput;
         ei.qualityTier = static_cast<u32>(renderer::appliedQualityTier());
         ei.focusDistance = m_rig.distance;
         ei.sceneSpan = m_scene1.isValid() ? length(m_renderer.sceneBounds(m_scene1).size()) : 100.0f;
@@ -886,6 +897,12 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
         const bool bloom = m_blit.postAvailable() && renderer::ScreenBlit::bloomEnabled();
         pp.bloomPower = bloom ? 0.34f + (m_hasEnv ? m_envResult.night : 0.0f) * 0.72f : 0.0f;
         pp.vignette = bloom ? 1.0f : 0.0f;
+        if (bloom && m_hasEnv && m_envResult.lutA && m_envResult.lutB) {
+            pp.lutA = gradeLut(cmd, m_envResult.lutA);
+            pp.lutB = gradeLut(cmd, m_envResult.lutB);
+            pp.lutBlend = m_envResult.t;
+            pp.grade = m_envResult.cloud ? 0.08f : 0.19f;
+        }
         if (bloom) m_blit.renderPost(cmd, m_sceneColor, m_sceneW, m_sceneH, m_dev->swapchainTexture(), width, height, preRot, pp);
         else m_blit.render(cmd, m_sceneColor, m_dev->swapchainTexture(), width, height, preRot);
         CommandList* lists[] = {cmd};
@@ -1043,34 +1060,80 @@ void ViewerApp::sampleGpuTimes() {
     m_gpuTotalMs = m_gpuTotalMs <= 0.0f ? total : m_gpuTotalMs * 0.9f + total * 0.1f;
 }
 
-// Mua (lacduong map-weather.js): hieu ung vfx/rain neo tai lerp(camera, target, .45), scale theo be rong khung nhin
-// max(14, khoang cach*1.14)/22 (hop 10x10 cua emitter goc); chi khi zone co ZoneEnv va --weather rain.
-void ViewerApp::updateRain(const renderer::SceneCamera& cam) {
+// map-weather.js: neo hat tai lerp(camera, target, .45), scale theo be rong khung nhin.
+void ViewerApp::updateWeatherFx(const renderer::SceneCamera& cam) {
     if (!m_vfx.isInitialized()) return;
-    const bool want = m_hasEnv && m_envWeather == renderer::ZoneWeather::Rain;
-    if (!want) {
-        if (m_rainFx.isValid()) {
-            m_vfx.stop(m_rainFx, true);
-            m_rainFx = vfx::VfxInstance{};
-        }
-        return;
+    using renderer::ZoneWeather;
+    const ZoneWeather weather = m_hasEnv ? m_envInput.weather : ZoneWeather::Clear;
+    if (weather != m_fxWeather) {
+        if (m_weatherFx.isValid()) m_vfx.stop(m_weatherFx, true);
+        m_weatherFx = vfx::VfxInstance{};
+        m_fxWeather = weather;
+        m_weatherWarned = false;
     }
+    if (weather == ZoneWeather::Clear || weather == ZoneWeather::Fog) return;
     const float3 anchor = lerp(cam.position, m_rig.target, 0.45f);
     const f32 dist = length(cam.position - m_rig.target);
     const f32 width = max(14.0f, dist * 1.14f);
-    if (!m_rainFx.isValid() || !m_vfx.alive(m_rainFx)) {
-        m_rainFx = m_vfx.spawnAsset("vfx/rain", anchor);
-        if (!m_rainFx.isValid()) {
-            if (!m_rainWarned) TE_LOG_WARN("sample", "mua: khong co vfx/rain trong pak (cook --vfx samples/10_scene_viewer/vfx)");
-            m_rainWarned = true;
+    if (!m_weatherFx.isValid() || !m_vfx.alive(m_weatherFx)) {
+        char path[32];
+        std::snprintf(path, sizeof(path), "vfx/%s", weatherName(weather));
+        m_weatherFx = m_vfx.spawnAsset(path, anchor);
+        if (!m_weatherFx.isValid()) {
+            if (!m_weatherWarned) TE_LOG_WARN("sample", "khong tao duoc %s (cook --vfx samples/10_scene_viewer/vfx)", path);
+            m_weatherWarned = true;
             return;
         }
     }
-    m_vfx.setTransform(m_rainFx, anchor, 0.0f);
-    m_vfx.setScale(m_rainFx, clamp(width / 22.0f, 1.0f, 4.0f));
+    m_vfx.setTransform(m_weatherFx, anchor, 0.0f);
+    m_vfx.setScale(m_weatherFx, clamp(width / 22.0f, 1.0f, 4.0f));
+}
+
+void ViewerApp::clearGradeLuts() {
+    for (const GradeLut& lut : m_gradeLuts) {
+        if (lut.texture.isValid()) m_dev->destroyTexture(lut.texture);
+    }
+    m_gradeLuts.clear();
+}
+
+TextureHandle ViewerApp::gradeLut(CommandList* cmd, resource::AssetId id) {
+    for (const GradeLut& lut : m_gradeLuts) if (lut.id == id) return lut.texture;
+    Vector<u8> blob;
+    TextureHandle tex;
+    if (m_res.loadBlob(id, blob, resource::AssetType::Texture)) {
+        const auto view = resource::TextureView::parse(blob.span());
+        if (view.valid() && view.header->width == 1024 && view.header->height == 32 &&
+            view.header->format == static_cast<u8>(Format::RGBA8_UNORM) && view.mip(0).size() == 1024 * 32 * 4) {
+            TextureDesc td;
+            td.width = 1024;
+            td.height = 32;
+            td.format = Format::RGBA8_UNORM;
+            td.usage = TextureUsage::Sampled | TextureUsage::TransferDst;
+            td.debugName = "zone_grade";
+            tex = m_dev->createTexture(td);
+            if (tex.isValid()) {
+                BufferDesc bd;
+                bd.size = view.mip(0).size();
+                bd.usage = BufferUsage::TransferSrc;
+                bd.memory = MemoryUsage::CpuToGpu;
+                const BufferHandle staging = m_dev->createBuffer(bd, view.mip(0));
+                if (staging.isValid()) {
+                    cmd->copyBufferToTexture(staging, 0, tex, 0, 0);
+                    m_dev->destroyBuffer(staging);
+                } else {
+                    m_dev->destroyTexture(tex);
+                    tex = TextureHandle{};
+                }
+            }
+        }
+    }
+    if (!tex.isValid()) TE_LOG_WARN("sample", "khong nap duoc LUT %016llx", static_cast<unsigned long long>(id));
+    m_gradeLuts.pushBack(GradeLut{id, tex});
+    return tex;
 }
 
 void ViewerApp::refreshEnvironment() {
+    clearGradeLuts();
     m_hasEnv = false;
     m_envBlob.clear();
     if (!m_scene1.isValid()) return;
@@ -1083,12 +1146,9 @@ void ViewerApp::refreshEnvironment() {
         return;
     }
     renderer::SceneLighting probe = m_renderer.defaultLighting();
-    renderer::ZoneEnvInput ei;
-    ei.hour = m_envHour;
-    ei.weather = m_envWeather;
-    m_hasEnv = renderer::evalZoneEnv(m_envBlob.span(), ei, probe, &m_envResult);
+    m_hasEnv = renderer::evalZoneEnv(m_envBlob.span(), m_envInput, probe, &m_envResult);
     TE_LOG_INFO("sample", "env: zone '%s' co ZoneEnv (%u byte) -> che do env %s, gio %.1f, profile %u->%u", m_zoneName,
-                static_cast<u32>(m_envBlob.size()), m_hasEnv ? "bat" : "loi", static_cast<f64>(m_envHour), m_envResult.slotA,
+                static_cast<u32>(m_envBlob.size()), m_hasEnv ? "bat" : "loi", static_cast<f64>(m_envInput.hour), m_envResult.slotA,
                 m_envResult.slotB);
 }
 
@@ -1135,8 +1195,8 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
                   static_cast<f64>(s.triangles) / 1e3, static_cast<f64>(s.cullMs), static_cast<f64>(s.recordMs), s.pipelines);
     if (m_hasEnv) {
         std::snprintf(lines[n++], sizeof(lines[0]), "env %s | %02d:%02d %s | profile %u->%u t=%.2f dem %.2f | sun (%.2f %.2f %.2f) amb (%.2f %.2f %.2f) haze (%.2f %.2f %.2f) | suong mode %u d=%.4f x%.2f",
-                      m_zoneName, static_cast<int>(m_envHour), static_cast<int>((m_envHour - static_cast<f32>(static_cast<int>(m_envHour))) * 60.0f),
-                      m_envWeather == renderer::ZoneWeather::Rain ? "mua" : "quang", m_envResult.slotA, m_envResult.slotB,
+                      m_zoneName, static_cast<int>(m_envInput.hour), static_cast<int>((m_envInput.hour - static_cast<f32>(static_cast<int>(m_envInput.hour))) * 60.0f),
+                      weatherName(m_envInput.weather), m_envResult.slotA, m_envResult.slotB,
                       static_cast<f64>(m_envResult.t), static_cast<f64>(m_envResult.night), static_cast<f64>(m_light.envSun.x),
                       static_cast<f64>(m_light.envSun.y), static_cast<f64>(m_light.envSun.z), static_cast<f64>(m_light.envAmbient.x),
                       static_cast<f64>(m_light.envAmbient.y), static_cast<f64>(m_light.envAmbient.z), static_cast<f64>(m_light.envHaze.x),

@@ -1,12 +1,9 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Pass bong: khong color target; chi discard theo alpha test cua material (set1 nhu scene.frag).
 layout(set = 1, binding = 0) uniform texture2D uBaseColor;
 layout(set = 1, binding = 1) uniform sampler uSampler;
-layout(set = 1, binding = 2) uniform MaterialData {
-    vec4 baseColor;
-    vec4 params; // x = alpha cutoff (0 = khong test), z = khong co texture
-    vec4 tiling;
-} material;
+#include "scene_material.glsl"
 
 layout(location = 0) in vec2 vUv;
 

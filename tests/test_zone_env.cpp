@@ -157,6 +157,15 @@ TEST_CASE("env: evalZoneEnv - lich 4 moc, blend profile, mat troi theo gio, suon
     CHECK_FALSE(light.envAerial);
     CHECK(light.envFogRate == doctest::Approx(0.59f / 200.0f));
     CHECK(light.envFogScale == 1.0f);
+    CHECK(light.envSnow == 1.0f);
+    in.weather = ZoneWeather::Sand;
+    REQUIRE(evalZoneEnv(blob.span(), in, light, &r));
+    CHECK(light.envSnow == 0.0f);
+    CHECK(light.envFogRate == doctest::Approx(1.07f / 200.0f));
+    CHECK(light.envHaze.x > light.envHaze.z);
+    in.weather = ZoneWeather::Fog;
+    REQUIRE(evalZoneEnv(blob.span(), in, light, &r));
+    CHECK(light.envFogRate == doctest::Approx(1.14f / 200.0f));
 
     // khong cycle: co dinh profile slot 2 (ban ngay), dem = 0
     const Vector<u8> fixedBlob = makeEnvBlob(false, false);
@@ -172,6 +181,49 @@ TEST_CASE("env: evalZoneEnv - lich 4 moc, blend profile, mat troi theo gio, suon
     bad.resize(16, 0);
     CHECK_FALSE(evalZoneEnv(bad.span(), in, light, &r));
     CHECK_FALSE(evalZoneEnv(Span<const u8>(), in, light, &r));
+}
+
+TEST_CASE("env: event chon nhom theo profile, khong dung slot lam chi so lightmap") {
+    Vector<u8> blob = makeEnvBlob(false, false);
+    auto* h = reinterpret_cast<ZoneEnvHeader*>(blob.data());
+    h->header.flags |= ZoneEnvFlag_Event;
+    auto* profiles = reinterpret_cast<ZoneEnvProfile*>(blob.data() + h->profilesOffset);
+    profiles[1].bakeGroup = 2;
+    profiles[3].bakeGroup = 4;
+    ZoneEnvInput in;
+    SceneLighting light;
+    ZoneEnvResult result;
+    REQUIRE(evalZoneEnv(blob.span(), in, light, &result));
+    CHECK(result.slotA == 0);
+    in.eventA = 1;
+    in.eventB = 3;
+    in.eventBlend = 0.25f;
+    REQUIRE(evalZoneEnv(blob.span(), in, light, &result));
+    CHECK(light.bakeGroupA == 2);
+    CHECK(light.bakeGroupB == 4);
+    CHECK(light.bakeBlend == 0.25f);
+    CHECK(light.envHaze.x == doctest::Approx(0.05f * 0.75f + 0.22f * 0.25f));
+    in.eventB = 99;
+    REQUIRE(evalZoneEnv(blob.span(), in, light, &result));
+    CHECK(light.bakeGroupB == 2);
+    CHECK(light.bakeBlend == 0.0f);
+}
+
+TEST_CASE("env: profile tuyet 16..19 thay the profile troi quang khi zone ho tro") {
+    Vector<u8> blob = makeEnvBlob(true, false);
+    auto* h = reinterpret_cast<ZoneEnvHeader*>(blob.data());
+    h->header.flags |= ZoneEnvFlag_SnowSupported;
+    auto* profiles = reinterpret_cast<ZoneEnvProfile*>(blob.data() + h->profilesOffset);
+    for (u32 i = 0; i < 4; ++i) profiles[i].slot = i + 16;
+    ZoneEnvInput in;
+    in.weather = ZoneWeather::Snow;
+    SceneLighting light;
+    ZoneEnvResult result;
+    REQUIRE(evalZoneEnv(blob.span(), in, light, &result));
+    CHECK(result.slotA == 18);
+    CHECK(result.slotB == 19);
+    CHECK(light.envSnow == 1.0f);
+    CHECK(light.envAerial);
 }
 
 TEST_CASE("env: zoneFogScale - duong pho = 1, camera tren cao thua dan, mode linear theo start/end") {
@@ -213,11 +265,21 @@ TEST_CASE("lacmap: pak cook tu fixture tests/assets/lacmap (cooker --lacmap): en
     CHECK((ev.profile(0)->flags & ZoneEnvProfileFlag_Night) != 0);
     CHECK(ev.profile(2)->haze.z == doctest::Approx(1.0f));
     CHECK(ev.profile(2)->fogLow.x == doctest::Approx(0.001f));
+    Vector<u8> lutBlob;
+    REQUIRE(res.loadBlob(ev.profile(2)->lut, lutBlob, AssetType::Texture));
+    const auto lut = TextureView::parse(lutBlob.span());
+    REQUIRE(lut.valid());
+    CHECK(lut.header->format == static_cast<u8>(rhi::Format::RGBA8_UNORM));
+    CHECK(lut.header->width == 1024);
+    CHECK(lut.header->height == 32);
+    CHECK(ev.profile(0)->lut == kInvalidAssetId);
     SceneLighting light;
     ZoneEnvResult r;
     ZoneEnvInput in;
     REQUIRE(evalZoneEnv(envBlob.span(), in, light, &r));
     CHECK(r.slotA == 2);
+    CHECK(r.lutA == ev.profile(2)->lut);
+    CHECK(r.lutB == ev.profile(3)->lut);
     CHECK(light.envMode);
 
     // renderable: wall 2 instance (<= merge 4 -> gop: ST da nuong vao uv1), lop nen troi (Backdrop + Sky), skybox (Sky)
@@ -274,6 +336,23 @@ TEST_CASE("lacmap: pak cook tu fixture tests/assets/lacmap (cooker --lacmap): en
             // water/profiles.json kind depth -> WaterDepth: waveA/waveB + bed raster tu dat (edge 24 m, cao do -2..4)
             CHECK((f & MaterialFlag_WaterDepth) != 0);
             CHECK((f & MaterialFlag_WaterBed) != 0);
+            CHECK((f & MaterialFlag_WaterCube) != 0);
+            Vector<u8> cubeBlob;
+            REQUIRE(res.loadBlob(mv.header->layerTextures[3], cubeBlob, AssetType::Texture));
+            const TextureView cube = TextureView::parse(cubeBlob.span());
+            REQUIRE(cube.valid());
+            REQUIRE(cube.header->format == static_cast<u8>(rhi::Format::RGBA8_SRGB));
+            REQUIRE(cube.header->width == 12);
+            REQUIRE(cube.header->height == 8);
+            const u8* atlas = cubeBlob.data() + cube.header->mipOffset[0];
+            for (u32 face = 0; face < 6; ++face) {
+                // Pixel (1, 2) phan biet ca thu tu mat, lat truc va hoan doi x/y.
+                const u32 x = (face % 3) * 4 + 1, y = (face / 3) * 4 + 2;
+                const u8* px = atlas + (y * 12 + x) * 4;
+                CHECK(px[0] == 20 + face * 30);
+                CHECK(px[1] == 64);
+                CHECK(px[2] == 128);
+            }
             CHECK(res.hasAsset(mv.header->layerTextures[0]));
             CHECK(res.hasAsset(mv.header->layerTextures[1]));
             CHECK(mv.header->layerTiling.x == doctest::Approx(0.02f));

@@ -18,7 +18,7 @@ struct CellKey {
 };
 
 // Simplify prim da bake (world) con ratio tam giac; nen dinh khong dung. Giu nguyen neu khong giam duoc.
-void simplifyPrimitive(ImportedPrimitive& p, f32 ratio) {
+void simplifyPrimitive(ImportedPrimitive& p, f32 ratio, f32 lightmapError) {
     const usize n = p.indices.size();
     if (n < 24 || ratio >= 1.0f) {
         return;
@@ -30,10 +30,13 @@ void simplifyPrimitive(ImportedPrimitive& p, f32 ratio) {
     }
     std::vector<u32> dst(n);
     f32 err = 0.0f;
+    // Proxy co lightmap: gioi han kich thuoc cum roi duoc loai theo tier de giu mai va cay o xa.
+    const bool lightmapped = !p.uv1.empty();
     usize m = meshopt_simplify(dst.data(), p.indices.data(), n, &p.positions[0].x, p.positions.size(), sizeof(float3),
-                               target, 0.05f, 0, &err);
-    if (m == 0 || m > target * 3 / 2) {
-        // khong dat: sloppy (khong giu topology) - proxy xa chap nhan
+                               target, lightmapped ? lightmapError : 0.05f, lightmapped ? meshopt_SimplifyPrune : 0, &err);
+    if ((m == 0 || m > target * 3 / 2) && !lightmapped) {
+        // Sloppy co the gop dinh qua duong cat UV, noi cac dao lightmap cua hai instance khac nhau.
+        // Giu ket qua bao toan topology cho mesh co UV1, ke ca khi chua dat ti le dich.
         m = meshopt_simplifySloppy(dst.data(), p.indices.data(), n, &p.positions[0].x, p.positions.size(),
                                    sizeof(float3), target, 0.2f, &err);
     }
@@ -191,7 +194,7 @@ void buildCells(ImportedScene& scene, std::vector<DecodedImage>& images, std::ve
     std::map<std::pair<usize, i32>, ImportedPrimitive> levelPrims; // proxy muc hien tai (de gop len muc tren)
     for (auto& [key, prim] : merged) {
         stats.hlodTrianglesIn += prim.indices.size() / 3;
-        simplifyPrimitive(prim, opt.hlodRatio);
+        simplifyPrimitive(prim, opt.hlodRatio, opt.lightmapError);
         stats.hlodTrianglesOut += prim.indices.size() / 3;
         levelPrims[key] = prim;
         emitProxy(std::move(prim), key.first);
@@ -241,7 +244,7 @@ void buildCells(ImportedScene& scene, std::vector<DecodedImage>& images, std::ve
         }
         levelPrims.clear();
         for (auto& [key, prim] : groupPrims) {
-            simplifyPrimitive(prim, opt.hlodGroupRatio);
+            simplifyPrimitive(prim, opt.hlodGroupRatio, opt.lightmapError);
             stats.groupTrianglesOut += prim.indices.size() / 3;
             levelPrims[key] = prim;
             emitProxy(std::move(prim), key.first);

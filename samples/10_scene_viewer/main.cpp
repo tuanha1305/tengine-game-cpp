@@ -6,10 +6,11 @@
 //      [--hot-reload] (theo doi file pak/manifest; cook lai trong luc chay -> asset doi tu nap lai)
 //      [--anim <clip>|none] [--anim-speed S] (scene skinned: phat clip "animations/<scene>/<clip>"; mac dinh clip dau; F2 doi clip)
 //      [--dist-scale S] (khoang cach orbit ban dau = ban kinh canh x S; mac dinh zone 0.55, nhan vat 2.2)
-//      [--hour H] [--hour-speed G] [--weather clear|rain] (zone co asset env/<zone> (lacmap): gio trong ngay, gio/giay thuc, thoi tiet)
+//      [--hour H] [--hour-speed G] [--weather clear|rain|snow|sand|fog] (zone co asset env/<zone> (lacmap))
+//      [--event A | --event A,B,T] (slot profile zone event, hoac tron tu A sang B voi T trong [0,1])
 //      [--no-npc] (khong them NPC tu bang spawn "spawns/<scene>" du pak co)
 //      [--target x,y,z] (tam orbit / cho dung ban dau thay vi tam canh; soi NPC: --target -66,3,52 --dist-scale 0.02)
-//      [--eye x,y,z] [--fov DEG] (vi tri mat ban dau thay cho yaw/pitch/dist-scale; FOV doc, mac dinh 55; demo lacduong 45)
+//      [--eye x,y,z] [--fov DEG] (dat mat va tat tu xoay, Space bat lai; FOV doc, mac dinh 55; demo lacduong 45)
 //      [--quests window|none|all|id=a|c|s[m],...] (trang thai nhiem vu gia lap cho dieu kien hien NPC; mac dinh window)
 //      [--verbose] (log Debug: vi tri moi NPC da them...)
 //      [--player <prefab>|--no-player] (nguoi choi tai tam orbit, camera theo sau, click dat = di toi; mac dinh npc_duanyu1year
@@ -133,6 +134,8 @@ int main(int argc, char** argv) {
     f32 distScale = 0.0f;
     f32 envHour = 12.0f, envHourSpeed = 0.0f;
     renderer::ZoneWeather envWeather = renderer::ZoneWeather::Clear;
+    u32 eventA = 0, eventB = 0;
+    f32 eventBlend = 0.0f;
     f32 nearDist = 40.0f;
     const char* sceneName = "008_SZ";
     bool vsync = true;
@@ -292,8 +295,28 @@ int main(int argc, char** argv) {
             envHour = static_cast<f32>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--hour-speed") == 0 && i + 1 < argc) {
             envHourSpeed = static_cast<f32>(std::atof(argv[++i]));
+        } else if (std::strcmp(argv[i], "--event") == 0) {
+            const char* value = i + 1 < argc ? argv[++i] : "";
+            char tail;
+            if (std::sscanf(value, "%u%c", &eventA, &tail) == 1) {
+                eventB = eventA;
+                eventBlend = 0.0f;
+            } else if (std::sscanf(value, "%u,%u,%f%c", &eventA, &eventB, &eventBlend, &tail) != 3 ||
+                       !(eventBlend >= 0.0f && eventBlend <= 1.0f)) {
+                std::fprintf(stderr, "--event A | --event A,B,T (0 <= T <= 1)\n");
+                return 1;
+            }
         } else if (std::strcmp(argv[i], "--weather") == 0 && i + 1 < argc) {
-            envWeather = std::strcmp(argv[++i], "rain") == 0 ? renderer::ZoneWeather::Rain : renderer::ZoneWeather::Clear;
+            const char* weather = argv[++i];
+            if (!std::strcmp(weather, "rain")) envWeather = renderer::ZoneWeather::Rain;
+            else if (!std::strcmp(weather, "snow")) envWeather = renderer::ZoneWeather::Snow;
+            else if (!std::strcmp(weather, "sand")) envWeather = renderer::ZoneWeather::Sand;
+            else if (!std::strcmp(weather, "fog")) envWeather = renderer::ZoneWeather::Fog;
+            else if (!std::strcmp(weather, "clear")) envWeather = renderer::ZoneWeather::Clear;
+            else {
+                std::fprintf(stderr, "--weather clear|rain|snow|sand|fog\n");
+                return 1;
+            }
         } else if (std::strcmp(argv[i], "--pak-mode") == 0 && i + 1 < argc) {
             const char* m = argv[++i];
             pakMode = std::strcmp(m, "stream") == 0   ? resource::PakOpenMode::Stream
@@ -337,6 +360,7 @@ int main(int argc, char** argv) {
     app.setAnimation(animName, animSpeed);
     app.setDistanceScale(distScale);
     app.setEnvironment(envHour, envWeather, envHourSpeed);
+    app.setEvent(eventA, eventB, eventBlend);
     app.setNpc(npc);
     app.setQuests(quests);
     if (hasTarget) app.setTarget(target);

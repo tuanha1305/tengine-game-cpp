@@ -149,7 +149,7 @@ void buildMaterialBlob(const ImportedMaterial& m, const MaterialClass& cls, reso
         // tiling.x = chu ky song/m, .y = toc do, .z = bien do m (override tiling=x,y,z); chua dat -> 0,12 / 0,8 / 0,6
         h.layerTiling = m.hasTiling ? m.splatTiling : float4(0.12f, 0.8f, 0.6f, 1.0f);
         if (m.waterDepth && extra.waveA != kInvalidAssetId) {
-            // lacmap: FX/Water_WithColorDepth (map-render.js COLOR_DEPTH): 2 normal map song, do sau tu bed, phan xa haze
+            // lacmap: FX/Water_WithColorDepth (map-render.js COLOR_DEPTH): 2 normal map song, bed, phan xa cube/haze
             h.header.flags |= MaterialFlag_WaterDepth;
             h.layerTextures[0] = extra.waveA;
             h.layerTextures[1] = extra.waveB != kInvalidAssetId ? extra.waveB : extra.waveA;
@@ -163,11 +163,16 @@ void buildMaterialBlob(const ImportedMaterial& m, const MaterialClass& cls, reso
                 h.header.flags |= MaterialFlag_WaterBed;
                 h.layerTextures[2] = extra.bed;
             }
+            if (extra.waterCube != kInvalidAssetId) {
+                h.header.flags |= MaterialFlag_WaterCube;
+                h.layerTextures[3] = extra.waterCube;
+            }
         }
     }
     // lacmap: lightmap Unity + co shader game goc (docs/02 §4.10)
     if (extra.lightmap != kInvalidAssetId) {
         h.header.flags |= MaterialFlag_Lightmap;
+        if (m.eventBake) h.header.flags |= MaterialFlag_EventBake;
         h.lightmapTexture = extra.lightmap;
         if (extra.mask != kInvalidAssetId) {
             h.header.flags |= MaterialFlag_LightmapMask;

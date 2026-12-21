@@ -169,6 +169,8 @@ enum MaterialFlags : u32 {
     //   extra4 = (reflectTint rgb, w = cao do bed cao nhat), extra5 = (bed x0, z0, canh, cao do thap nhat); baseColor = deep (linear).
     MaterialFlag_WaterDepth = 1u << 14,
     MaterialFlag_WaterBed = 1u << 15,
+    MaterialFlag_WaterCube = 1u << 16, // WaterDepth: layerTextures[3] = atlas sRGB 3x2 (+X -X +Y / -Y +Z -Z)
+    MaterialFlag_EventBake = 1u << 17, // lightmap va mask la atlas 3x2 theo ZoneEnvProfile::bakeGroup
 };
 
 inline constexpr u32 kMaterialMaxLayers = 4;
@@ -851,14 +853,16 @@ enum ZoneEnvFlags : u32 {
     ZoneEnvFlag_Cycle = 1u << 0,         // mode "cycle": blend profile theo lich; tat = co dinh (profile slot 2)
     ZoneEnvFlag_Fog = 1u << 1,           // RenderSettings.fog bat
     ZoneEnvFlag_RainSupported = 1u << 2, // co profile mua (slot 12..15)
+    ZoneEnvFlag_SnowSupported = 1u << 3, // co profile tuyet (slot 16..19)
+    ZoneEnvFlag_Event = 1u << 4,         // profile do su kien chon, mac dinh slot 0
 };
 enum ZoneEnvProfileFlags : u32 { ZoneEnvProfileFlag_Night = 1u << 0 };
 
 struct ZoneEnvProfile {
-    u32 slot = 0;            // 0..3 troi quang, 12..15 mua
+    u32 slot = 0;            // 0..3 troi quang, 12..15 mua, 16..19 tuyet
     u32 flags = 0;           // ZoneEnvProfileFlags
     f32 night = 0.0f;        // 0..1 theo slot (1, .31, 0, .16)
-    f32 pad = 0.0f;
+    u32 bakeGroup = 0;       // chi so o cua atlas event, truoc day de trong
     float4 sun;              // rgb mau mat troi (gia tri Unity, dung truc tiep = linear), w = cuong do
     float4 haze;             // rgb mau suong = nen troi (linear), w = 1
     float4 ambient;          // rgb palette theo slot (linear; chua nhan (.8 - .36*night)), w = 0
@@ -866,7 +870,7 @@ struct ZoneEnvProfile {
     float4 fogHigh;          // x density, y start (m), z end (m), w = 0 (tier High/Medium)
     float4 fogLow;           // tier Low
     AssetId sky = kInvalidAssetId; // texture panorama troi cua profile (0 = khong)
-    u64 pad2 = 0;
+    AssetId lut = kInvalidAssetId; // LUT 32^3 dang strip 1024x32 UNORM, truoc day de trong
 };
 static_assert(sizeof(ZoneEnvProfile) == 128);
 

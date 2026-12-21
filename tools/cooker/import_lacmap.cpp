@@ -1,5 +1,6 @@
 #include "import_lacmap.h"
 
+#include "cook_texture.h"
 #include "json_lite.h"
 
 #include <te/platform/platform.h>
@@ -83,7 +84,15 @@ bool cutHuaExact(const std::string& raw) {
     return false;
 }
 
-// PNG RGBA8 khong nen (zlib stored block) de nhung anh sinh trong importer (bed depth) vao ImportedImage::encoded.
+// map-render.js MIST_CARD: cac tam anh ban trong suot (den/suong) khong duoc che kin canh.
+bool mistCard(const std::string& name) {
+    if (name == "Light" || name.starts_with("teshu_wenli_") || name.starts_with("Unlit_SpotLightPian")) return true;
+    if (name.starts_with("JG_deng0") && name.size() == 9) return name.back() >= '1' && name.back() <= '4';
+    if (name.starts_with("Cloud")) return name.find_first_not_of("0123456789", 5) == std::string::npos;
+    return name.starts_with("wenli_22") && name.size() == 10 && name.find_first_not_of("0123456789", 8) == std::string::npos;
+}
+
+// PNG RGBA8 khong nen (zlib stored block) de nhung anh sinh trong importer vao ImportedImage::encoded.
 u32 crc32Png(const u8* d, usize n, u32 crc = 0xFFFFFFFFu) {
     static u32 table[256];
     static bool init = false;
@@ -170,6 +179,7 @@ struct Importer {
     std::map<std::string, i32> materialIndex; // "<mid>/<page>" -> index material
     std::map<i32, std::pair<std::string, std::string>> pageTextures; // trang -> (lit, mask)
     std::map<i32, std::pair<std::string, std::string>> nightPageTextures; // environment.groups[1] (bake dem)
+    std::map<i32, std::pair<i32, i32>> eventPages; // trang -> atlas lightmap/mask theo nhom event
     std::set<i32> groundMaterials; // material dat (ground + apron): raster bed depth cho nuoc
 
     Importer(ImportedScene& o, LacMapStats& s) : out(o), st(s) {}
@@ -215,6 +225,109 @@ struct Importer {
         return idx;
     }
 
+    // Nuong pixel.a * pixel.r vao alpha, giu he so .18 o material. Anh goc co the duoc dung cho vat the dac.
+    i32 mistImage(const std::string& file) {
+        const std::string key = "mist/" + file;
+        auto cached = imageIndex.find(key);
+        if (cached != imageIndex.end()) return cached->second;
+        const i32 src = image(file, false);
+        DecodedImage decoded;
+        if (src < 0 || !decodeImage(out.images[static_cast<usize>(src)], decoded)) return -1;
+        for (usize i = 0; i < decoded.rgba.size(); i += 4) {
+            const f32 red = srgbToLinear(decoded.rgba[i] / 255.0f);
+            decoded.rgba[i + 3] = static_cast<u8>(decoded.rgba[i + 3] * red + 0.5f);
+        }
+        ImportedImage img;
+        img.name = key;
+        img.encoded = encodePngRgba8(decoded.width, decoded.height, decoded.rgba);
+        const i32 idx = static_cast<i32>(out.images.size());
+        out.images.push_back(std::move(img));
+        ++st.images;
+        imageIndex[key] = idx;
+        return idx;
+    }
+
+    // Giu thu tu hang cua PNG. Atlas 3x2 cho 6 mat cube hoac toi da 6 nhom event, khong tang so sampler GLES.
+    i32 atlas3x2(const std::string& key, const std::vector<std::string>& files, bool linear) {
+        if (files.empty() || files.size() > 6) return -1;
+        auto cached = imageIndex.find(key);
+        if (cached != imageIndex.end()) return cached->second;
+        u32 n = 0;
+        std::vector<u8> rgba;
+        for (usize face = 0; face < files.size(); ++face) {
+            ImportedImage src;
+            src.name = files[face];
+            Vector<u8> bytes;
+            if (platform::readFile((dir / src.name).string().c_str(), bytes)) {
+                src.encoded.assign(bytes.begin(), bytes.end());
+            }
+            DecodedImage decoded;
+            if (!decodeImage(src, decoded) || decoded.width != decoded.height || (face && n != decoded.width)) {
+                TE_LOG_WARN("cooker", "lacmap: '%s' thieu hoac sai kich thuoc -> bo atlas '%s'", src.name.c_str(), key.c_str());
+                ++st.missingImages;
+                imageIndex[key] = -1;
+                return -1;
+            }
+            if (!face) {
+                n = decoded.width;
+                rgba.resize(static_cast<usize>(n) * n * 6 * 4);
+            }
+            for (u32 y = 0; y < n; ++y) {
+                const usize row = (face / 3) * n + y;
+                std::memcpy(rgba.data() + (row * 3 + face % 3) * n * 4,
+                            decoded.rgba.data() + static_cast<usize>(y) * n * 4, n * 4);
+            }
+        }
+        ImportedImage atlas;
+        atlas.name = key;
+        atlas.linear = linear;
+        atlas.encoded = encodePngRgba8(n * 3, n * 2, rgba);
+        const i32 idx = static_cast<i32>(out.images.size());
+        out.images.push_back(std::move(atlas));
+        ++st.images;
+        imageIndex[key] = idx;
+        return idx;
+    }
+
+    i32 waterCube(const std::string& prefix) {
+        if (prefix.empty() || prefix.find_first_of("/\\:") != std::string::npos) return -1;
+        std::vector<std::string> faces;
+        for (u32 i = 0; i < 6; ++i) faces.push_back("water/" + prefix + "-" + std::to_string(i) + ".png");
+        return atlas3x2("water/cube/" + prefix, faces, false);
+    }
+
+    void eventBake(const Value& groups) {
+        for (const auto& [page, source] : pageTextures) {
+            std::vector<std::string> lit, mask;
+            for (usize i = 0; i < groups.size(); ++i) {
+                const auto& pair = groups.at(i)["pages"].at(static_cast<usize>(page));
+                if (pair.at(0).asStr().empty() || (!source.second.empty() && pair.at(1).asStr().empty())) break;
+                lit.push_back("tex/" + pair.at(0).asStr());
+                if (!source.second.empty()) mask.push_back("tex/" + pair.at(1).asStr());
+            }
+            if (lit.size() != groups.size()) continue; // trang khong du nhom: dung nhom 0
+            const std::string key = "event/" + std::to_string(page);
+            const i32 a = atlas3x2(key + "/lit", lit, true);
+            const i32 b = atlas3x2(key + "/mask", mask, true);
+            if (a >= 0 && (mask.empty() || b >= 0)) eventPages[page] = {a, b};
+        }
+        TE_LOG_INFO("cooker", "lacmap: event bake %zu nhom, %zu/%zu trang", groups.size(), eventPages.size(), pageTextures.size());
+    }
+
+    i32 environmentImage(i64 asset, bool lut) {
+        if (asset <= 0 || !hasEnvTex) return -1;
+        const std::string idStr = std::to_string(asset);
+        const std::string url = envTextures[idStr.c_str()]["url"].asStr();
+        const std::string file = url.empty() ? idStr + ".png" : fs::path(url).filename().string();
+        const i32 idx = image(file, lut, url.rfind("survey/", 0) == 0 ? "../survey" : "environment");
+        if (idx >= 0 && lut) {
+            ImportedImage& img = out.images[static_cast<usize>(idx)];
+            img.raw = true;
+            img.colorLut = true;
+        }
+        return idx;
+    }
+
     // --- material theo (mid, page) ---
     i32 material(const std::string& mid, i32 page) {
         const std::string key = mid + "/" + std::to_string(page);
@@ -257,7 +370,10 @@ struct Importer {
                     im.reflectTint = vec4((*prof)["reflection"], im.reflectTint);
                     ++st.waterDepth;
                     const Value* wd = hasWater ? waterData.get(mid.c_str()) : nullptr;
-                    if (wd && (*wd)["cube"].isObject()) ++st.waterCube; // ENV_CUBE: chua ho tro cubemap -> phan xa haze
+                    if (wd && (*wd)["cube"].isObject()) {
+                        im.waterCubeImage = waterCube((*wd)["cube"]["prefix"].asStr());
+                        if (im.waterCubeImage >= 0) ++st.waterCube;
+                    }
                 }
             } else if (prof) {
                 TE_LOG_INFO("cooker", "lacmap: nuoc '%s' kind '%s' -> nuoc don gian (chua ho tro)", im.name.c_str(), (*prof)["kind"].asStr().c_str());
@@ -283,7 +399,8 @@ struct Importer {
             im.hasTiling = true;
         } else {
             const std::string mapFile = m["map"].asStr();
-            im.baseColorImage = image(mapFile, false);
+            const bool mist = mistCard(m["name"].asStr());
+            im.baseColorImage = mist ? mistImage(mapFile) : image(mapFile, false);
             if (im.baseColorImage >= 0) {
                 im.baseColor = float4(1, 1, 1, 1);
             } else {
@@ -298,7 +415,11 @@ struct Importer {
             const Value* cutoffV = hasCutouts ? cutouts["values"].get(mid.c_str()) : nullptr;
             const bool wind = m["wind"].asBool(false);
             const bool cut = !opaqueShader && (cutoffV != nullptr || wind || cutByName(im.name) || cutHuaExact(im.name));
-            if (cut) {
+            if (mist) {
+                im.forceTemplate = "alpha_blend";
+                im.alphaMode = AlphaMode::Blend;
+                im.baseColor.w = im.baseColorImage >= 0 ? 0.18f : 0.0f;
+            } else if (cut) {
                 im.forceTemplate = "alpha_test";
                 im.alphaMode = AlphaMode::Mask;
                 im.alphaCutoff = cutoffV && cutoffV->isNumber() ? cutoffV->asF() : 0.36f;
@@ -316,7 +437,13 @@ struct Importer {
         }
         if (page >= 0 && kind != "water") {
             auto pt = pageTextures.find(page);
-            if (pt != pageTextures.end()) {
+            auto event = eventPages.find(page);
+            if (event != eventPages.end()) {
+                im.lightmapImage = event->second.first;
+                im.lightmapMaskImage = event->second.second;
+                im.eventBake = true;
+                ++st.lightmapped;
+            } else if (pt != pageTextures.end()) {
                 im.lightmapImage = image(pt->second.first, true);
                 if (!pt->second.second.empty()) im.lightmapMaskImage = image(pt->second.second, true);
                 if (im.lightmapImage >= 0) ++st.lightmapped;
@@ -785,6 +912,7 @@ struct Importer {
         h.scheduleSlot[2] = 3;
         h.scheduleSlot[3] = 0;
         const std::string mode = hasEnv ? env["mode"].asStr() : "";
+        if (mode == "event") h.header.flags |= ZoneEnvFlag_Event;
         if (mode == "cycle") {
             h.header.flags |= ZoneEnvFlag_Cycle;
             const Value& sch = env["schedule"];
@@ -800,6 +928,7 @@ struct Importer {
             const Value& sup = env["supported"];
             for (usize i = 0; i < sup.size(); ++i) {
                 if (sup.at(i).asStr() == "rain") h.header.flags |= ZoneEnvFlag_RainSupported;
+                if (sup.at(i).asStr() == "snow") h.header.flags |= ZoneEnvFlag_SnowSupported;
             }
         }
         // profile
@@ -808,6 +937,9 @@ struct Importer {
         auto addProfile = [&](u32 slot, const Value& prof) {
             ZoneEnvProfile p;
             p.slot = slot;
+            const i64 group = prof["group"].asI();
+            if (mode == "event" && group >= 0 && group < 6 && static_cast<usize>(group) < env["groups"].size())
+                p.bakeGroup = static_cast<u32>(group);
             p.night = kNights[slot & 3u];
             const std::string name = lower(prof["name"].asStr());
             if (name.find("night") != std::string::npos) p.flags |= ZoneEnvProfileFlag_Night;
@@ -845,26 +977,16 @@ struct Importer {
             p.fogLow = fogLow;
             p.ambient = float4(0, 0, 0, 0); // palette co dinh trong evalZoneEnv
             // anh troi
-            i32 skyImg = -1;
-            const i64 skyId = prof["sky"].asI(-1);
-            if (skyId > 0 && hasEnvTex) {
-                const Value* t = envTextures.get(std::to_string(skyId).c_str());
-                std::string file = std::to_string(skyId) + ".png";
-                if (t) {
-                    const std::string url = (*t)["url"].asStr(); // "maps/environment/<id>.png"
-                    const usize sl = url.find_last_of('/');
-                    if (sl != std::string::npos) file = url.substr(sl + 1);
-                }
-                skyImg = image(file, false, "environment");
-            }
+            const i32 skyImg = environmentImage(prof["sky"].asI(-1), false);
             if (slot == 2 && skyImg >= 0) daySky = skyImg;
             e.profiles.push_back(p);
             e.profileSkyImage.push_back(skyImg);
+            e.profileLutImage.push_back(env["lut"].asBool(false) ? environmentImage(prof["lut"].asI(-1), true) : -1);
         };
         if (hasEnv && env["profiles"].isObject()) {
             for (const auto& kv : env["profiles"].obj) {
                 const u32 slot = static_cast<u32>(std::atoi(kv.first.c_str()));
-                if (slot > 15) continue;
+                if (slot > 19) continue;
                 addProfile(slot, kv.second);
             }
         }
@@ -893,7 +1015,7 @@ struct Importer {
                     pageTextures[static_cast<i32>(i)] = {pages.at(i).at(0).asStr(), pages.at(i).at(1).asStr()};
                 }
             }
-            // map-render.js: groups.length === 2 -> SECOND_BAKE (trang dem tron theo night); > 2 = event bake (chua)
+            // map-render.js: 2 nhom -> SECOND_BAKE, nhieu hon -> EVENT_BAKE.
             if (groups.size() == 2) {
                 const Value& nightPages = groups.at(1)["pages"];
                 for (usize i = 0; i < nightPages.size(); ++i) {
@@ -901,6 +1023,8 @@ struct Importer {
                         nightPageTextures[static_cast<i32>(i)] = {nightPages.at(i).at(0).asStr(), nightPages.at(i).at(1).asStr()};
                     }
                 }
+            } else if (groups.size() > 2 && groups.size() <= 6 && env["mode"].asStr() == "event") {
+                eventBake(groups);
             } else if (groups.size() > 2) {
                 TE_LOG_WARN("cooker", "lacmap: %zu nhom lightmap (event bake) -> chi dung nhom 0", groups.size());
             }
