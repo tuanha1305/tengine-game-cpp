@@ -14,7 +14,7 @@ inline bool checkHeader(Span<const u8> blob, AssetType type, usize minSize) noex
     }
     AssetHeader h;
     std::memcpy(&h, blob.data(), sizeof(h));
-    return h.magic == kAssetMagic && h.version == kAssetVersion && h.type == static_cast<u16>(type) &&
+    return h.magic == kAssetMagic && (h.version == kAssetVersion || h.version == 15) && h.type == static_cast<u16>(type) &&
            h.size == blob.size();
 }
 } // namespace detail
@@ -224,15 +224,15 @@ struct AnimationView {
         for (u32 i = 0; i < h->trackCount; ++i) {
             const AnimationTrack& t = tracks[i];
             if ((t.flags & AnimTrack_Translation) &&
-                (static_cast<u64>(t.translationOffset) + n * 12u > b.size() || (t.translationOffset & 3u))) {
+                (static_cast<u64>(t.translationOffset) + ((t.flags & AnimTrack_ConstantTranslation) ? 1 : n) * 12u > b.size() || (t.translationOffset & 3u))) {
                 return v;
             }
             if ((t.flags & AnimTrack_Rotation) &&
-                (static_cast<u64>(t.rotationOffset) + n * 8u > b.size() || (t.rotationOffset & 1u))) {
+                (static_cast<u64>(t.rotationOffset) + ((t.flags & AnimTrack_ConstantRotation) ? 1 : n) * 8u > b.size() || (t.rotationOffset & 1u))) {
                 return v;
             }
             if ((t.flags & AnimTrack_Scale) &&
-                (static_cast<u64>(t.scaleOffset) + n * 12u > b.size() || (t.scaleOffset & 3u))) {
+                (static_cast<u64>(t.scaleOffset) + ((t.flags & AnimTrack_ConstantScale) ? 1 : n) * 12u > b.size() || (t.scaleOffset & 3u))) {
                 return v;
             }
         }
@@ -247,16 +247,16 @@ struct AnimationView {
     // float3 frame f cua track (translation/scale)
     float3 translation(const AnimationTrack& t, u32 f) const noexcept {
         float3 r;
-        std::memcpy(&r, blob.data() + t.translationOffset + static_cast<usize>(f) * 12u, 12);
+        std::memcpy(&r, blob.data() + t.translationOffset + ((t.flags & AnimTrack_ConstantTranslation) ? 0 : static_cast<usize>(f)) * 12u, 12);
         return r;
     }
     float3 scale(const AnimationTrack& t, u32 f) const noexcept {
         float3 r;
-        std::memcpy(&r, blob.data() + t.scaleOffset + static_cast<usize>(f) * 12u, 12);
+        std::memcpy(&r, blob.data() + t.scaleOffset + ((t.flags & AnimTrack_ConstantScale) ? 0 : static_cast<usize>(f)) * 12u, 12);
         return r;
     }
     void rotationRaw(const AnimationTrack& t, u32 f, i16 out[4]) const noexcept {
-        std::memcpy(out, blob.data() + t.rotationOffset + static_cast<usize>(f) * 8u, 8);
+        std::memcpy(out, blob.data() + t.rotationOffset + ((t.flags & AnimTrack_ConstantRotation) ? 0 : static_cast<usize>(f)) * 8u, 8);
     }
     const char* name() const noexcept {
         return header->nameOffset < header->stringsSize

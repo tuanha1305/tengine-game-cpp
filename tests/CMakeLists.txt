@@ -16,6 +16,7 @@ add_executable(te_tests
   test_crash_analytics.cpp
   test_debug_draw.cpp
   test_animation.cpp
+  test_controller.cpp
   test_physics.cpp
   test_audio.cpp
   test_script.cpp

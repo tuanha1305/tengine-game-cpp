@@ -28,7 +28,7 @@ TE_API const char* assetTypeName(AssetType t);
 enum class SourceClass : u8 { Production = 0, Licensed = 1, Reference = 2 };
 
 inline constexpr u32 kAssetMagic = fourcc('T', 'E', 'A', 'S');
-inline constexpr u16 kAssetVersion = 15; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
+inline constexpr u16 kAssetVersion = 16; // 2: scene co bang cell + HLOD; 3: cell nhieu muc (level/parent) + PVS; 4: skeleton/animation,
                                          //    SceneRenderable::skeleton, MeshHeader::skinRadius; 5: SpawnTable; 6: SpawnEntry 64 B
                                          //    (dieu kien nhiem vu); 7: Collision + NavMesh; 8: AudioClip + AudioBank; 9: Script (bytecode Luau)
                                          //    10: Font (TTF) + UiLayout (.uib tu XML); 11: VfxEffect (emitter particle tu XML)
@@ -39,6 +39,7 @@ inline constexpr u16 kAssetVersion = 15; // 2: scene co bang cell + HLOD; 3: cel
                                          //        tu Unity: profile gio/mua, suong, mat troi, nen troi) - cau noi lacduong-threejs
                                          //    15: Material bake dem (NightBake/NightMask) + nuoc do sau mau (WaterDepth/WaterBed:
                                          //        extra2..extra5, MaterialHeader 288 B)
+                                         //    16: constant animation channels stored once (v15 still readable)
 
 struct AssetHeader {
     u32 magic = kAssetMagic;
@@ -323,6 +324,9 @@ enum AnimationTrackFlags : u32 {
     AnimTrack_Translation = 1u << 0,
     AnimTrack_Rotation = 1u << 1,
     AnimTrack_Scale = 1u << 2,
+    AnimTrack_ConstantTranslation = 1u << 3,
+    AnimTrack_ConstantRotation = 1u << 4,
+    AnimTrack_ConstantScale = 1u << 5,
 };
 
 struct AnimationTrack {

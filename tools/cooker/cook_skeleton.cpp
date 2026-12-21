@@ -199,6 +199,14 @@ bool cookAnimation(const ImportedScene& scene, const ImportedAnimation& anim, f3
     Vector<u8> data; // du lieu frame, dat sau bang track; offset tinh sau
     struct Pending { usize t, r, s; }; // offset trong data (~0 = khong)
     std::vector<Pending> pend;
+    // Preserve the exact quantized bytes. No error tolerance and no change to channel interpolation.
+    auto compact = [&](usize start, usize stride, u32 flag, AnimationTrack& track) {
+        if (frameCount < 2) return;
+        for (usize offset = start + stride; offset < data.size(); offset += stride)
+            if (std::memcmp(data.data() + start, data.data() + offset, stride) != 0) return;
+        track.flags |= flag;
+        data.resize(start + stride);
+    };
     for (const auto& kv : byNode) {
         const ImportedChannel* const* chs = kv.second;
         AnimationTrack tr;
@@ -215,6 +223,7 @@ bool cookAnimation(const ImportedScene& scene, const ImportedAnimation& anim, f3
                 data.resize(o + 12);
                 std::memcpy(data.data() + o, v, 12);
             }
+            compact(pd.t, 12, AnimTrack_ConstantTranslation, tr);
         }
         if (chs[1]) {
             tr.flags |= AnimTrack_Rotation;
@@ -226,6 +235,7 @@ bool cookAnimation(const ImportedScene& scene, const ImportedAnimation& anim, f3
                 data.resize(o + 8);
                 std::memcpy(data.data() + o, q, 8);
             }
+            compact(pd.r, 8, AnimTrack_ConstantRotation, tr);
         }
         if (chs[2]) {
             tr.flags |= AnimTrack_Scale;
@@ -236,6 +246,7 @@ bool cookAnimation(const ImportedScene& scene, const ImportedAnimation& anim, f3
                 data.resize(o + 12);
                 std::memcpy(data.data() + o, v, 12);
             }
+            compact(pd.s, 12, AnimTrack_ConstantScale, tr);
         }
         tracks.pushBack(tr);
         pend.push_back(pd);
