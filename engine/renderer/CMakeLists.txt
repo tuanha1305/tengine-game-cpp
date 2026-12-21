@@ -1,5 +1,5 @@
 te_add_module(renderer
-  SOURCES src/renderer.cpp src/scene_renderer.cpp src/debug_draw.cpp src/debug_font.cpp src/quality.cpp src/upscale.cpp src/zone_env.cpp
+  SOURCES src/character_pose.cpp src/renderer.cpp src/scene_renderer.cpp src/debug_draw.cpp src/debug_font.cpp src/quality.cpp src/upscale.cpp src/zone_env.cpp
   HEADERS include/te/renderer/renderer.h include/te/renderer/scene_renderer.h include/te/renderer/debug_draw.h include/te/renderer/quality.h include/te/renderer/upscale.h include/te/renderer/zone_env.h
   PUBLIC_DEPS te::core te::rhi te::resource te::animation
   PRIVATE_DEPS te_stb

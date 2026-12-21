@@ -1396,12 +1396,12 @@ void SceneRenderer::updateCellReady(Scene& sc) {
     }
 }
 
-bool SceneRenderer::parseScene(Scene& sc) {
+bool SceneRenderer::parseScene(Scene& sc, Span<const u8> loaded) {
     Vector<u8> blob(systemAllocator(), MemTag::Renderer);
-    if (!m_res->loadBlob(sc.id, blob, AssetType::Scene)) {
+    if (loaded.empty() && !m_res->loadBlob(sc.id, blob, AssetType::Scene)) {
         return false;
     }
-    const SceneView sv = SceneView::parse(blob.span());
+    const SceneView sv = SceneView::parse(loaded.empty() ? Span<const u8>(blob) : loaded);
     if (!sv.valid()) {
         TE_LOG_ERROR("renderer", "scene %016llx hong", static_cast<unsigned long long>(sc.id));
         return false;
@@ -1496,7 +1496,11 @@ bool SceneRenderer::parseScene(Scene& sc) {
         for (usize k = 0; k < sc.wantSkeletons.size() && !seen; ++k) seen = sc.wantSkeletons[k] == sk;
         if (!seen) want(sc.wantSkeletons, sk, AssetType::Skeleton);
     }
-    if (sc.clip != kInvalidAssetId) {
+    if (sc.controlled) {
+        const auto plan = sc.plan;
+        sc.controlled = false;
+        setPosePlan(SceneHandle{(sc.gen << 16) | (static_cast<u32>(&sc - m_scenes.data()) + 1)}, plan);
+    } else if (sc.clip != kInvalidAssetId) {
         want(sc.wantAnimations, sc.clip, AssetType::Animation);
     }
     // proxy cua moi cell co HLOD: giu san (chua co camera -> khong cell nao bi che)
@@ -2105,12 +2109,23 @@ void SceneRenderer::reloadScene(u32 slot) {
     releaseSceneRefs(sc);
     const u32 gen = sc.gen;
     const AssetId id = sc.id;
+    const auto root = sc.root;
+    const auto link = sc.link;
+    const auto plan = sc.plan;
+    const bool visible = sc.visible, controlled = sc.controlled, hideMesh = sc.hideMesh;
     const AssetId clip = sc.clip;
     const bool clipLoop = sc.clipLoop;
     const f32 clipSpeed = sc.clipSpeed, clipBlendSec = sc.clipBlendSec;
     sc = Scene();
     sc.gen = gen;
     sc.id = id;
+    sc.root = root;
+    sc.visible = visible;
+    sc.hideMesh = hideMesh;
+    sc.link = link;
+    sc.link.linked = false;
+    sc.plan = plan;
+    sc.controlled = controlled;
     sc.clip = clip;
     sc.clipLoop = clipLoop;
     sc.clipSpeed = clipSpeed;
@@ -2197,6 +2212,7 @@ void SceneRenderer::applyAssetChanges() {
             continue;
         }
         bool hit = changed.contains(sc.id) || (sc.clip != kInvalidAssetId && changed.contains(sc.clip));
+        for (AssetId id : sc.wantAnimations) hit |= changed.contains(id);
         for (usize r = 0; !hit && r < sc.records.size(); ++r) {
             hit = changed.contains(sc.records[r].mesh) || changed.contains(sc.records[r].material) ||
                   (sc.records[r].skeleton != kInvalidAssetId && changed.contains(sc.records[r].skeleton));
@@ -2283,6 +2299,14 @@ SceneHandle SceneRenderer::addScene(AssetId sceneId) {
 }
 
 SceneHandle SceneRenderer::addScene(AssetId sceneId, const float3x4& root) {
+    return addLoadedScene(sceneId, root, {});
+}
+
+void SceneRenderer::hideDriverMesh(SceneHandle h, bool hidden) {
+    if (Scene* sc = sceneOf(h)) sc->hideMesh = hidden;
+}
+
+SceneHandle SceneRenderer::addLoadedScene(AssetId sceneId, const float3x4& root, Span<const u8> loaded) {
     TE_ASSERT(m_initialized);
     u32 slot = ~0u;
     for (usize i = 0; i < m_scenes.size(); ++i) {
@@ -2309,7 +2333,7 @@ SceneHandle SceneRenderer::addScene(AssetId sceneId, const float3x4& root) {
     m_stats.loadNearReady = false;
     m_stats.loadNearMs = 0;
     sc.alive = true;
-    if (!parseScene(sc)) {
+    if (!parseScene(sc, loaded)) {
         releaseSceneRefs(sc);
         sc.alive = false;
         cancelLoadsIfIdle();
@@ -2805,6 +2829,7 @@ void SceneRenderer::assignProbe(Renderable& r) noexcept {
 }
 
 bool SceneRenderer::renderableActive(const Renderable& r) const noexcept {
+    if (!m_scenes[r.scene].drawable()) return false;
     if (r.skin != ~0u && m_skins[r.skin].hidden) return false;
     if (r.cell == ~0u) return true;
     const Cell& cell = m_scenes[r.scene].cells[r.cell];
@@ -2948,6 +2973,7 @@ void SceneRenderer::releaseSkins(u32 slot) {
     for (usize i = 0; i < m_skins.size(); ++i) {
         SkinInstance& s = m_skins[i];
         if (s.alive && s.scene == slot) {
+            ++m_skeletonRevision;
             s = SkinInstance{};
             m_freeSkins.pushBack(static_cast<u32>(i));
             --m_stats.skins;
@@ -2961,6 +2987,7 @@ void SceneRenderer::playAnimation(SceneHandle h, AssetId clip, bool loop, f32 sp
         return;
     }
     releaseList(sc->wantAnimations, AssetType::Animation);
+    sc->controlled = false;
     sc->clip = clip;
     sc->clipLoop = loop;
     sc->clipSpeed = speed;
@@ -2978,14 +3005,14 @@ void SceneRenderer::selectVisibleSkins() {
     u32 alive = 0;
     for (SkinInstance& s : m_skins) {
         s.hidden = false;
-        if (s.alive) ++alive;
+        if (s.alive && !m_scenes[s.scene].link.driver.isValid() && m_scenes[s.scene].visible) ++alive;
     }
     if (cap <= 0 || !m_hasCam || alive <= static_cast<u32>(cap)) return;
     m_skinDist.resize(m_skins.size());
     m_skinOrder.clear();
     for (usize i = 0; i < m_skins.size(); ++i) {
         const SkinInstance& s = m_skins[i];
-        if (!s.alive) continue;
+        if (!s.alive || m_scenes[s.scene].link.driver.isValid() || !m_scenes[s.scene].visible) continue;
         const float3 q = s.bounds.isValid() ? min(max(m_camPos, s.bounds.min), s.bounds.max) : s.world.translation();
         m_skinDist[i] = lengthSq(q - m_camPos);
         m_skinOrder.pushBack(static_cast<u32>(i));
@@ -3011,7 +3038,7 @@ void SceneRenderer::updateSkins() {
     for (usize i = 0; i < m_skins.size(); ++i) {
         SkinInstance& s = m_skins[i];
         s.paletteOffset = ~0u;
-        if (!s.alive) continue;
+        if (!s.alive || m_scenes[s.scene].link.driver.isValid() || !m_scenes[s.scene].visible) continue;
         if (s.hidden) {
             ++hidden;
             s.pendingDt += m_dt; // khi hien lai, lay mau bu thoi gian da troi (nhu anim LOD)
@@ -3060,7 +3087,7 @@ void SceneRenderer::updateSkins() {
                 s.blendT = 1.0f;
             }
         }
-        if (s.clipId != kInvalidAssetId && s.clipIndex == ~0u) {
+        if (!sc.controlled && s.clipId != kInvalidAssetId && s.clipIndex == ~0u) {
             if (const u32* ci = m_animationIndex.find(s.clipId)) {
                 const AnimationView clip = AnimationView::parse(m_animations[*ci].blob.span());
                 if (clip.valid()) {
@@ -3072,7 +3099,9 @@ void SceneRenderer::updateSkins() {
         s.time += (m_dt + s.pendingDt) * s.speed;
         s.pendingDt = 0.0f;
         animation::bindPose(skel, s.pose.span());
-        if (s.clipIndex != ~0u && m_animations[s.clipIndex].alive) {
+        if (sc.controlled) {
+            samplePlan(s, skel, sc.plan, animated);
+        } else if (s.clipIndex != ~0u && m_animations[s.clipIndex].alive) {
             const AnimationView clip = AnimationView::parse(m_animations[s.clipIndex].blob.span());
             if (clip.valid()) {
                 animation::sampleClip(clip, s.trackMap.span(), animation::wrapTime(s.time, clip.header->duration, s.loop),
@@ -3094,6 +3123,7 @@ void SceneRenderer::updateSkins() {
         animation::computePalette(skel, s.world, s.model.span(), s.palette.span());
         s.bounds = animation::jointBounds(s.world, s.model.span(), s.radius);
     }
+    updateAttachments();
     for (usize i = 0; i < m_renderables.size(); ++i) {
         Renderable& r = m_renderables[i];
         if (r.skin != ~0u && m_skins[r.skin].bounds.isValid()) {
@@ -3193,6 +3223,7 @@ void SceneRenderer::cullAndSort(const SceneCamera& cam, const float4x4& viewProj
                 continue; // chi tiet chua du (dang nap) -> proxy ve thay
             }
         }
+        if (!m_scenes[r.scene].drawable()) continue;
         if (r.skin != ~0u && m_skins[r.skin].hidden) continue; // r.maxSkins
         const GpuMesh& gm = m_meshes[r.mesh];
         const GpuMaterial& mat = m_materials[r.material];
@@ -3495,7 +3526,8 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         float4* bp = nullptr;
         for (usize i = 0; i < m_skins.size() && blobCount < maxSkins; ++i) {
             const SkinInstance& si = m_skins[i];
-            if (!si.alive || !si.bounds.isValid() || si.palette.empty()) continue;
+            if (!si.alive || si.hidden || !m_scenes[si.scene].visible || m_scenes[si.scene].link.driver.isValid() ||
+                !si.bounds.isValid() || si.palette.empty()) continue;
             const float3 c = si.world.translation();
             if (distance(c, cam.position) > 80.0f) continue;
             if (!bp) bp = static_cast<float4*>(dev->mapBuffer(slot.blobBuffer));

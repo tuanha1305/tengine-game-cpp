@@ -8,6 +8,7 @@
 #include <te/rhi/rhi.h>
 
 #include "skin_fixture.h"
+#include <te/world/character_assembler.h>
 
 #include <cstdio>
 #include <cstring>
@@ -908,6 +909,80 @@ TEST_CASE("renderer: addScene(id, root) - node, bounds va skin doi theo root; an
     CHECK(s.skinnedDraws == 1); // van ve voi pose cu
     r.removeScene(hk);
     r.shutdown();
+    res.shutdown();
+}
+
+TEST_CASE("renderer: modular actor with shared pose, socket swap, failure fallback and teardown") {
+    Fixture f;
+    ResourceSystem res;
+    REQUIRE(res.init({}));
+    REQUIRE(res.mountPakFromMemory(f.pakBytes.span()) == 0);
+    renderer::SceneRenderer r;
+    renderer::SceneRendererConfig cfg;
+    cfg.framesInFlight = 2;
+    REQUIRE(r.init(f.dev, &res, cfg));
+    const auto id = makeAssetId("scenes/skin");
+    const auto h = r.addScene(id);
+    REQUIRE(h.isValid());
+    world::CharacterAssembler actor;
+    using Slot = world::PartSlot;
+    REQUIRE(actor.init(r, res, h));
+    animation::PosePlan p;
+    p.base = makeAssetId("animations/spin");
+    p.phase = 1;
+    REQUIRE(r.setPosePlan(h, p));
+    world::Equipment item;
+    item.scene = id;
+    REQUIRE(actor.equip(Slot::Hair, item));
+    item.scene = makeAssetId("scenes/cells");
+    item.socket = fnv1a64("child");
+    REQUIRE(actor.equip(Slot::Weapon, item));
+    auto pump = [&] {
+        actor.tick();
+        r.waitScene();
+        f.renderFrame(r);
+        actor.tick();
+    };
+    pump();
+    pump();
+    CHECK(actor.failures() == 0);
+    CHECK_FALSE(actor.pending(Slot::Hair));
+    CHECK(r.partReady(actor.equipped(Slot::Hair)));
+    const auto weapon = actor.equipped(Slot::Weapon);
+    REQUIRE(weapon.isValid());
+    CHECK(approxEqual(r.sceneRoot(weapon).translation(), float3(-1, 0, 0), 0.001f));
+    CHECK(r.stats().skinsAnimated == 1);
+    p.phase = 0;
+    p.action = p.base;
+    p.actionPhase = 1;
+    p.maskRoot = fnv1a64("child");
+    REQUIRE(r.setPosePlan(h, p));
+    pump();
+    CHECK(approxEqual(r.sceneRoot(weapon).translation(), float3(0, 1, 0), 0.001f));
+    item.socket = fnv1a64("missing");
+    REQUIRE(actor.equip(Slot::Weapon, item));
+    pump();
+    CHECK(actor.failures() == 1);
+    CHECK(actor.equipped(Slot::Weapon) == weapon);
+    item.scene = makeAssetId("scenes/missing");
+    CHECK_FALSE(actor.equip(Slot::Weapon, item));
+    CHECK(actor.equipped(Slot::Weapon) == weapon);
+    item.socket = 0;
+    item.scene = id;
+    for (int i = 0; i < 24; ++i) {
+        REQUIRE(actor.equip(Slot::Hair, item));
+        actor.tick();
+        if (i % 2) REQUIRE(actor.equip(Slot::Hair, {}));
+        pump();
+        CHECK(r.stats().skins <= 2);
+    }
+    r.removeScene(h);
+    REQUIRE(r.addScene(id).isValid()); // reuse slot, older generation must detach
+    actor.tick();
+    CHECK_FALSE(r.sceneId(weapon));
+    actor.shutdown();
+    r.shutdown();
+    CHECK(res.asyncInFlight() == 0);
     res.shutdown();
 }
 

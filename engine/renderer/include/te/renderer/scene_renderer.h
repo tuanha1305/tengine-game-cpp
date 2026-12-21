@@ -6,7 +6,7 @@
 // (opaque -> alpha test -> unlit -> blend/additive). Skinned: renderable co skeleton -> 1 skin instance moi (scene, node),
 // pose CPU (bind / clip qua playAnimation, blend khi doi clip), palette len UBO dynamic offset, shader scene_skinned.
 // Chua: RenderGraph, shadow.
-#include <te/animation/skeleton.h>
+#include <te/animation/controller.h>
 #include <te/core/core.h>
 #include <te/resource/asset_format.h>
 #include <te/resource/asset_views.h>
@@ -177,6 +177,8 @@ public:
     // scene doc ngay (bounds san sang), mesh/material/texture giai nen tren worker cua ResourceSystem::jobs() (khong
     // co thi ngay tren thread goi) va len GPU dan trong update()/render(). Tra handle khong hop le neu scene hong.
     TE_API SceneHandle addScene(resource::AssetId sceneId);
+    TE_API SceneHandle addLoadedScene(resource::AssetId id, const float3x4& root, Span<const u8> blob);
+    TE_API void hideDriverMesh(SceneHandle h, bool hidden);
     // Them scene dat theo transform goc (prefab/NPC: root = translate * rotY * scale): moi node (va skin) nhan root
     // truoc, bounds/cell doi theo. addScene(id) = root identity.
     TE_API SceneHandle addScene(resource::AssetId sceneId, const float3x4& root);
@@ -234,6 +236,14 @@ public:
     // --- Animation ---
     // Phat clip cho moi skin instance cua scene (asset Animation; kInvalidAssetId = ve bind pose). Clip nap async
     // (scene giu ref); doi clip -> blend tu pose hien tai trong blendSec. speed nhan dt; loop = lap.
+    // Normalized clip phases are driven by simulation. The renderer owns all async clip references.
+    TE_API bool setPosePlan(SceneHandle h, const animation::PosePlan& plan);
+    TE_API bool jointWorld(SceneHandle h, u64 nameHash, float3x4& out) const;
+    TE_API float3 rootDelta(SceneHandle h, resource::AssetId clip, f32 fromPhase, f32 toPhase, bool loop) const;
+    // socket == 0 follows the driver's skeleton by joint name. Otherwise attach a rigid scene.
+    TE_API bool attachPart(SceneHandle part, SceneHandle driver, u64 socket, const float3x4& offset);
+    TE_API bool partReady(SceneHandle part) const;
+    TE_API void setSceneVisible(SceneHandle h, bool visible);
     TE_API void playAnimation(SceneHandle h, resource::AssetId clip, bool loop = true, f32 speed = 1.0f,
                               f32 blendSec = 0.25f);
 
@@ -396,7 +406,18 @@ private:
         f32 priority = kFarPriority; // khoang cach (m) gan nhat toi record can no; cap nhat moi update()
     };
     static constexpr f32 kFarPriority = 3.0e38f;
+    struct Attachment {
+        SceneHandle driver;
+        u64 socket = 0;
+        float3x4 offset = float3x4::identity();
+        bool linked = false;
+    };
     struct Scene {
+        Attachment link;
+        bool visible = true;
+        bool controlled = false, hideMesh = false;
+        animation::PosePlan plan;
+        bool drawable() const { return visible && !hideMesh && (!link.driver.isValid() || link.linked); }
         resource::AssetId id = resource::kInvalidAssetId;
         u32 gen = 1;
         bool alive = false;
@@ -436,6 +457,13 @@ private:
         float3x4 world;     // transform instance (identity = khong gian goc scene, theo glTF)
         Vector<animation::JointPose> pose{systemAllocator(), MemTag::Renderer}, prevPose{systemAllocator(), MemTag::Renderer};
         Vector<float3x4> model{systemAllocator(), MemTag::Renderer}, palette{systemAllocator(), MemTag::Renderer};
+        struct ClipMap {
+            resource::AssetId id = 0;
+            Vector<u16> tracks{systemAllocator(), MemTag::Renderer};
+        };
+        ClipMap maps[3];
+        Vector<u16> jointMap{systemAllocator(), MemTag::Renderer};
+        u32 mappedRevision = 0;
         Vector<u16> trackMap{systemAllocator(), MemTag::Renderer};
         resource::AssetId clipId = resource::kInvalidAssetId;
         u32 clipIndex = ~0u; // index m_animations (~0u = chua nap / bind pose)
@@ -456,7 +484,11 @@ private:
     };
     static constexpr u32 kMaxCascades = 2;
 
-    bool parseScene(Scene& sc);
+    u32 m_skeletonRevision = 1;
+    void updateAttachments();
+    const SkinInstance* driverSkin(SceneHandle driver) const;
+    void samplePlan(SkinInstance& skin, const resource::SkeletonView& skel, const animation::PosePlan& plan, u32& animated);
+    bool parseScene(Scene& sc, Span<const u8> loaded = {});
     // Scene/cell can asset: da co -> ref, dang nap -> cho (ref khi tao), chua -> yeu cau nap. Ghi id vao list.
     void want(Vector<resource::AssetId>& list, resource::AssetId id, resource::AssetType type);
     void wantRecords(Scene& sc, const Vector<u32>& recs, Vector<resource::AssetId>& meshes,
