@@ -130,7 +130,9 @@ void SceneRenderer::updateAttachments() {
         const SkinInstance* parent = driverSkin(link.driver);
         if (!parent || parent->hidden || !m_scenes[parent->scene].visible) continue;
         const SceneHandle h{(sc.gen << 16) | (slot + 1)};
-        if (link.socket) {
+        bool skinned = false;
+        for (const auto& s : m_skins) skinned |= s.alive && s.scene == slot;
+        if (link.socket && !skinned) {
             float3x4 joint;
             if (jointWorld(link.driver, link.socket, joint)) {
                 const auto root = joint * link.offset;
@@ -158,7 +160,11 @@ void SceneRenderer::updateAttachments() {
                 for (u32 i = 0; i < n; ++i) {
                     s.jointMap[i] = kSkeletonNoParent;
                     for (u32 j = 0; j < source.jointCount(); ++j) {
-                        if (skel.joints()[i].nameHash == source.joints()[j].nameHash) {
+                        // Hair/face rigs can have their own root with no shared name. The socket
+                        // drives that root while secondary joints keep their local bind transforms.
+                        const bool anchor = link.socket && skel.joints()[i].parent == kSkeletonNoParent;
+                        const u64 hash = anchor ? link.socket : skel.joints()[i].nameHash;
+                        if (hash == source.joints()[j].nameHash) {
                             s.jointMap[i] = static_cast<u16>(j);
                             break;
                         }

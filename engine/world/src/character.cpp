@@ -146,7 +146,7 @@ void updateLocomotion(Registry& reg, renderer::SceneRenderer* renderer, Characte
         if (next == lo.state) continue;
         lo.state = next;
         ++stats.clipChanges;
-        if (!renderer) continue;
+        if (!renderer || lo.controlled) continue;
         const SceneInstance* si = reg.try_get<SceneInstance>(e);
         if (!si || !si->handle.isValid()) continue;
         const resource::AssetId clip = next == 2 ? lo.run : next == 1 ? lo.walk : lo.idle;

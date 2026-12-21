@@ -20,6 +20,9 @@ struct PosePlan {
     bool additive = false, extractRoot = false;
     u32 serial = 0;
     f32 crossfade = 0;
+    resource::AssetId motionClip = 0;
+    f32 motionFrom = 0, motionTo = 0;
+    bool motionLoop = false;
 };
 using CueSink = void (*)(void*, State, const Marker&);
 

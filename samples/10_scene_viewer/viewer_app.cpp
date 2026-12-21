@@ -6,10 +6,7 @@
 #include <te/core/memory/allocator.h>
 #include <te/resource/asset_views.h>
 #include <te/platform/platform.h>
-#include <te/platform/platform.h>
 #include <cmath>
-
-#include <te/platform/platform.h>
 
 #include <cstdio>
 #include <cstring>
@@ -36,6 +33,26 @@ const char* debugViewName(i32 v) {
 }
 // te.zone.* (Luau): upvalue 1 = ViewerApp*
 ViewerApp* appOf(lua_State* L) { return static_cast<ViewerApp*>(lua_touserdata(L, lua_upvalueindex(1))); }
+int l_equip(lua_State* L) {
+    lua_pushboolean(L, appOf(L)->equipItem(luaL_checkstring(L, 1)));
+    return 1;
+}
+int l_unequip(lua_State* L) {
+    lua_pushboolean(L, appOf(L)->clearSlot(luaL_checkstring(L, 1)));
+    return 1;
+}
+int l_actorState(lua_State* L) {
+    lua_pushstring(L, appOf(L)->actorState());
+    return 1;
+}
+int l_playAction(lua_State* L) {
+    lua_pushboolean(L, appOf(L)->playAction(luaL_checkstring(L, 1), lua_toboolean(L, 2) != 0));
+    return 1;
+}
+int l_rate(lua_State* L) {
+    lua_pushboolean(L, appOf(L)->setPlaybackRate(static_cast<f32>(luaL_checknumber(L, 1))));
+    return 1;
+}
 int l_zoneSwitch(lua_State* L) {
     ViewerApp* app = appOf(L);
     const char* name = luaL_checkstring(L, 1);
@@ -82,6 +99,15 @@ void ViewerApp::registerLuauExtra(lua_State* L, void* user) {
         lua_setfield(L, -2, f->name);
     }
     lua_setfield(L, -2, "zone");
+    static const luaL_Reg actorFns[] = {{"equip", l_equip}, {"unequip", l_unequip}, {"state", l_actorState},
+                                        {"play", l_playAction}, {"rate", l_rate}, {nullptr, nullptr}};
+    lua_createtable(L, 0, 5);
+    for (const auto* f = actorFns; f->name; ++f) {
+        lua_pushlightuserdata(L, app);
+        lua_pushcclosure(L, f->func, f->name, 1);
+        lua_setfield(L, -2, f->name);
+    }
+    lua_setfield(L, -2, "character");
     lua_pop(L, 1);
 }
 
@@ -400,6 +426,7 @@ bool ViewerApp::initScene(const char* sceneName) {
             TE_LOG_WARN("sample", "script: '%s' loi: %s", m_scriptPath, m_script.lastError());
         }
     }
+    if (m_actorName && zonePhysics) loadCharacter();
     if (m_playerPrefab && m_playerPrefab[0] && zonePhysics) {
         char ppath[256];
         std::snprintf(ppath, sizeof(ppath), "scenes/%s", m_playerPrefab);
@@ -411,6 +438,16 @@ bool ViewerApp::initScene(const char* sceneName) {
             cd.player = true;
             m_player = m_world.createCharacter("player", cd, m_rig.target, m_rig.yaw + kPi);
             if (world::valid(m_player)) {
+                if (m_definition && pid == m_actor.driver) {
+                    auto& reg = m_world.registry();
+                    m_actorReady = m_equipment.init(m_renderer, m_res, reg.get<world::SceneInstance>(m_player).handle);
+                    reg.get<world::Locomotion>(m_player).controlled = m_actorReady;
+                    m_controller.playbackRate = m_animSpeed;
+                    for (u32 i = 0; i < m_actor.count; ++i) {
+                        const auto& it = m_actor.items[i];
+                        if (it.initial) m_equipment.equip(it.slot, it.part);
+                    }
+                }
                 m_autoRotate = false;
                 if (m_distScale <= 0.0f) m_rig.distance = 7.0f;
                 m_rig.pitch = 0.3f;
@@ -476,6 +513,10 @@ void ViewerApp::bindInput() {
     m_input.bindKey(Skill1, KeyCode::Num1);
     m_input.bindKey(Skill2, KeyCode::Num2);
     m_input.bindKey(Skill3, KeyCode::Num3);
+    m_input.bindKey(NextClothes, KeyCode::F6);
+    m_input.bindKey(NextHair, KeyCode::F7);
+    m_input.bindKey(NextWeapon, KeyCode::F8);
+    m_input.bindKey(NextAction, KeyCode::F9);
     m_input.bindTouch(OrbitX, InputSource::TouchDragX, -5.0f); // keo het chieu ngang ~ 290 do
     m_input.bindTouch(OrbitY, InputSource::TouchDragY, 3.0f);
     m_input.bindTouch(Zoom, InputSource::TouchPinch, 10.0f);      // pinch 10% ~ 1 nac lan chuot
@@ -597,6 +638,8 @@ void ViewerApp::shutdown() {
     m_net.shutdown();
     m_vfx.shutdown();
     m_ui.shutdown();
+    m_equipment.shutdown();
+    m_actorReady = false;
     m_world.shutdown(); // go NPC + scene entity khoi renderer (+ dung am thanh zone)
     if (m_audio.isInitialized())
         for (const VfxClip& c : m_vfxClips) m_audio.unloadClip(c.clip);
@@ -846,6 +889,7 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     m_rig.pan(m_input.axis(PanForward) * m_rig.distance * 0.02f, m_input.axis(PanRight) * m_rig.distance * 0.02f);
     if (m_ui.isInitialized()) m_ui.update(dt, width, height); // truoc script: su kien tap cua frame nay toi hook ui:*
     if (m_script.isInitialized()) m_script.update(dt); // hook "update" truoc world: lenh di chuyen ap dung frame nay
+    if (hasPlayer && m_actorReady) updateCharacter(dt);
     m_world.update(dt);
     if (m_net.isInitialized()) updateNet(dt); // sau world: gui vi tri du doan cua frame nay, dat entity tu xa
     if (m_remote.enabled()) updateRemote(dt);
@@ -1648,7 +1692,14 @@ void ViewerApp::NetBridge::onDespawn(framework::ReplicatedEntity& e) {
 }
 
 void ViewerApp::NetBridge::onState(framework::ReplicatedEntity& e) {
-    if (e.own || e.entity == ~0u) return;
+    if (e.own) {
+        if (e.hpMax > 0 && app->m_actorReady) {
+            if (e.hp <= 0) app->playAction("death", true);
+            else if (app->m_controller.state() == animation::State::Death) app->playAction("reset", true);
+        }
+        return;
+    }
+    if (e.entity == ~0u) return;
     const world::Entity ent = static_cast<world::Entity>(e.entity);
     world::Registry& reg = app->m_world.registry();
     if (!reg.valid(ent)) return;
@@ -1694,6 +1745,7 @@ void ViewerApp::NetBridge::onSkillResult(const proto::S2C_SkillResult& r) {
 }
 
 void ViewerApp::NetBridge::onCastStart(const framework::SkillDef& skill, u32 targetNetId, float3) {
+    app->playAction(skill.id == 1 ? "attack" : "skill", true);
     TE_LOG_INFO("sample", "combat: cast '%s' (%u) -> #%u", skill.name, skill.id, targetNetId);
 }
 
@@ -1706,6 +1758,7 @@ void ViewerApp::NetBridge::onHit(u32 casterNetId, u32 targetNetId, i32 damage, u
     float3 p{0, 0, 0};
     bool have = false;
     if (targetNetId == own && world::valid(app->m_player) && app->m_world.registry().valid(app->m_player)) {
+        app->playAction("hit", true);
         p = app->m_world.registry().get<world::LocalTransform>(app->m_player).position;
         have = true;
     } else if (const framework::ReplicatedEntity* e = app->m_mmo.replication().find(targetNetId)) {

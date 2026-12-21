@@ -1463,7 +1463,9 @@ bool SceneRenderer::parseScene(Scene& sc, Span<const u8> loaded) {
         cell.cx = scell.cx;
         cell.cz = scell.cz;
         cell.global = (scell.flags & SceneCellFlag_Global) != 0;
-        cell.alwaysDetail = cell.global || scell.hlodDistance <= 0.0f || scell.hlodCount == 0 || !m_cfg.hlod;
+        // Staged equipment has its own lifetime and moves between cells with its owner.
+        // A rigid socket mesh must be resident before the atomic swap, even if cooked with HLOD.
+        cell.alwaysDetail = !loaded.empty() || sc.link.driver.isValid() || cell.global || scell.hlodDistance <= 0.0f || scell.hlodCount == 0 || !m_cfg.hlod;
         cell.detail = cell.alwaysDetail && cell.level == 0;
         cell.showDetail = cell.detail;
         for (u32 i = 0; i < cell.count; ++i) {

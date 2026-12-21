@@ -21,6 +21,7 @@
 #include <te/ui/ui.h>
 #include <te/vfx/vfx.h>
 #include <te/world/input_map.h>
+#include <te/world/character_assembler.h>
 #include <te/world/world.h>
 
 // Input tho cua frame: host dua nguon co (desktop: keys; Android: touch), ViewerApp map sang hanh dong.
@@ -91,6 +92,12 @@ public:
     void setFovDeg(te::f32 deg) { m_fovDeg = deg; }
     // Nguoi choi: prefab "scenes/<prefab>" (mac dinh npc_duanyu1year) dat tai tam orbit, bam nen; camera theo sau;
     // click/cham xuong dat = di toi do (navmesh/<scene>). nullptr = tat. Can collision/navmesh cua zone trong pak.
+    void setCharacter(const char* name) { m_actorName = name; }
+    bool equipItem(const char* name);
+    bool clearSlot(const char* slot);
+    bool playAction(const char* name, bool interrupt);
+    const char* actorState() const;
+    bool setPlaybackRate(te::f32 rate);
     void setPlayer(const char* prefab) { m_playerPrefab = prefab; }
     // Tu dong ra lenh di toi (x,y,z) o frame 10 (kiem tra click-to-move khong can chuot).
     // Am thanh: bank "audio/<zone>" (BGM + moi truong + nguon dat) qua te::audio; false = khong mo thiet bi.
@@ -196,7 +203,7 @@ public:
 private:
     enum Action : te::u16 {
         OrbitX, OrbitY, Zoom, PanForward, PanRight, ToggleAutoRotate, ToggleWalk, NextAnim, Click,
-        CycleDebugView, ToggleHud, ToggleShapes, CycleTarget, Skill1, Skill2, Skill3
+        CycleDebugView, ToggleHud, ToggleShapes, CycleTarget, Skill1, Skill2, Skill3, NextClothes, NextHair, NextWeapon, NextAction
     };
     void drawHud(te::u32 width, te::u32 height, te::f32 dt);
     bool clickToMove(te::f32 px, te::f32 py, te::u32 width, te::u32 height);
@@ -282,6 +289,19 @@ private:
     bool m_crashTest = false;
     te::world::Entity m_camera = te::world::kNullEntity;
     te::world::Entity m_player = te::world::kNullEntity;
+    void loadCharacter();
+    void updateCharacter(te::f32 dt);
+    void cyclePart(te::world::PartSlot slot);
+    static void onCue(void*, te::animation::State, const te::animation::Marker&);
+    const char* m_actorName = nullptr;
+    char m_driverName[192]{};
+    te::resource::AssetId m_definition = 0;
+    te::u64 m_actorSerial = 0;
+    te::resource::character::Definition m_actor;
+    te::world::CharacterAssembler m_equipment;
+    te::animation::Controller m_controller;
+    te::u32 m_actionIndex = 0;
+    bool m_actorReady = false;
     const char* m_playerPrefab = "npc_duanyu1year";
     // --- mang (--server) ---
     struct NetBridge final : te::framework::IReplicationListener, te::framework::IMmoClientListener,

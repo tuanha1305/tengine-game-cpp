@@ -56,6 +56,12 @@ PosePlan Controller::tick(const Graph& graph, f32 dt, f32 speed, CueSink sink, v
         const bool looping = action.loop && m_action != State::Death;
         f32 until = m_actionPhase + step * rate(action);
         if (!looping) until = min(until, 1.0f);
+        if (action.rootMotion) {
+            p.motionClip = action.clip;
+            p.motionFrom = m_actionPhase;
+            p.motionTo = until;
+            p.motionLoop = looping;
+        }
         emit(action, m_action, m_actionPhase, until, m_enter, sink, user);
         m_enter = false;
         m_actionPhase = looping ? wrapTime(until, 1.0f, true) : until;

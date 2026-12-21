@@ -3,7 +3,7 @@
 # te_cooker ... --ui samples/20_town/ui --script samples/20_town/scripts (cung bo pak zones).
 set(_viewer ${CMAKE_SOURCE_DIR}/samples/10_scene_viewer)
 include_directories(${CMAKE_SOURCE_DIR}/samples/common ${_viewer} ${CMAKE_CURRENT_SOURCE_DIR})
-set(_srcs town_app.cpp town_app.h ${_viewer}/viewer_app.cpp ${_viewer}/viewer_app.h)
+set(_srcs town_app.cpp town_app.h ${_viewer}/viewer_app.cpp ${_viewer}/viewer_character.cpp ${_viewer}/viewer_app.h)
 if(TE_HOST_DESKTOP)
   te_add_executable(sample_20_town SOURCES ${_viewer}/main.cpp ${_srcs}
     DEPS te::framework te::world te::script te::vfx te::renderer te::resource te::rhi te::platform Luau.VM FOLDER "samples")

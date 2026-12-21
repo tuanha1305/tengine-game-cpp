@@ -144,6 +144,8 @@ struct State {
                 }
             }
             // setprop debug.tengine.hud 0 / debug.tengine.ui 0: tat HUD+hinh debug / UI (do GPU tung pass)
+            static char character[PROP_VALUE_MAX] = {};
+            if (__system_property_get("debug.tengine.character", character) > 0) app.setCharacter(character);
             char hudProp[PROP_VALUE_MAX] = {};
             if (__system_property_get("debug.tengine.hud", hudProp) > 0 && hudProp[0] == '0') {
                 app.setHud(false, false);

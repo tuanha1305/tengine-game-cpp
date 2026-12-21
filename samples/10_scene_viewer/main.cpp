@@ -127,6 +127,7 @@ int main(int argc, char** argv) {
     int vfxHalf = 0;
     f32 vfxBudget = 2.0f;
     bool hasGoto = false;
+    const char* character = nullptr;
     const char* player = "npc_duanyu1year";
     float3 target;
     const char* animName = nullptr;
@@ -177,6 +178,8 @@ int main(int argc, char** argv) {
             fovDeg = static_cast<f32>(std::atof(argv[++i]));
         } else if (std::strcmp(argv[i], "--goto") == 0 && i + 1 < argc) {
             hasGoto = std::sscanf(argv[++i], "%f,%f,%f", &gotoP.x, &gotoP.y, &gotoP.z) == 3;
+        } else if (std::strcmp(argv[i], "--character") == 0 && i + 1 < argc) {
+            character = argv[++i];
         } else if (std::strcmp(argv[i], "--player") == 0 && i + 1 < argc) {
             player = argv[++i];
         } else if (std::strcmp(argv[i], "--no-player") == 0) {
@@ -367,6 +370,7 @@ int main(int argc, char** argv) {
     if (hasEye) app.setEye(eye);
     app.setFovDeg(fovDeg);
     app.setPlayer(player);
+    if (player && character) app.setCharacter(character);
     if (hasGoto) app.setGoto(gotoP);
     app.setHud(hud, shapes);
     app.setAudio(audioOn);

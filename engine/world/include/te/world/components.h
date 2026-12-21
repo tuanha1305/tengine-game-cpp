@@ -106,6 +106,7 @@ struct Locomotion {
     f32 walkSpeed = 1.6f; // >= -> walk; >= runSpeed -> run (hysteresis 10%)
     f32 runSpeed = 3.5f;
     f32 blendSec = 0.2f;
+    bool controlled = false; // pose supplied by animation::Controller
     u8 state = 255; // 0 idle, 1 walk, 2 run; 255 = chua phat (update dau phat idle)
     f32 speed = 0.0f; // toc do ngang do duoc (m/s)
 };
