@@ -111,8 +111,8 @@ bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out,
     lodErr.push_back(0.0f);
     const usize triangles = idx.size() / 3;
     // docs/06 §7.6: static >= 300 tri (zone tham chieu: 279/292 vat trong khung < 2000 tri nen nguong cu khong co tac dung),
-    // skinned >= 3000.
-    const usize minTrianglesForLod = hasSkin ? 3000 : 300;
+    // Even small skinned meshes dominate the vertex cost when repeated across a crowded AOI.
+    const usize minTrianglesForLod = hasSkin ? 600 : 300;
     if (makeLods && lodMode == MeshLodMode::Decimate && triangles >= minTrianglesForLod) {
         // Tan la / card alpha test: giu tung cap tam giac (quad) theo hash chi so cap -> LOD1 1/2, LOD2 1/4 so quad.
         // Khong doi hinh dang card nen khong sliver; o xa + suong thi tan thua chap nhan duoc.
@@ -147,8 +147,10 @@ bool cookMesh(const ImportedPrimitive& prim, bool makeLods, MeshCookResult& out,
             }
             std::vector<u32> dst(prev.size());
             f32 err = 0.0f;
+            // Only terrain and other static pieces need locked borders between neighbouring cells.
+            const unsigned int flags = hasSkin ? 0u : static_cast<unsigned int>(meshopt_SimplifyLockBorder);
             const usize n = meshopt_simplify(dst.data(), prev.data(), prev.size(), &verts[0].pos.x, verts.size(),
-                                             sizeof(FatVertex), target, errors[l], meshopt_SimplifyLockBorder, &err);
+                                             sizeof(FatVertex), target, errors[l], flags, &err);
             if (n == 0 || n >= prev.size() * 85 / 100) {
                 break; // khong giam duoc nua
             }
@@ -343,6 +345,7 @@ u64 meshCookKey(const ImportedPrimitive& prim, bool makeLods, const SkinCookInfo
     k = hashVec(k, prim.uv0);
     k = hashVec(k, prim.uv1);
     k = hashVec(k, prim.colors);
+    if (!prim.joints.empty()) k = hashCombine(k, 3); // skinned LOD policy v3
     k = hashVec(k, prim.joints);
     k = hashVec(k, prim.weights);
     k = hashVec(k, prim.indices);

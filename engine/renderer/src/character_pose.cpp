@@ -188,7 +188,7 @@ void SceneRenderer::updateAttachments() {
             valid &= common;
             matched = true;
             s.world = target;
-            animation::computePalette(skel, s.world, s.model.span(), s.palette.span());
+            animation::computePalette(skel, float3x4::identity(), s.model.span(), s.palette.span());
             s.bounds = animation::jointBounds(s.world, s.model.span(), s.radius);
         }
         link.linked = matched && valid;

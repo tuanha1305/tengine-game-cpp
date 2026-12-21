@@ -143,6 +143,9 @@ struct SceneRenderStats {
     // thoi gian pose + palette CPU.
     u32 skins = 0, skinsAnimated = 0, skinnedDraws = 0, skeletons = 0, animations = 0;
     u32 skinsLod = 0, skinsFrozen = 0; // anim LOD: bo qua frame nay (xa) / dung han (rat xa)
+    // Count actor roots (equipment is folded into its owner), main pass only.
+    u32 actors = 0, actorsDrawn = 0, actorsCulled = 0, actorsHidden = 0, actorsDropped = 0;
+    u32 sharedPoses = 0, palettes = 0, paletteBytes = 0, boneLod = 0;
     u32 skinsHidden = 0;               // r.maxSkins: nhan vat skin xa hon N gan nhat -> khong animate/ve/do bong
     f64 animMs = 0;
     // Bong (roadmap 54): che do (0 blob, 1..2 CSM), so cascade ve, caster (instance) + draw trong pass bong, blob ve,
@@ -416,6 +419,7 @@ private:
         Attachment link;
         bool visible = true;
         bool controlled = false, hideMesh = false;
+        bool actorDrawn = false, actorDropped = false, actorCounted = false;
         animation::PosePlan plan;
         bool drawable() const { return visible && !hideMesh && (!link.driver.isValid() || link.linked); }
         resource::AssetId id = resource::kInvalidAssetId;
@@ -474,6 +478,10 @@ private:
         f32 radius = 0.0f;      // max skinRadius cua mesh dung skin nay
         f32 pendingDt = 0.0f;   // dt don lai khi bi anim LOD bo qua frame
         AABB bounds;            // hop joint + radius (frame nay)
+        u32 sharedWith = ~0u, jointBase = 0;
+        f32 sampledTime = 0;
+        bool reduced = false, probeReady = false;
+        Vector<u16> reducedMap{systemAllocator(), MemTag::Renderer};
         u32 paletteOffset = ~0u; // byte offset trong skinBuffer frame nay (~0u = chua ghi)
         bool hidden = false;     // r.maxSkins: ngoai N skin gan camera nhat frame nay
         float4 probe0{0, 0, 0, 0}, probe1{0, 0, 0, 0}; // probe tai vi tri instance (cap nhat moi frame)
@@ -597,6 +605,7 @@ private:
     u32 m_staticScene = ~0u; // slot scene cap bong tinh frame nay (~0u = khong)
     u32 m_skinStride = 0; // byte palette 1 skin instance trong UBO (align uniformBufferAlignment)
     f32 m_time = 0.0f, m_dt = 0.0f;
+    HashMap<u64, u32> m_poseCache;
     u32 m_skinFrame = 0; // dem frame cho anim LOD
     bool m_hasTime = false;
     rhi::SamplerHandle m_sampler, m_backdropSampler;

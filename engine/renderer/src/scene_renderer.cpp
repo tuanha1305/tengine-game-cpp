@@ -1570,7 +1570,7 @@ bool SceneRenderer::setSceneRoot(SceneHandle h, const float3x4& root) {
         if (!s.model.empty() && s.skeleton < m_skeletons.size() && m_skeletons[s.skeleton].alive) {
             const SkeletonView skel = SkeletonView::parse(m_skeletons[s.skeleton].blob.span());
             if (skel.valid() && skel.jointCount() == s.model.size()) {
-                animation::computePalette(skel, s.world, s.model.span(), s.palette.span());
+                // Palette is in model space and remains valid across root changes.
                 s.bounds = animation::jointBounds(s.world, s.model.span(), s.radius);
             }
         }
@@ -1952,7 +1952,7 @@ void SceneRenderer::activateRenderables(Scene& sc, u32 slot, Vector<u32>& pendin
                                {0, gm.posScale.y, 0, gm.posOffset.y},
                                {0, 0, gm.posScale.z, gm.posOffset.z}};
         if (skin != ~0u) {
-            // skinned: instance = dequant (bind pose), palette gom world * model * inverseBind
+            // Skinned vertices are dequantized before skinning. The instance root is applied last.
             out.world = dequant;
             out.normal = float3x4::identity();
             SkinInstance& si = m_skins[skin];
@@ -2654,13 +2654,15 @@ PipelineHandle SceneRenderer::getShadowPipeline(const GpuMaterial& mat, u32 vert
         {3, 1, Format::RGBA32_FLOAT, 0},  {4, 1, Format::RGBA32_FLOAT, 16},     {5, 1, Format::RGBA32_FLOAT, 32},
         {11, 0, Format::RGBA8_UINT, vertexStride >= 24 ? vertexStride - 8 : 16},
         {12, 0, Format::RGBA8_UNORM, vertexStride >= 24 ? vertexStride - 4 : 20},
+        {6, 1, Format::RGBA32_FLOAT, 48}, {7, 1, Format::RGBA32_FLOAT, 64},
+        {8, 1, Format::RGBA32_FLOAT, 80}, {15, 1, Format::RGBA32_FLOAT, 128},
     };
     const BindGroupLayoutHandle layouts[] = {m_shadowLayout, m_materialLayout, m_skinLayout};
     RenderPipelineDesc pd;
     pd.vertex = skinned ? m_vsShadowSkinned : m_vsShadow;
     pd.fragment = m_fsShadow;
     pd.vertexBindings = Span<const VertexBinding>(bindings, 2);
-    pd.vertexAttributes = Span<const VertexAttribute>(attrs, skinned ? 7u : 5u);
+    pd.vertexAttributes = Span<const VertexAttribute>(attrs, skinned ? 11u : 5u);
     pd.bindGroupLayouts = Span<const BindGroupLayoutHandle>(layouts, skinned ? 3u : 2u);
     pd.colorTargets = Span<const ColorTargetState>();
     pd.depthStencil.format = Format::D32_FLOAT;
@@ -3027,6 +3029,7 @@ void SceneRenderer::selectVisibleSkins() {
 }
 
 void SceneRenderer::updateSkins() {
+    m_stats.sharedPoses = m_stats.boneLod = 0;
     if (m_skins.empty()) {
         m_stats.skinsAnimated = m_stats.skinsLod = m_stats.skinsFrozen = m_stats.skinsHidden = 0;
         m_stats.animMs = 0;
@@ -3035,11 +3038,14 @@ void SceneRenderer::updateSkins() {
     Stopwatch sw;
     u32 animated = 0, lodSkipped = 0, frozen = 0, hidden = 0;
     ++m_skinFrame;
+    m_poseCache.clear();
     selectVisibleSkins();
     const u32 lodInterval = m_cfg.animLodInterval > 1 ? m_cfg.animLodInterval : 1u;
     for (usize i = 0; i < m_skins.size(); ++i) {
         SkinInstance& s = m_skins[i];
         s.paletteOffset = ~0u;
+        s.probeReady = false;
+        s.sharedWith = ~0u;
         if (!s.alive || m_scenes[s.scene].link.driver.isValid() || !m_scenes[s.scene].visible) continue;
         if (s.hidden) {
             ++hidden;
@@ -3052,6 +3058,8 @@ void SceneRenderer::updateSkins() {
         if (!skel.valid()) continue;
         const u32 n = skel.jointCount();
         const bool fresh = s.pose.size() != n;
+        const bool distant = m_hasCam && m_cfg.animLodDistance > 0 &&
+            distance(s.world.translation(), m_camPos) > m_cfg.animLodDistance;
         // anim LOD: da co pose + khong doi clip -> xa thi thua frame, rat xa thi dung
         if (!fresh && m_hasCam && s.animSerial == sc.animSerial && s.blendT >= 1.0f) {
             const float3 q = s.bounds.isValid() ? min(max(m_camPos, s.bounds.min), s.bounds.max) : s.world.translation();
@@ -3095,6 +3103,18 @@ void SceneRenderer::updateSkins() {
                 if (clip.valid()) {
                     s.clipIndex = *ci;
                     animation::buildTrackMap(clip, skel, s.trackMap);
+                    s.reducedMap.resize(s.trackMap.size());
+                    for (usize t = 0; t < s.trackMap.size(); ++t) {
+                        const u16 j = s.trackMap[t];
+                        s.reducedMap[t] = j;
+                        if (j >= n) continue;
+                        // Secondary joints keep their local bind transform and follow their parent at distance.
+                        const auto offset = skel.joints()[j].nameOffset;
+                        const char* name = skel.jointName(skel.joints()[j]);
+                        if (offset >= skel.header->stringsSize || !std::memchr(name, 0, skel.header->stringsSize - offset)) continue;
+                        if (std::strstr(name, "Finger") || std::strstr(name, "Hair") || std::strstr(name, "Cloth") ||
+                            std::strstr(name, "QunBai")) s.reducedMap[t] = kSkeletonNoParent;
+                    }
                 }
             }
         }
@@ -3106,8 +3126,25 @@ void SceneRenderer::updateSkins() {
         } else if (s.clipIndex != ~0u && m_animations[s.clipIndex].alive) {
             const AnimationView clip = AnimationView::parse(m_animations[s.clipIndex].blob.span());
             if (clip.valid()) {
-                animation::sampleClip(clip, s.trackMap.span(), animation::wrapTime(s.time, clip.header->duration, s.loop),
-                                      s.pose.span());
+                s.sampledTime = animation::wrapTime(s.time, clip.header->duration, s.loop);
+                s.reduced = distant && !sc.link.driver.isValid();
+                if (s.reduced) ++m_stats.boneLod;
+                if (s.blendT >= 1.0f) {
+                    const u64 key = hashCombine(hashCombine(s.clipId, s.skeleton), hashBytes(&s.sampledTime, sizeof(f32)));
+                    if (const auto* other = m_poseCache.find(key)) {
+                        const auto& src = m_skins[*other];
+                        if (src.clipId == s.clipId && src.skeleton == s.skeleton && src.sampledTime == s.sampledTime &&
+                            src.reduced == s.reduced) {
+                            s.sharedWith = *other;
+                            std::memcpy(s.pose.data(), src.pose.data(), n * sizeof(animation::JointPose));
+                            std::memcpy(s.model.data(), src.model.data(), n * sizeof(float3x4));
+                            std::memcpy(s.palette.data(), src.palette.data(), n * sizeof(float3x4));
+                            ++m_stats.sharedPoses;
+                        }
+                    } else m_poseCache.insert(key, static_cast<u32>(i));
+                }
+                if (s.sharedWith == ~0u)
+                    animation::sampleClip(clip, s.reduced ? s.reducedMap.span() : s.trackMap.span(), s.sampledTime, s.pose.span());
                 ++animated;
             }
         } else if (s.clipId != kInvalidAssetId) {
@@ -3121,8 +3158,10 @@ void SceneRenderer::updateSkins() {
                 animation::blendPose(s.prevPose.span(), s.pose.span(), s.blendT, s.pose.span());
             }
         }
-        animation::computeModel(skel, s.pose.span(), s.model.span());
-        animation::computePalette(skel, s.world, s.model.span(), s.palette.span());
+        if (s.sharedWith == ~0u) {
+            animation::computeModel(skel, s.pose.span(), s.model.span());
+            animation::computePalette(skel, kIdentity3x4, s.model.span(), s.palette.span());
+        }
         s.bounds = animation::jointBounds(s.world, s.model.span(), s.radius);
     }
     updateAttachments();
@@ -3425,29 +3464,48 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     auto* inst = reinterpret_cast<InstanceData*>(m_instanceScratch.data());
     // palette skin: ghi 1 lan moi skin instance duoc ve frame nay (pass chinh hoac pass bong); probe tai chan skin
     const u32 maxSkins = m_cfg.maxSkinnedInstancesPerFrame;
-    u32 skinCount = 0, probed = 0;
+    u32 skinCount = 0, probed = 0, blocks = 0, used = kSkeletonMaxJoints;
+    m_stats.paletteBytes = 0;
+    for (auto& sc : m_scenes) sc.actorDrawn = sc.actorDropped = sc.actorCounted = false;
+    auto actorOf = [&](const Renderable& r) -> Scene& {
+        auto& sc = m_scenes[r.scene];
+        if (Scene* driver = sceneOf(sc.link.driver)) return *driver;
+        return sc;
+    };
     u8* skinMap = nullptr;
     auto paletteOf = [&](const Renderable& r, u32& skinOffset) -> bool {
         skinOffset = ~0u;
         if (r.skin == ~0u) return true;
         SkinInstance& si = m_skins[r.skin];
         if (si.paletteOffset == ~0u) {
-            if (skinCount >= maxSkins || si.palette.empty()) {
-                return false; // het cho / chua co pose -> bo frame nay
-            }
-            if (!skinMap) {
-                skinMap = static_cast<u8*>(dev->mapBuffer(slot.skinBuffer));
-            }
-            si.paletteOffset = skinCount++ * m_skinStride;
-            const usize bytes = si.palette.size() * sizeof(float3x4);
-            std::memcpy(skinMap + si.paletteOffset, si.palette.data(), bytes < m_skinStride ? bytes : static_cast<usize>(m_skinStride));
-            if (probesOn) {
-                float3 q = si.world.translation();
-                if (si.bounds.isValid()) q.y = si.bounds.min.y + 1.0f;
-                if (!sampleProbe(q, si.probe0, si.probe1)) {
-                    si.probe0 = float4(0, 0, 0, 0);
-                    si.probe1 = float4(0, 0, 0, 0);
+            auto& src = si.sharedWith != ~0u ? m_skins[si.sharedWith] : si;
+            if (src.paletteOffset == ~0u) {
+                if (skinCount >= maxSkins || src.palette.empty()) return false;
+                if (!skinMap) skinMap = static_cast<u8*>(dev->mapBuffer(slot.skinBuffer));
+                // Keep the existing 160-joint binding range. Small palettes share one dynamic offset.
+                const u32 joints = static_cast<u32>(src.palette.size());
+                if (used + joints > kSkeletonMaxJoints) {
+                    ++blocks;
+                    used = 0;
                 }
+                ++skinCount;
+                src.paletteOffset = (blocks - 1) * m_skinStride;
+                src.jointBase = used;
+                const u32 bytes = joints * static_cast<u32>(sizeof(float3x4));
+                std::memcpy(skinMap + src.paletteOffset + used * sizeof(float3x4), src.palette.data(), bytes);
+                used += joints;
+                m_stats.paletteBytes += bytes;
+            }
+            si.paletteOffset = src.paletteOffset;
+            si.jointBase = src.jointBase;
+        }
+        if (probesOn && !si.probeReady) {
+            si.probeReady = true;
+            float3 q = si.world.translation();
+            if (si.bounds.isValid()) q.y = si.bounds.min.y + 1.0f;
+            if (!sampleProbe(q, si.probe0, si.probe1)) {
+                si.probe0 = float4(0, 0, 0, 0);
+                si.probe1 = float4(0, 0, 0, 0);
             }
         }
         skinOffset = si.paletteOffset;
@@ -3475,6 +3533,9 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         }
         d.lightmapST = r.lightmapST;
         if (r.skin != ~0u) {
+            const auto& skin = m_skins[r.skin];
+            for (u32 j = 0; j < 3; ++j) d.normal[j] = skin.world.r[j];
+            d.lightmapST = float4(static_cast<f32>(skin.jointBase), static_cast<f32>(lod), r.hlod ? 1.0f : 0.0f, 0);
             d.probe0 = m_skins[r.skin].probe0;
             d.probe1 = m_skins[r.skin].probe1;
         } else {
@@ -3484,24 +3545,44 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
         probed += d.probe1.w > 0.5f ? 1u : 0u;
     };
     auto pushBatch = [&](Vector<Batch>& list, const Renderable& r, u32 lod, u32 skinOffset) {
-        if (!list.empty() && skinOffset == ~0u) {
+        if (!list.empty()) {
             Batch& b = list[list.size() - 1];
-            if (b.mesh == r.mesh && b.material == r.material && b.lod == lod && b.sky == r.sky && b.skinOffset == ~0u) {
+            if (b.mesh == r.mesh && b.material == r.material && b.lod == lod && b.sky == r.sky && b.skinOffset == skinOffset) {
                 ++b.instanceCount;
                 return;
             }
         }
         list.pushBack(Batch{instanceCount, 1, r.mesh, r.material, lod, r.sky, skinOffset});
     };
-    for (usize i = 0; i < m_items.size() && instanceCount < maxInst; ++i) {
+    for (usize i = 0; i < m_items.size(); ++i) {
         const DrawItem& it = m_items[i];
         const Renderable& r = m_renderables[it.renderable];
+        if (instanceCount >= maxInst) {
+            if (r.skin != ~0u) actorOf(r).actorDropped = true;
+            continue;
+        }
         u32 skinOffset;
-        if (!paletteOf(r, skinOffset)) continue;
+        if (!paletteOf(r, skinOffset)) {
+            actorOf(r).actorDropped = true;
+            continue;
+        }
+        if (r.skin != ~0u) actorOf(r).actorDrawn = true;
         pushBatch(batches, r, it.lod, skinOffset);
         writeInstance(r, it.lod);
     }
     const u32 mainInstances = instanceCount;
+    m_stats.actors = m_stats.actorsDrawn = m_stats.actorsHidden = m_stats.actorsDropped = 0;
+    for (const auto& s : m_skins) {
+        if (!s.alive) continue;
+        auto& scene = m_scenes[s.scene];
+        if (scene.link.driver.isValid() || !scene.visible || scene.actorCounted) continue;
+        scene.actorCounted = true;
+        ++m_stats.actors;
+        if (scene.actorDrawn) ++m_stats.actorsDrawn;
+        else if (s.hidden) ++m_stats.actorsHidden;
+        else if (scene.actorDropped) ++m_stats.actorsDropped;
+    }
+    m_stats.actorsCulled = m_stats.actors - m_stats.actorsDrawn - m_stats.actorsHidden - m_stats.actorsDropped;
     u32 casterCount = 0;
     for (u32 k = 0; k < cascadeCount; ++k) {
         for (usize i = 0; i < m_casters[k].size() && instanceCount < maxInst; ++i) {
@@ -3767,6 +3848,7 @@ void SceneRenderer::render(const SceneRenderTarget& rt, const SceneCamera& cam, 
     m_stats.prepassDraws = prepassDraws;
     m_stats.skyDraws = skyDraws;
     m_stats.skinnedDraws = skinnedDraws;
+    m_stats.palettes = skinCount;
     m_stats.instances = mainInstances;
     m_stats.triangles = tris;
     m_stats.shadowMode = static_cast<u32>(shadowMode);

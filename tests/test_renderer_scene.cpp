@@ -912,6 +912,41 @@ TEST_CASE("renderer: addScene(id, root) - node, bounds va skin doi theo root; an
     res.shutdown();
 }
 
+TEST_CASE("renderer: crowd shares poses and packs different phases into one instanced draw") {
+    Fixture f;
+    ResourceSystem res;
+    REQUIRE(res.init({}));
+    REQUIRE(res.mountPakFromMemory(f.pakBytes.span()) == 0);
+    renderer::SceneRenderer r;
+    renderer::SceneRendererConfig cfg;
+    cfg.framesInFlight = 2;
+    REQUIRE(r.init(f.dev, &res, cfg));
+    const auto id = makeAssetId("scenes/skin");
+    const auto clip = makeAssetId("animations/spin");
+    for (u32 i = 0; i < 6; ++i) {
+        auto root = float3x4::identity();
+        root.r[0].w = i == 5 ? 100.0f : 0.25f * static_cast<f32>(i);
+        const auto h = r.addScene(id, root);
+        REQUIRE(h.isValid());
+        r.playAnimation(h, clip, true, i == 2 ? 0.5f : 1.0f, 0.0f);
+    }
+    r.waitScene();
+    f.renderFrameAt(r, float3(0, 1, 8), float3(0, 1, 0), 0.0f);
+    f.renderFrameAt(r, float3(0, 1, 8), float3(0, 1, 0), 0.1f);
+    const auto& s = r.stats();
+    CHECK(s.actors == 6);
+    CHECK(s.actorsDrawn == 5);
+    CHECK(s.actorsCulled == 1);
+    CHECK(s.actorsHidden == 0);
+    CHECK(s.actorsDropped == 0);
+    CHECK(s.skinnedDraws == 1);
+    CHECK(s.sharedPoses >= 3);
+    CHECK(s.palettes == 2);
+    CHECK(s.paletteBytes == 4 * sizeof(float3x4));
+    r.shutdown();
+    res.shutdown();
+}
+
 TEST_CASE("renderer: modular actor with shared pose, socket swap, failure fallback and teardown") {
     Fixture f;
     ResourceSystem res;

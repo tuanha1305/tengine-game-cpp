@@ -806,6 +806,8 @@ void ViewerApp::render(u32 width, u32 height, f32 dt, f32 timeSec, const ViewerF
     }
     // input tho -> hanh dong -> OrbitRig -> LocalTransform camera entity -> world update -> SceneCamera
     m_input.update(keys, in.touch, static_cast<f32>(width), static_cast<f32>(height));
+    const f32 frameMs = dt * 1000.0f;
+    m_frameMsSmooth = m_frameMsSmooth <= 0.0f ? frameMs : m_frameMsSmooth * 0.95f + frameMs * 0.05f;
     ++m_frame;
     // UI nhan con tro truoc (chuot trai / ngon cham dau); khi UI giu con tro thi bo qua click/tap cua scene
     bool uiCaptured = false;
@@ -1198,8 +1200,6 @@ void ViewerApp::refreshEnvironment() {
 
 void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
     using renderer::DebugDraw;
-    const f32 frameMs = dt * 1000.0f;
-    m_frameMsSmooth = m_frameMsSmooth <= 0.0f ? frameMs : m_frameMsSmooth * 0.95f + frameMs * 0.05f;
     const bool hasPlayer = world::valid(m_player) && m_world.registry().valid(m_player);
     if (m_combat.isInitialized()) drawCombat(width, height, dt);
     if (m_debugShapes && hasPlayer) {
@@ -1352,6 +1352,11 @@ void ViewerApp::drawHud(u32 width, u32 height, f32 dt) {
 void ViewerApp::logStats() const {
     const renderer::SceneRenderStats& s = m_renderer.stats();
     const DeviceStats& d = m_dev->stats();
+    TE_LOG_INFO("actors", "frame=%u ms=%.2f total=%u drawn=%u culled=%u hidden=%u dropped=%u shared=%u "
+                "palettes=%u bytes=%u boneLod=%u draws=%u rss=%.1fMB",
+                m_frame, static_cast<double>(m_frameMsSmooth), s.actors, s.actorsDrawn, s.actorsCulled,
+                s.actorsHidden, s.actorsDropped, s.sharedPoses, s.palettes, s.paletteBytes, s.boneLod, s.skinnedDraws,
+                static_cast<double>(platform::queryProcessResidentBytes()) / 1e6);
     char playerText[400] = "";
     if (world::valid(m_player) && m_world.registry().valid(m_player)) {
         const float3 p = m_world.registry().get<world::LocalTransform>(m_player).position;
