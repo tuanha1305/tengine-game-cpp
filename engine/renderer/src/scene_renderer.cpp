@@ -2514,9 +2514,12 @@ static u32 sceneVertexAttributes(u32 vertexStride, u32 meshFlags, bool skinned, 
         {11, 0, Format::RGBA8_UINT, vertexStride >= 24 ? vertexStride - 8 : 16},
         {12, 0, Format::RGBA8_UNORM, vertexStride >= 24 ? vertexStride - 4 : 20},
     };
-    const u32 n = skinned ? 16u : 14u;
-    for (u32 i = 0; i < n; ++i) out[i] = attrs[i];
-    return n;
+    // The skinned variant consumes joints and weights instead of the static UV1 and color.
+    for (u32 i = 0; i < 11; ++i) out[i] = attrs[i];
+    out[11] = attrs[skinned ? 14 : 11];
+    out[12] = attrs[skinned ? 15 : 12];
+    out[13] = attrs[13];
+    return 14;
 }
 
 static u32 vertexLayoutKeyBits(u32 meshFlags) {
