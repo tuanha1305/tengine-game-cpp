@@ -209,7 +209,7 @@ public:
     bool hasScene() const noexcept { return m_stats.scenes != 0; }
     TE_API bool isSceneReady() const noexcept;              // moi scene da xong
     TE_API bool isSceneReady(SceneHandle h) const noexcept; // scene nay xong (false neu handle sai)
-    const AABB& sceneBounds() const noexcept { return m_sceneBounds; } // hop cua moi scene
+    const AABB& sceneBounds() const noexcept { if (m_boundsDirty) recomputeBounds(); return m_sceneBounds; } // hop cua moi scene
     TE_API AABB sceneBounds(SceneHandle h) const noexcept;
     // Asset ZoneEnv cua scene (SceneHeader::environment; kInvalidAssetId = khong co / scene chua nap)
     TE_API resource::AssetId sceneEnvironment(SceneHandle h) const noexcept;
@@ -371,6 +371,7 @@ private:
         resource::MaterialHeader header;
     };
     struct PendingRenderable { // ban ghi renderable cua scene (giu suot doi scene de cell vao/ra chi tiet)
+        u32 liveIndex = ~0u;
         u32 node = 0, flags = 0;
         resource::AssetId mesh, material;
         resource::AssetId skeleton = resource::kInvalidAssetId; // SceneRenderableFlag_Skinned
@@ -435,6 +436,7 @@ private:
         Stopwatch sw;
         Vector<float3x4> nodeWorld;
         Vector<PendingRenderable> records;
+        Vector<u32> skinIndices;
         Vector<u32> pending; // record muc scene (global + HLOD + cell luon chi tiet) cho mesh + material
         Vector<Cell> cells;
         Vector<resource::AssetId> wantMeshes, wantMaterials; // asset scene giu ref (1 lan/id)
@@ -546,7 +548,8 @@ private:
     void reloadScene(u32 slot);
     bool takeStale(resource::AssetId id, resource::AssetType type); // true: ket qua cu, da yeu cau lai
     void dropPendingMaterialRefs(const PendingMaterial& pm);
-    void recomputeBounds();
+    void eraseRenderable(usize index);
+    TE_API void recomputeBounds() const noexcept;
     Scene* sceneOf(SceneHandle h) noexcept;
     const Scene* sceneOf(SceneHandle h) const noexcept;
 
@@ -637,7 +640,8 @@ private:
     Vector<Renderable> m_renderables;
     Vector<DrawItem> m_items; // visible, da sort
     Vector<u8> m_instanceScratch;
-    AABB m_sceneBounds;
+    mutable AABB m_sceneBounds;
+    mutable bool m_boundsDirty = false;
 
     // trang thai nap (dung chung moi scene)
     Vector<PendingMaterial> m_pendingMaterials;

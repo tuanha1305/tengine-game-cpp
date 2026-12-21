@@ -44,7 +44,7 @@ namespace te::renderer {
 
 // r.debugView: 0 tat, 1 normal, 2 albedo, 3 uv, 4 chi anh sang, 5 LOD, 6 HLOD proxy, 7 bong, 8 probe (scene.frag)
 static CVarInt g_cvDebugView("r.debugView", 0, "Debug view cua SceneRenderer (0 tat, 1 normal, 2 albedo, 3 uv, 4 anh sang, 5 LOD, 6 HLOD, 7 bong, 8 probe)", CVar_Cheat);
-// Bong (roadmap 54, docs/03 §4): tier Low = blob duoi chan skin; Mid = CSM 1 cascade chi caster dong + bong tinh bake;
+// Bong (roadmap 54, docs/03 Â§4): tier Low = blob duoi chan skin; Mid = CSM 1 cascade chi caster dong + bong tinh bake;
 // High = CSM 2 cascade, caster tinh gan cung do bong.
 static CVarInt g_cvShadow("r.shadow", 2, "Bong dong: 0 blob, 1 CSM 1 cascade (caster dong), 2 CSM 2 cascade (+ caster tinh)", CVar_Tier);
 static CVarInt g_cvShadowRes("r.shadowRes", 1024, "Canh moi cascade (texel)", CVar_Tier);
@@ -1217,7 +1217,7 @@ void SceneRenderer::setCellDetail(Scene& sc, u32 slot, u32 cellIdx, bool on) {
     for (usize i = 0; i < m_renderables.size();) {
         const Renderable& r = m_renderables[i];
         if (r.scene == slot && r.cell == cellIdx && !r.hlod) {
-            m_renderables.eraseSwap(i);
+            eraseRenderable(i);
         } else {
             ++i;
         }
@@ -1245,7 +1245,7 @@ void SceneRenderer::setCellProxy(Scene& sc, u32 slot, u32 cellIdx, bool on) {
     for (usize i = 0; i < m_renderables.size();) {
         const Renderable& r = m_renderables[i];
         if (r.scene == slot && r.cell == cellIdx && r.hlod) {
-            m_renderables.eraseSwap(i);
+            eraseRenderable(i);
         } else {
             ++i;
         }
@@ -1527,7 +1527,6 @@ bool SceneRenderer::setSceneRoot(SceneHandle h, const float3x4& root) {
         return false;
     }
     Scene& sc = *scp;
-    const u32 slot = (h.value & 0xFFFFu) - 1u;
     const float3x4 delta = root * inverse(sc.root);
     sc.root = root;
     for (usize i = 0; i < sc.nodeWorld.size(); ++i) {
@@ -1546,40 +1545,26 @@ bool SceneRenderer::setSceneRoot(SceneHandle h, const float3x4& root) {
         sc.pvs.clear(); // PVS tinh trong luoi goc scene
         sc.pvsStride = 0;
     }
-    for (usize i = 0; i < m_renderables.size(); ++i) {
-        Renderable& r = m_renderables[i];
-        if (r.scene != slot) {
-            continue;
-        }
+    // A moving actor touches its own joints and meshes only. Keep the actor's pose in
+    // model space, including when the animation update was skipped by distance LOD.
+    for (u32 idx : sc.skinIndices) {
+        SkinInstance& skin = m_skins[idx];
+        skin.world = root;
+        if (!skin.model.empty()) skin.bounds = animation::jointBounds(root, skin.model.span(), skin.radius);
+    }
+    for (const auto& p : sc.records) {
+        if (p.liveIndex == ~0u) continue;
+        Renderable& r = m_renderables[p.liveIndex];
         if (r.skin == ~0u) {
             r.world = delta * r.world;
-            if (r.record < sc.records.size()) {
-                r.normal = normalMatrix(sc.nodeWorld[sc.records[r.record].node]);
-                r.bounds = sc.records[r.record].bounds;
-            } else {
-                r.bounds = transform(delta, r.bounds);
-            }
+            r.normal = normalMatrix(sc.nodeWorld[p.node]);
+            r.bounds = p.bounds;
             if (!r.sky) assignProbe(r);
+        } else if (m_skins[r.skin].bounds.isValid()) {
+            r.bounds = m_skins[r.skin].bounds;
         }
     }
-    for (usize i = 0; i < m_skins.size(); ++i) {
-        SkinInstance& s = m_skins[i];
-        if (!s.alive || s.scene != slot) continue;
-        s.world = root;
-        // da co pose: palette + bounds theo root moi ngay (skin bi LOD/dong bang van ve dung cho, cull dung hop)
-        if (!s.model.empty() && s.skeleton < m_skeletons.size() && m_skeletons[s.skeleton].alive) {
-            const SkeletonView skel = SkeletonView::parse(m_skeletons[s.skeleton].blob.span());
-            if (skel.valid() && skel.jointCount() == s.model.size()) {
-                // Palette is in model space and remains valid across root changes.
-                s.bounds = animation::jointBounds(s.world, s.model.span(), s.radius);
-            }
-        }
-    }
-    for (usize i = 0; i < m_renderables.size(); ++i) {
-        Renderable& r = m_renderables[i];
-        if (r.scene == slot && r.skin != ~0u && m_skins[r.skin].bounds.isValid()) r.bounds = m_skins[r.skin].bounds;
-    }
-    recomputeBounds();
+    m_boundsDirty = true;
     return true;
 }
 
@@ -1972,6 +1957,7 @@ void SceneRenderer::activateRenderables(Scene& sc, u32 slot, Vector<u32>& pendin
         if (skin == ~0u && !out.sky) {
             assignProbe(out);
         }
+        sc.records[out.record].liveIndex = static_cast<u32>(m_renderables.size());
         m_renderables.pushBack(out);
         ++sc.renderables;
         pending.eraseSwap(i);
@@ -2040,7 +2026,18 @@ void SceneRenderer::releaseSceneRefs(Scene& sc) {
     }
 }
 
-void SceneRenderer::recomputeBounds() {
+void SceneRenderer::eraseRenderable(usize index) {
+    const Renderable& removed = m_renderables[index];
+    m_scenes[removed.scene].records[removed.record].liveIndex = ~0u;
+    m_renderables.eraseSwap(index);
+    if (index < m_renderables.size()) {
+        const Renderable& moved = m_renderables[index];
+        m_scenes[moved.scene].records[moved.record].liveIndex = static_cast<u32>(index);
+    }
+}
+
+void SceneRenderer::recomputeBounds() const noexcept {
+    m_boundsDirty = false;
     m_sceneBounds = AABB();
     for (usize s = 0; s < m_scenes.size(); ++s) {
         if (m_scenes[s].alive) {
@@ -2103,7 +2100,7 @@ void SceneRenderer::reloadScene(u32 slot) {
     Scene& sc = m_scenes[slot];
     for (usize i = 0; i < m_renderables.size();) {
         if (m_renderables[i].scene == slot) {
-            m_renderables.eraseSwap(i);
+            eraseRenderable(i);
         } else {
             ++i;
         }
@@ -2227,7 +2224,7 @@ void SceneRenderer::applyAssetChanges() {
         Scene& sc = m_scenes[affected[i]];
         for (usize r = 0; r < m_renderables.size();) {
             if (m_renderables[r].scene == affected[i]) {
-                m_renderables.eraseSwap(r);
+                eraseRenderable(r);
             } else {
                 ++r;
             }
@@ -2365,7 +2362,7 @@ void SceneRenderer::removeScene(SceneHandle h) {
     const u32 slot = static_cast<u32>(sc - m_scenes.data());
     for (usize i = 0; i < m_renderables.size();) {
         if (m_renderables[i].scene == slot) {
-            m_renderables.eraseSwap(i);
+            eraseRenderable(i);
         } else {
             ++i;
         }
@@ -2967,6 +2964,7 @@ u32 SceneRenderer::findOrCreateSkin(u32 slot, u32 node, u32 skeletonIdx) {
     s.scene = slot;
     s.node = node;
     s.skeleton = skeletonIdx;
+    m_scenes[slot].skinIndices.pushBack(idx);
     s.world = m_scenes[slot].root;
     s.animSerial = m_scenes[slot].animSerial - 1u; // khac -> updateSkins nhan clip cua scene ngay
     ++m_stats.skins;
@@ -2974,6 +2972,7 @@ u32 SceneRenderer::findOrCreateSkin(u32 slot, u32 node, u32 skeletonIdx) {
 }
 
 void SceneRenderer::releaseSkins(u32 slot) {
+    m_scenes[slot].skinIndices.clear();
     for (usize i = 0; i < m_skins.size(); ++i) {
         SkinInstance& s = m_skins[i];
         if (s.alive && s.scene == slot) {

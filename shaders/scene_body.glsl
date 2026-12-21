@@ -421,7 +421,7 @@ void main() {
                 if (material.params2.y > 0.5) mask = texture(sampler2D(uMask, uSampler), vUv1).r;
             }
             bake = 0.60 + lit * 0.86 + 0.115 * mask;
-            if (material.params5.x > 0.5) {
+            if (frame.env0.y > 0.0 && material.params5.x > 0.5) {
                 // Bake thu hai (SECOND_BAKE: trang lightmap dem cua Unity): other = .36 + lit*1.55 (+ .115*mask), tron theo night
                 mediump vec3 litNight = texture(sampler2D(uNightLit, uSampler), vUv1).rgb;
                 mediump vec3 other = 0.36 + litNight * 1.55;
@@ -446,7 +446,7 @@ void main() {
             mediump vec3 diffuse = base * (irr + max(0.0, dot(n, key)));
             mediump float spec = pow(max(0.0, dot(normalize(eye + key), n)), material.tiling.w);
             mediump vec3 g = diffuse + spec * albedo.a * material.params4.rgb * irr;
-            if (material.params2.z > 0.5) {
+            if (frame.env0.y > 0.0 && material.params2.z > 0.5) {
                 g += linearToSrgb(texture(sampler2D(uGlow, uSampler), vUv).rgb * frame.env0.y * vec3(2.0, 0.83, 0.24));
             }
             float dist = length(vWorldPos - frame.cameraPos.xyz);
@@ -454,7 +454,7 @@ void main() {
             color = srgbToLinear(clamp(g, 0.0, 1.0));
         } else {
             color = albedo.rgb * bake * (ambient + frame.envSun.rgb * (0.28 + 0.72 * incidence) * vis);
-            if (material.params2.z > 0.5) {
+            if (frame.env0.y > 0.0 && material.params2.z > 0.5) {
                 color += texture(sampler2D(uGlow, uSampler), vUv).rgb * frame.env0.y * vec3(2.0, 0.83, 0.24);
             }
             color = fogMix(color);
