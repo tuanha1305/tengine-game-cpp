@@ -994,6 +994,15 @@ TEST_CASE("renderer: modular actor with shared pose, socket swap, failure fallba
     REQUIRE(r.setPosePlan(h, p));
     pump();
     CHECK(approxEqual(r.sceneRoot(weapon).translation(), float3(0, 1, 0), 0.001f));
+    r.setSceneVisible(h, false);
+    REQUIRE(actor.equip(Slot::Accessory, item));
+    pump();
+    pump();
+    CHECK(actor.pending(Slot::Accessory));
+    CHECK(actor.failures() == 0);
+    r.setSceneVisible(h, true);
+    pump();
+    CHECK(r.partReady(actor.equipped(Slot::Accessory)));
     item.socket = fnv1a64("missing");
     REQUIRE(actor.equip(Slot::Weapon, item));
     pump();

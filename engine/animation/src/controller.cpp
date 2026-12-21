@@ -35,12 +35,17 @@ bool Controller::play(const Graph& graph, State action, bool interrupt) noexcept
 
 PosePlan Controller::tick(const Graph& graph, f32 dt, f32 speed, CueSink sink, void* user) noexcept {
     PosePlan p;
+    for (u32 i = 0; i < kStates; ++i) p.prefetch[i] = graph.motions[i].clip;
     const f32 step = dt > 0 && playbackRate > 0 ? dt * playbackRate : 0;
     const f32 walk = max(0.001f, graph.walkSpeed);
     const f32 run = max(walk + 0.001f, graph.runSpeed);
-    const State a = speed > walk ? State::Walk : State::Idle;
-    const State b = speed > walk ? State::Run : State::Walk;
-    p.mix = clamp(speed > walk ? (speed - walk) / (run - walk) : speed / walk, 0.0f, 1.0f);
+    const bool hasWalk = graph.get(State::Walk).clip != 0;
+    const bool hasRun = graph.get(State::Run).clip != 0;
+    const bool fast = hasWalk && hasRun && speed > walk;
+    const State a = fast ? State::Walk : State::Idle;
+    const State b = fast || (!hasWalk && hasRun) ? State::Run : hasWalk ? State::Walk : State::Idle;
+    const f32 threshold = hasWalk ? walk : run;
+    p.mix = clamp(fast ? (speed - walk) / (run - walk) : speed / threshold, 0.0f, 1.0f);
     const Motion& ma = graph.get(a);
     const Motion& mb = graph.get(b);
     p.base = ma.clip ? ma.clip : graph.get(State::Idle).clip;

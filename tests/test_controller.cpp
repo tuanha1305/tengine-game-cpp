@@ -35,6 +35,19 @@ using namespace te;
 using namespace te::animation;
 using namespace te::resource;
 
+TEST_CASE("controller: two point locomotion on a rig without a walk cycle") {
+    Graph graph;
+    graph.motions[0].clip = 1;
+    graph.motions[2].clip = 2;
+    graph.motions[3].clip = 3;
+    Controller c;
+    const auto p = c.tick(graph, 0.01f, graph.runSpeed * 0.5f);
+    CHECK(p.base == 1);
+    CHECK(p.next == 2);
+    CHECK(p.mix == doctest::Approx(0.5));
+    CHECK(p.prefetch[3] == 3);
+}
+
 TEST_CASE("controller: gait phase, cue boundaries, interruptions and death") {
     Graph graph;
     for (u32 i = 0; i < kStates; ++i) graph.motions[i].clip = i + 1;

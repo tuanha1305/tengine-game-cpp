@@ -11,14 +11,18 @@ bool SceneRenderer::setPosePlan(SceneHandle h, const animation::PosePlan& plan) 
         ++sc->animSerial;
         sc->clipBlendSec = plan.crossfade;
     }
-    if (!sc->controlled || old.base != plan.base || old.next != plan.next || old.action != plan.action) {
+    if (!sc->controlled || std::memcmp(old.prefetch, plan.prefetch, sizeof(plan.prefetch)) ||
+        (!plan.prefetch[0] && (old.base != plan.base || old.next != plan.next || old.action != plan.action))) {
         releaseList(sc->wantAnimations, AssetType::Animation);
-        const AssetId ids[] = {plan.base, plan.next, plan.action};
-        for (AssetId id : ids) {
+        const auto add = [&](AssetId id) {
             bool seen = !id;
             for (AssetId held : sc->wantAnimations) seen |= id == held;
             if (!seen) want(sc->wantAnimations, id, AssetType::Animation);
-        }
+        };
+        for (AssetId id : plan.prefetch) add(id);
+        add(plan.base);
+        add(plan.next);
+        add(plan.action);
     }
     sc->clip = plan.base;
     sc->controlled = true;
@@ -68,7 +72,7 @@ const SceneRenderer::SkinInstance* SceneRenderer::driverSkin(SceneHandle h) cons
     const Scene* driver = sceneOf(h);
     if (!driver || driver->link.driver.isValid()) return nullptr;
     for (const SkinInstance& s : m_skins)
-        if (s.alive && &m_scenes[s.scene] == driver && !s.model.empty()) return &s;
+        if (s.alive && &m_scenes[s.scene] == driver ) return &s;
     return nullptr;
 }
 
@@ -83,14 +87,20 @@ float3 SceneRenderer::rootDelta(SceneHandle h, AssetId id, f32 from, f32 to, boo
         const f32 duration = clip.header->duration;
         return animation::rootDelta(clip, map.tracks.span(), 0, from * duration, to * duration, loop);
     }
-    return {};
+    // The first step of a prefetched action runs before its first visual sample.
+    const auto skel = SkeletonView::parse(m_skeletons[s->skeleton].blob.span());
+    if (!skel.valid()) return {};
+    Vector<u16> tracks;
+    animation::buildTrackMap(clip, skel, tracks);
+    const f32 duration = clip.header->duration;
+    return animation::rootDelta(clip, tracks.span(), 0, from * duration, to * duration, loop);
 }
 
 bool SceneRenderer::jointWorld(SceneHandle h, u64 hash, float3x4& out) const {
     const SkinInstance* s = driverSkin(h);
     if (!s) return false;
     const auto skel = SkeletonView::parse(m_skeletons[s->skeleton].blob.span());
-    if (!skel.valid()) return false;
+    if (!skel.valid() || s->model.size() != skel.jointCount()) return false;
     const auto joints = skel.joints();
     for (u32 j = 0; j < skel.jointCount(); ++j) {
         if (joints[j].nameHash == hash) {
@@ -108,6 +118,11 @@ bool SceneRenderer::attachPart(SceneHandle part, SceneHandle driver, u64 socket,
     sc->link = {driver, socket, offset, false};
     ++m_skeletonRevision;
     return true;
+}
+
+bool SceneRenderer::partWaitingForDriver(SceneHandle part) const {
+    const Scene* sc = sceneOf(part);
+    return sc && sc->link.driver.isValid() && sc->link.waiting && sceneOf(sc->link.driver);
 }
 
 bool SceneRenderer::partReady(SceneHandle part) const {
@@ -128,7 +143,9 @@ void SceneRenderer::updateAttachments() {
         if (!sc.alive || !link.driver.isValid()) continue;
         link.linked = false;
         const SkinInstance* parent = driverSkin(link.driver);
-        if (!parent || parent->hidden || !m_scenes[parent->scene].visible) continue;
+        const Scene* driver = sceneOf(link.driver);
+        link.waiting = driver && (!driver->visible || !driver->ready || (parent && (parent->hidden || parent->model.empty())));
+        if (!parent || link.waiting) continue;
         const SceneHandle h{(sc.gen << 16) | (slot + 1)};
         bool skinned = false;
         for (const auto& s : m_skins) skinned |= s.alive && s.scene == slot;

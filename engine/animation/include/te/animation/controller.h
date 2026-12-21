@@ -14,6 +14,8 @@ using resource::character::kStates;
 
 // Sample locomotion at a shared phase, then apply the action on top.
 struct PosePlan {
+    // Keep the bounded graph resident while playing, including during interrupts.
+    resource::AssetId prefetch[kStates]{};
     resource::AssetId base = 0, next = 0, action = 0;
     u64 maskRoot = 0;
     f32 phase = 0, mix = 0, actionPhase = 0, weight = 0;

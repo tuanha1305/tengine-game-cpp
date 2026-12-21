@@ -246,6 +246,7 @@ public:
     // socket == 0 follows the driver's skeleton by joint name. Otherwise attach a rigid scene.
     TE_API bool attachPart(SceneHandle part, SceneHandle driver, u64 socket, const float3x4& offset);
     TE_API bool partReady(SceneHandle part) const;
+    TE_API bool partWaitingForDriver(SceneHandle part) const;
     TE_API void setSceneVisible(SceneHandle h, bool visible);
     TE_API void playAnimation(SceneHandle h, resource::AssetId clip, bool loop = true, f32 speed = 1.0f,
                               f32 blendSec = 0.25f);
@@ -413,7 +414,7 @@ private:
         SceneHandle driver;
         u64 socket = 0;
         float3x4 offset = float3x4::identity();
-        bool linked = false;
+        bool linked = false, waiting = true;
     };
     struct Scene {
         Attachment link;

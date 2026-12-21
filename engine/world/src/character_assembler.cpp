@@ -108,7 +108,7 @@ void CharacterAssembler::tick() {
             continue;
         }
         if (m_renderer->sceneId(p.candidate) && (!m_renderer->isSceneReady(p.candidate) ||
-            !m_renderer->isSceneReady(m_driver))) continue;
+            !m_renderer->isSceneReady(m_driver) || m_renderer->partWaitingForDriver(p.candidate))) continue;
         if (!m_renderer->partReady(p.candidate)) {
             ++m_failures;
             cancel(p);
