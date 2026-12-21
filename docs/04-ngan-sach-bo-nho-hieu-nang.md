@@ -146,3 +146,7 @@ Cột **Tham chiếu TTL3D** là số đo thực tế từ base tham chiếu ([0
 | Tick server | 10–20 Hz, interp buffer client 100–200 ms thích ứng theo jitter |
 | Reconnect sau đổi mạng | ≤ 3 s, không về login |
 | Gói realtime | FlatBuffers + delta dirty-bit; MTU an toàn 1.200 byte; KCP window theo RTT |
+
+## 8. Đo nhân vật trên 008_SZ
+
+[Bảng đo ngày 2026-12-21](08-nhan-vat.md#đo-hiệu-năng) tách desktop, Android thật, cấu hình governor và số nhân vật cull, ẩn hoặc thiếu ngân sách. Mục tiêu 30 FPS áp dụng cho 100 nhân vật trong AOI. Số actor vẽ trong camera phụ thuộc hướng nhìn. Báo cáo RSS là mẫu của tiến trình, chưa bao gồm mọi phân bổ ngoài tiến trình của driver.

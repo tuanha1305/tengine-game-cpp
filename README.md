@@ -15,10 +15,11 @@ Base nội dung tham chiếu: `D:\tengine-unity\TEngine\resource3d` (không comm
 | 05 | [Roadmap](docs/05-roadmap.md) | 5 phase theo vertical slice, đội ngũ, mốc quyết định |
 | 06 | [Tài nguyên tham chiếu](docs/06-tai-nguyen-tham-chieu.md) | Khảo sát base Tân Thiên Long 3D (13 GB, 12k GLB, 214 cảnh): thống kê, ranh giới sử dụng, 14 bước tối ưu cooker, bộ test |
 | 07 | [UI (XML) & Script (Luau)](docs/07-ui-va-script.md) | Schema XML layout, pipeline XML → `.uib`, runtime UI + batcher, API Luau, data binding, ngân sách UI |
+| 08 | [Nhân vật, animation và trang bị](docs/08-nhan-vat.md) | Cook prefab, hotkey, Luau, cách đo và số liệu thực trên Redmi Note 11 |
 
 ## Stack tóm tắt
 
-RHI tự viết (Vulkan 1.1 / Metal / GLES 3.0) · Slang → SPIR-V → SPIRV-Cross · AGDK (GameActivity + Swappy) · EnTT · ozz-animation · Recast/Detour (+ Jolt tuỳ chọn) · miniaudio · UI riêng + Yoga + FreeType · Luau · KCP/TCP + libsodium + FlatBuffers · meshoptimizer · KTX2/ASTC · zstd · mimalloc · Tracy · doctest.
+RHI tự viết (Vulkan 1.1 / Metal / GLES 3.0) · Slang → SPIR-V → SPIRV-Cross · AGDK (GameActivity + Swappy) · EnTT · te_animation · Recast/Detour (+ Jolt tuỳ chọn) · miniaudio · UI riêng + Yoga + FreeType · Luau · KCP/TCP + libsodium + FlatBuffers · meshoptimizer · KTX2/ASTC · zstd · mimalloc · Tracy · doctest.
 
 ## Build
 

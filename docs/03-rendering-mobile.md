@@ -81,11 +81,10 @@ Trick: cache shadow map cascade xa (update mỗi 2–4 frame hoặc khi camera d
 
 ## 6. Nhân vật & đám đông
 
-- Skinning GPU; bone matrices `float3x4` trong ring buffer (set3, dynamic offset).
-- **Instanced skinned crowd:** tất cả nhân vật cùng (mesh LOD, material) → 1 draw call với `instance_id → bone offset`; trang bị tuỳ biến bằng **texture array** per slot (tier Mid+) hoặc atlas cook theo bộ (tier Low giới hạn số tổ hợp hiển thị, người xa dùng "bộ mặc định").
-- Outline inverted hull chỉ LOD0; LOD1+ dùng rim darkening.
-- Tóc/vải: vertex animation (wind/inertia đơn giản trong vertex shader) thay cho physics.
-- Ngân sách: tier Low 20 nhân vật "full" (LOD0/1, anim full) + 30 instanced LOD2 anim 5 Hz; vượt quá → ẩn người chơi khác theo ưu tiên (party > guild > gần > xa).
+- GPU skinning 4 trọng số mỗi đỉnh. Vertex shader đọc `float3x4` theo offset trong UBO set 2 và chỉ số joint gốc của instance. Palette dùng không gian model, áp dụng transform thế giới sau skinning.
+- Các instance cùng mesh, LOD và material được gom khi cùng khối palette 160 joint. NPC trùng pose có thể dùng chung cả kết quả CPU và dữ liệu GPU. Các part có material khác vẫn có thể phát sinh draw riêng. Atlas và texture array theo slot chưa triển khai.
+- Mặc định Low giữ 48 skin gần nhất, Mid 96, High không giới hạn. Khi đo đầy đủ AOI, đặt `r.maxSkins=0` sau khi áp tier. Xem [số liệu theo actor và cấu hình thử nghiệm](08-nhan-vat.md#đo-hiệu-năng).
+- Outline, mô phỏng tóc/vải và ưu tiên hiển thị theo tổ đội còn ở mức thiết kế.
 
 ---
 

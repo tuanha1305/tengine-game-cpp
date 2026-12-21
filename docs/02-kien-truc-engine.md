@@ -35,7 +35,7 @@
 │   - Login/Patch/CDN flow, Analytics, Platform services (IAP, push)    │
 ├──────────────────────────────────────────────────────────────────────┤
 │  ENGINE HIGH-LEVEL                                                    │
-│   World/Scene (EnTT)  Streaming  Animation(ozz)  Nav(Detour)          │
+│   World/Scene (EnTT)  Streaming  te_animation    Nav(Detour)          │
 │   Collision   Particles/VFX   Audio(miniaudio)   UI + Text            │
 │   Script runtime (Luau + bindings)   Camera   Input mapping           │
 ├──────────────────────────────────────────────────────────────────────┤
@@ -207,12 +207,9 @@ Xem chi tiết kỹ thuật ở [03-rendering-mobile.md](03-rendering-mobile.md)
 
 ### 4.7 `animation/`
 
-- ozz-animation: skeleton + animation nén, sampling job, blending (1D/2D blend tree, additive, layer mask), IK đơn giản (two-bone cho chân/tay), root motion đọc từ server hoặc local.
-- Kết quả bone → `float3x4[]` vào ring buffer GPU. Skinning GPU (4 bone/vertex, tier Low 2 bone). **Cap 160 xương/skeleton [REF]** (boss tham chiếu 148 xương; 160 × 48 B = 7,5 KB vừa UBO 16 KB của GLES3); bone LOD gộp xương tóc/vải về cha ở LOD2.
-- **Nhân vật modular [REF]:** 1 skeleton thân + N part (body, hair, face, weapon, accessory), mỗi part 1 mesh + 1 material, part có thể có xương phụ. `CharacterAssembler` ghép part theo trang bị, gộp material vào texture array/atlas theo tier để instanced crowd vẫn 1 draw call/LOD.
-- **Anim LOD**: 0–15 m full rate, 15–40 m 15 Hz, > 40 m 5 Hz hoặc pose tĩnh; nhân vật ngoài frustum chỉ update root.
-- Đám đông (MMO thành phố 100+ người): **instanced skinning** — bone matrices của tất cả nhân vật cùng mesh LOD trong 1 buffer, 1 draw call/LOD/material; trang bị (equipment) ghép qua atlas texture array theo tier.
-- Animation events (footstep, hit frame) qua bảng thời gian cook sẵn.
+- `te_animation` dùng clip TRS, sampling theo thời gian chuẩn hóa, blend tree 1D và một lớp hành động với crossfade, mask cây con, additive và marker. Root motion cục bộ qua capsule. Khi nối mạng, server quyết định vị trí và sát thương.
+- `world::CharacterAssembler` ghép bảy slot quanh scene điều khiển skeleton. `SceneRenderer` remap theo tên, nối socket và dùng pose sau khi cập nhật skeleton. Các mesh tương thích dùng chung palette theo nhóm tối đa 160 joint.
+- [Tài liệu triển khai](08-nhan-vat.md) mô tả cooker, vòng đời, animation LOD, so sánh ozz và cách kiểm tra. IK, blend tree 2D và atlas trang bị vẫn là hướng phát triển.
 
 ### 4.8 `physics/` & `nav/`
 
@@ -283,7 +280,7 @@ miniaudio engine riêng: voice pool (Low 16 / High 32), 3D panning + distance at
 | Tool | Mục đích |
 |---|---|
 | `cooker` | Pipeline asset headless, incremental (hash input → cache), song song, sinh pak + manifest theo platform/tier; CI chạy được. Các bước: import (glTF/FBX/PNG/OGG), **khử trùng lặp texture/mesh theo hash [REF]**, mesh optimize/quantize/LOD (meshoptimizer), texture (ASTC/ETC2 encoder: astcenc, etc2comp; pad non-pow2), **gộp material + atlas theo zone [REF]**, **phân loại material theo quy ước tên → template [REF]**, ép single-sided trừ lớp lá/vải/fx, sinh primitive thủ tục, lightmap bake (xem 03), navmesh (Recast), shader (Slang → SPIR-V → SPIRV-Cross), Luau compile, zone/cell split, HLOD gộp, PVS, pak theo zone. Chi tiết 14 bước tối ưu ở tài liệu 06 §7. |
-| `unity_extract` | **[REF]** Tool Python (UnityPy) đọc UnityFS gốc → AnimationClip → glTF animation / ozz raw, retarget về skeleton GLB. Chỉ dùng cho base tham chiếu; không nằm trong pipeline production. |
+| `unity_extract` | **[REF]** Tool Python dùng dữ liệu clip đã trích, ghép animation vào GLB và xuất XML nhân vật. Chỉ dùng cho base tham chiếu; không nằm trong pipeline production. |
 | `editor` | Ứng dụng desktop chạy **cùng runtime engine** + ImGui: đặt object vào world cell, chỉnh material, preview VFX, UI layout, play-in-editor kết nối server dev, device remote (gửi lệnh/hot-reload sang điện thoại). Không cần "to" như Unity; ưu tiên pipeline data-driven. *Đã làm (roadmap 64, `editor/` + `tools/editor/te_editor`, [tools/editor/README.md](../tools/editor/README.md)):* thư viện `te::editor` (Dear ImGui 1.92 qua CPM, chỉ desktop + `TE_BUILD_TOOLS`) gồm `ImGuiRhiRenderer` (vẽ ImGui qua RHI: shader `editor.vert/frag`, VB/IB theo slot frame, giao thức texture 1.92, pre-rotation) và `EditorHost` nhận `EditorContext` (con trỏ hệ thống + callback) từ app; `te_editor` = viewer sample 10 + `TE_EDITOR`. Panel: Hierarchy, Inspector (transform/xoá), Đặt object (click xuống đất → `SceneInstance`, bảng `placements` text `te/framework/placements.h`), Material (`SceneRenderer::setMaterialParams` đổi UBO tại chỗ), CVar, Play (`DevServer` trong tiến trình + `MmoClient` + skill), Thiết bị (`RemoteServer` `te/framework/remote.h`: thiết bị nối TCP 7790, gửi stat/log, nhận `cvar/goto/script/reload/hud/stat/ping`), Thống kê, Log. Input qua `Window::setEventHook` (ImGui giữ chuột/phím thì app không nhận). Chưa: gizmo, undo, preview VFX/UI, lưu material ra asset, docking. |
 | `shaderc` | Wrapper Slang + SPIRV-Cross + sinh reflection & permutation report. |
 | `profiler tools` | Tracy server, script phân tích size report pak/APK, memory report theo tag. *Đã làm:* `tools/scripts/size_report.py <build-dir> [--max-so-mb N]` (bảng Markdown binary/lib/pak lớn nhất, ghi `$GITHUB_STEP_SUMMARY`, lỗi khi vượt ngưỡng; CI chạy sau mỗi build, Android .so ngưỡng 48 MB debug). |
@@ -323,7 +320,7 @@ engine-3d/
 ├─ CMakeLists.txt            # project(TEngine), options TE_RHI_VULKAN/METAL/GLES3, TE_BUILD_TOOLS
 ├─ CMakePresets.json         # windows-vulkan, macos-metal, android-arm64, ios-arm64, ci-*
 ├─ cmake/                    # toolchains, CPM.cmake, warnings.cmake, codegen.cmake
-├─ third_party/              # CPM/submodule: entt, ozz, meshoptimizer, mimalloc, zstd, lz4,
+├─ third_party/              # CPM/submodule: entt, meshoptimizer, mimalloc, zstd, lz4,
 │                            #   miniaudio, freetype, yoga, luau, kcp, monocypher (thay libsodium), protogen (thay flatbuffers),
 │                            #   recastnavigation, jolt(optional), tracy, doctest, yyjson, cgltf,
 │                            #   SPIRV-Cross, slang(tools only), astcenc(tools), imgui(tools)

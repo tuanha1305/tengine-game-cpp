@@ -410,5 +410,5 @@ Các giới hạn còn lại gồm đèn phụ của LightMapSpecular, đèn c�
 
 ## Chưa làm (theo docs/06 §7)
 
-ASTC cho texture UI/VFX, baker lightmap riêng (zone bắc cầu từ lacduong dùng thẳng lightmap Unity qua `--lacmap`; GLB thường mới có bóng tĩnh + probe), nén clip (ozz) + clip từ UnityFS, instanced skinning, cache cho navmesh/bake, dictionary zstd, patch manifest.
+ASTC cho texture UI/VFX, baker lightmap riêng (zone bắc cầu từ lacduong dùng thẳng lightmap Unity qua `--lacmap`; GLB thường mới có bóng tĩnh + probe), đọc trực tiếp UnityFS trong cooker, cache cho navmesh/bake, dictionary zstd, patch manifest.
 Đã quyết **không làm**: ETC2 (mọi máy trong min-spec — Adreno 5xx+, Mali-G5x/T8xx, PowerVR GE8 — có ASTC LDR cả Vulkan lẫn GLES3; máy không ASTC dùng pak `--texture-format rgba8`), pad non-pow2 (Vulkan/GLES3 hỗ trợ NPOT + mip đầy đủ; atlas chỉ nhận texture pow2, texture NPOT giữ nguyên với cờ `NonPow2`), primitive Unity mặc định (GLB xuất từ MuMu/lacduong không còn node thiếu mesh — quét 213 level: 0 node — nên không có gì để sinh; nếu editor cần Cube/Sphere sẽ làm trong editor).

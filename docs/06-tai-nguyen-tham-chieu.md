@@ -154,3 +154,7 @@ Nhận xét:
 | Texture edge case | 392 non-pow2, 9 texture ≥ 2048, 184 RGBA32 |
 
 Mọi số liệu trong tài liệu 04 có cột "Tham chiếu TTL3D" lấy từ bảng trên.
+
+## 9. Nhân vật modular đã kiểm tra
+
+Đợt kiểm tra ngày 2026-12-21 dùng GLB trong `resource3d/nhan_vat/models`, rig có clip trong `resource3d-anim` và map từ `lacduong-threejs`. Tên xương, trục vũ khí, vật liệu tóc và danh sách animation khác nhau giữa các rig. Khai báo socket và offset theo từng món, chọn clip có thật trên rig và kiểm tra màu tóc vì một số ảnh là mask nhuộm. [Quy trình](08-nhan-vat.md) tách dữ liệu riêng khỏi fixture CI. Không đưa GLB, texture, animation, ảnh chụp hoặc pak tham chiếu lên repository.
