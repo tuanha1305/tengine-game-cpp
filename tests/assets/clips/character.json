@@ -1,0 +1,12 @@
+{
+    "name": "test_actor",
+    "motions": {
+        "idle": {"clip": "spin"},
+        "attack": {"clip": "spin", "mask": "Bone",
+                   "events": [{"type": "impact", "time": 0.625}, {"type": "sound", "phase": 0.25, "asset": "audio/test"}]}
+    },
+    "parts": [
+        {"name": "test_blade", "slot": "weapon", "scene": "scenes/ground", "socket": "Bone.001", "initial": true, "scale": 0.125},
+        {"name": "test_hair", "slot": "hair", "scene": "scenes/RiggedSimple"}
+    ]
+}

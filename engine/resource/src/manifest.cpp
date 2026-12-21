@@ -4,6 +4,7 @@
 #include <te/core/log.h>
 #include <te/platform/platform.h>
 #include <te/resource/asset_views.h>
+#include <te/resource/character.h>
 
 #include <cstdio>
 #include <cstring>
@@ -127,6 +128,13 @@ bool PakSetWriter::build(const char* baseName, Output& out) {
     // 0. scene duoc bang spawn tham chieu = prefab (NPC) cua zone, khong phai zone rieng
     Vector<AssetId> prefabScenes;
     for (u32 i = 0; i < n; ++i) {
+        if (m_items[i].type == AssetType::Character) {
+            character::Definition def;
+            if (!character::Definition::decode(m_items[i].blob.span(), def)) return false;
+            prefabScenes.pushBack(def.driver);
+            for (u32 j = 0; j < def.count; ++j) prefabScenes.pushBack(def.items[j].part.scene);
+            continue;
+        }
         if (m_items[i].type != AssetType::SpawnTable) continue;
         const SpawnTableView tv = SpawnTableView::parse(m_items[i].blob.span());
         if (!tv.valid()) {
@@ -247,6 +255,18 @@ bool PakSetWriter::build(const char* baseName, Output& out) {
                     return false;
                 }
             }
+        }
+    }
+    // Character assets follow the player across zone switches, including NPC-shared dependencies.
+    for (const Item& item : m_items) {
+        if (item.type != AssetType::Character) continue;
+        character::Definition def;
+        if (!character::Definition::decode(item.blob.span(), def)) return false;
+        for (const auto& m : def.graph.motions) mark(m.clip, kShared);
+        for (u32 j = 0; j <= def.count; ++j) {
+            const AssetId id = j ? def.items[j - 1].part.scene : def.driver;
+            mark(id, kShared);
+            if (const u32* si = m_index.find(id); si && !markScene(m_items[*si], kShared)) return false;
         }
     }
     // 3. bang pak: [zone 0..Z-1][shared?]. 1 zone + singleZoneMerges: tat ca vao pak zone.

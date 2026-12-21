@@ -6,6 +6,7 @@
 #include "cook_script.h"
 #include "cook_ui.h"
 #include "cook_vfx.h"
+#include "cook_character.h"
 #include "cook_overrides.h"
 #include "cook_scene.h"
 #include "import_gltf.h"
@@ -43,6 +44,7 @@ void usage() {
               "                 [--hlod-levels N] [--no-pvs] [--pvs-rays N]  (HLOD nhieu muc: o nhom 128/256 m; PVS theo cell)\n"
               "                 [--single-pak]  (gop het vao 1 pak thay vi 1 pak/zone + pak chung)\n"
               "                 [--anim-fps N]  (tan so lay mau clip animation, mac dinh 30)\n"
+              "                 [--character <file.xml>] (character prefab + motions + equipment, repeatable)\n"
               "                 [--spawns <file>]  (bang spawn NPC theo zone, lap lai duoc; tools/unity_extract/export_spawns.py)\n"
               "                 [--audio <file>]  (bank am thanh zone: nhac/moi truong/nguon dat, lap lai duoc; export_audio.py)\n"
               "                 [--script <file|dir>]  (bien dich Luau -> asset scripts/<ten>, lap lai duoc)\n"
@@ -156,6 +158,9 @@ bool parse(int argc, char** argv, Options& o, std::string& pakName, std::vector<
             o.animFps = static_cast<f32>(std::atof(v.c_str()));
         } else if (!std::strcmp(a, "--overrides")) {
             if (!next(o.overrides)) return false;
+        } else if (!std::strcmp(a, "--character")) {
+            if (!next(v)) return false;
+            o.characters.push_back(v);
         } else if (!std::strcmp(a, "--spawns")) {
             if (!next(v)) return false;
             o.spawns.push_back(v);
@@ -425,6 +430,12 @@ int main(int argc, char** argv) {
                     uiStats.missing, uiStats.errors, static_cast<f64>(uiStats.bytes) / 1e3, uiStats.ms);
     }
     // VFX: XML hieu ung -> VfxEffect (+ texture RGBA8 co mip, mesh tu glb); asset khong thuoc zone -> pak chung
+    for (const auto& path : opt.characters) {
+        if (!cookCharacter(path.c_str(), pak)) {
+            TE_LOG_ERROR("cooker", "invalid character '%s'", path.c_str());
+            return 1;
+        }
+    }
     VfxCookStats vfxStats;
     if (!opt.vfx.empty()) {
         TextureEncoder vfxEncoder(TexEncoding::Rgba8, 0.0f, 1);

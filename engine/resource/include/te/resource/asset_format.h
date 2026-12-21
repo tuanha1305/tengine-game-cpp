@@ -19,7 +19,7 @@ constexpr u32 fourcc(char a, char b, char c, char d) noexcept {
 enum class AssetType : u16 {
     Unknown = 0, Texture = 1, Mesh = 2, Material = 3, Scene = 4, Skeleton = 5, Animation = 6, SpawnTable = 7,
     Collision = 8, NavMesh = 9, AudioClip = 10, AudioBank = 11, Script = 12, Font = 13, UiLayout = 14, VfxEffect = 15, LightBake = 16,
-    ZoneEnv = 17, Count
+    ZoneEnv = 17, Character = 18, Count
 };
 TE_API const char* assetTypeName(AssetType t);
 

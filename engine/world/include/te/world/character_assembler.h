@@ -1,14 +1,11 @@
 #pragma once
 #include <te/renderer/scene_renderer.h>
+#include <te/resource/character.h>
 
 namespace te::world {
 
-enum class PartSlot : u8 { Body, Head, Face, Hair, Clothes, Weapon, Accessory, Count };
-struct Equipment {
-    resource::AssetId scene = 0;
-    u64 socket = 0; // fnv1a64, 0 = skinned
-    float3x4 offset = float3x4::identity();
-};
+using resource::character::PartSlot;
+using resource::character::Equipment;
 
 // The world owns driver, the assembler owns all other scenes. Shut down before
 // destroying the renderer or resource system. A failed replacement keeps the previous part.

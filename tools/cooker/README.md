@@ -335,6 +335,28 @@ Key không phụ thuộc tên file/node nên đổi override, spawn, bake… v�
 
 Phần còn lại của lần 2 (~9 s) là decode PNG + atlas/merge/HLOD + collision/navmesh/bake (đã song song theo `--threads` ở PVS/bake); cache cho navmesh/bake theo hash tam giác là bước tiếp theo nếu cần.
 
+## Nhân vật modular
+
+Dùng `--character <file.xml>` cho mỗi nhân vật. Thêm GLB thân và từng món bằng các đối số `--input` riêng.
+`characters/<name>` chứa scene thân, tối đa 32 lựa chọn trang bị và 7 trạng thái.
+Các prefab, clip và tài nguyên hình học của chúng đi theo pak chung giữa các zone.
+Cooker v16 lưu một mẫu cho kênh TRS có mọi mẫu giống nhau sau lượng tử hoá. Runtime đọc được cả pak v15.
+
+Để xuất XML từ GLB có animation và công thức JSON, chạy
+`python tools/unity_extract/export_character.py --driver hero.glb --recipe hero.json --out hero.xml`.
+Xem [fixture](../../tests/assets/clips/character.json). Tên clip trong JSON khớp tên animation glTF.
+Có thể thêm `eventsFrom` trỏ tới JSON clip, đường dẫn tương đối so với công thức, và `eventMap`
+ở cấp gốc ánh xạ tên callback sang đối tượng `{"type":"effect","asset":"vfx/spark"}`.
+Mỗi motion có tối đa 12 event theo thứ tự phase trong [0,1), tính từ `time` giây hoặc `phase`.
+Các loại gồm `footstep`, `sound`, `effect`, `impact`. Các state gồm `idle` (bắt buộc), `walk`,
+`run`, `attack`, `skill`, `hit`, `death`. Dùng `mask` để chọn nhánh xương, `additive` để cộng
+chuyển động tương đối với bind pose, `rootMotion` để tách dịch chuyển gốc, `speed` cho tốc độ và `fade` theo giây.
+
+Các slot gồm `body`, `head`, `face`, `hair`, `clothes`, `weapon`, `accessory`. Tên món phải duy nhất.
+Mỗi slot có tối đa một món `initial`. Part có `socket` bám theo khớp đó, nhận offset `x/y/z`, góc
+`pitch/yaw/roll` theo độ và `scale` dương. Part skinned bỏ `socket` để ghép theo tên xương của thân.
+Dùng `--source-class reference` với dữ liệu tham chiếu và chỉ lưu kết quả ở thư mục build nội bộ.
+
 ## Cầu nối lacduong-threejs (`--lacmap`, `import_lacmap.cpp`, `json_lite.cpp`)
 
 GLB xuất từ MuMu không có UV2/lightmap/cờ shader nên zone vẽ khác hẳn game gốc. `--lacmap <…/assets/maps/<zone>.json>`

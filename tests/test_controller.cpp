@@ -1,6 +1,35 @@
 #include <doctest/doctest.h>
 #include <te/animation/controller.h>
+#include <te/resource/resource.h>
 #include "skin_fixture.h"
+
+#ifdef TE_TEST_ACTOR_PAK
+TEST_CASE("character: cooked assembly, motion markers and corrupted record rejection") {
+    using namespace te;
+    using namespace te::resource;
+    ResourceSystem res;
+    REQUIRE(res.init({}));
+    REQUIRE(res.mountPak(TE_TEST_BINARY_DIR "/cooked_test/actor/actor.pak") >= 0);
+    Vector<u8> blob;
+    REQUIRE(res.loadBlob("characters/test_actor", blob, AssetType::Character));
+    character::Definition d;
+    REQUIRE(character::Definition::decode(blob.span(), d));
+    CHECK(res.hasAsset(d.driver));
+    const auto* weapon = d.find(fnv1a64("test_blade"));
+    REQUIRE(weapon != nullptr);
+    CHECK(weapon->part.socket == fnv1a64("Bone.001"));
+    CHECK(res.hasAsset(weapon->part.scene));
+    auto& attack = d.graph.motions[static_cast<u32>(character::State::Attack)];
+    CHECK(attack.maskRoot == fnv1a64("Bone"));
+    REQUIRE(attack.markerCount == 2);
+    CHECK(attack.markers[0].cue == character::Cue::Sound);
+    CHECK(attack.markers[1].phase == doctest::Approx(0.625));
+    attack.markerCount = 255;
+    std::memcpy(blob.data(), &d, sizeof(d));
+    CHECK_FALSE(character::Definition::decode(blob.span(), d));
+    res.shutdown();
+}
+#endif
 
 using namespace te;
 using namespace te::animation;

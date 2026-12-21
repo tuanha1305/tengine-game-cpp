@@ -109,6 +109,21 @@ if(TARGET te_cooker AND Python3_Interpreter_FOUND)
   # 'Bone' (skin 1 joint, trong so 1) -> mesh 5 primitive (cooker: 5 renderable skinned)
   set_tests_properties(te_unity_extract_inject PROPERTIES FIXTURES_SETUP rigged_anim_glb
                        PASS_REGULAR_EXPRESSION "2 part ghep \\(4 primitive, 3 gan xuong, 0 node cung\\); 0 texture thay; skin 2 joint; 1 animation them \\(tong 2\\), 26 frame")
+  add_test(NAME te_export_character
+    COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_SOURCE_DIR}/tools/unity_extract/export_character.py
+            --driver ${CMAKE_BINARY_DIR}/cooked_test/rigged_simple_anim.glb
+            --recipe ${CMAKE_SOURCE_DIR}/tests/assets/clips/character.json
+            --out ${CMAKE_BINARY_DIR}/cooked_test/actor.xml)
+  set_tests_properties(te_export_character PROPERTIES FIXTURES_REQUIRED rigged_anim_glb FIXTURES_SETUP actor_xml)
+  add_test(NAME te_cooker_character
+    COMMAND te_cooker --input ${CMAKE_BINARY_DIR}/cooked_test/rigged_simple_anim.glb
+            --input ${CMAKE_SOURCE_DIR}/tests/assets/gltf/RiggedSimple.glb
+            --input ${CMAKE_SOURCE_DIR}/tests/assets/gltf/ground.glb
+            --character ${CMAKE_BINARY_DIR}/cooked_test/actor.xml
+            --output ${CMAKE_BINARY_DIR}/cooked_test/actor --name actor --source-class production --texture-format rgba8)
+  set_tests_properties(te_cooker_character PROPERTIES FIXTURES_REQUIRED actor_xml FIXTURES_SETUP actor_pak)
+  set_property(TEST te_tests APPEND PROPERTY FIXTURES_REQUIRED actor_pak)
+  set_source_files_properties(test_controller.cpp PROPERTIES COMPILE_DEFINITIONS TE_TEST_ACTOR_PAK)
   add_test(NAME te_cooker_rigged_anim
     COMMAND te_cooker --input ${CMAKE_BINARY_DIR}/cooked_test/rigged_simple_anim.glb --output ${CMAKE_BINARY_DIR}/cooked_test/rigged
             --name rigged --source-class production --platform desktop --texture-format rgba8)

@@ -1,31 +1,16 @@
 #pragma once
 #include <te/animation/skeleton.h>
+#include <te/resource/character.h>
 
 namespace te::animation {
 
-enum class State : u8 { Idle, Walk, Run, Attack, Skill, Hit, Death, Count };
-enum class Cue : u8 { Footstep, Sound, Effect, Impact, Count };
-inline constexpr u32 kStates = static_cast<u32>(State::Count);
-inline constexpr u32 kMaxMarkers = 12;
-struct Marker {
-    resource::AssetId asset = 0;
-    f32 phase = 0; // [0,1), sorted, emitted once on crossing
-    Cue cue = Cue::Footstep;
-    u8 reserved[3]{};
-};
-struct Motion {
-    resource::AssetId clip = 0;
-    u64 maskRoot = 0; // zero: whole skeleton
-    f32 duration = 1, speed = 1, fade = 0.15f;
-    u8 markerCount = 0;
-    bool loop = false, additive = false, rootMotion = false;
-    Marker markers[kMaxMarkers]{};
-};
-struct Graph {
-    Motion motions[kStates]{};
-    f32 walkSpeed = 1.5f, runSpeed = 5;
-    const Motion& get(State state) const { return motions[static_cast<u32>(state)]; }
-};
+using resource::character::State;
+using resource::character::Cue;
+using resource::character::Motion;
+using resource::character::Graph;
+using resource::character::Marker;
+using resource::character::kMaxMarkers;
+using resource::character::kStates;
 
 // Sample locomotion at a shared phase, then apply the action on top.
 struct PosePlan {
