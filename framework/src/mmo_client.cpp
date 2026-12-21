@@ -254,7 +254,8 @@ void MmoClient::update(f32 dt) {
     if (m_stage == MmoStage::Failed || m_stage == MmoStage::Reconnecting) return;
 
     if ((m_stage == MmoStage::LoggingIn || m_stage == MmoStage::EnteringZone) &&
-        now - m_stageStartMs > m_cfg.loginTimeoutMs) {
+        // sendLogin or handleMessage may have advanced the stage after the frame timestamp.
+        now >= m_stageStartMs && now - m_stageStartMs > m_cfg.loginTimeoutMs) {
         fail(m_stage == MmoStage::LoggingIn ? "login timeout" : "enter zone timeout");
         return;
     }
